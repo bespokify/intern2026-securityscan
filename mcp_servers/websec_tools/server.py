@@ -220,6 +220,63 @@ async def detect_sqli(
     )
 
 
+async def detect_xss(
+    target: str,
+    parameter_name: str,
+    parameter_location: Literal["QUERY", "FORM", "HEADER"] = "QUERY",
+    method: Literal["GET", "POST"] = "GET",
+    timeout_seconds: float = 120.0,
+    headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+    body: str | None = None,
+    sample_value: str = "wscprobe",
+    max_requests: int = 150,
+) -> dict[str, Any]:
+    """Run constrained, non-destructive Dalfox XSS detection under LOW risk profile."""
+
+    return await _invoke(
+        validation_tools.dalfox.detect_xss,
+        target,
+        parameter_name,
+        parameter_location=parameter_location,
+        method=method,
+        timeout_seconds=timeout_seconds,
+        risk_profile="LOW",
+        headers=headers,
+        cookies=cookies,
+        body=body,
+        sample_value=sample_value,
+        max_requests=max_requests,
+    )
+
+
+async def verify_xss_browser(
+    target: str,
+    parameter_name: str,
+    parameter_location: Literal["QUERY", "FORM", "DOM"] = "QUERY",
+    method: Literal["GET", "POST"] = "GET",
+    canary_token: str = "",
+    timeout_seconds: float = 30.0,
+    headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+    body: str | None = None,
+) -> dict[str, Any]:
+    """Run deterministic Playwright canary JS execution verification."""
+
+    return await _invoke(
+        validation_tools.playwright_xss.verify_xss_browser,
+        target,
+        parameter_name,
+        parameter_location=parameter_location,
+        method=method,
+        canary_token=canary_token,
+        timeout_seconds=timeout_seconds,
+        headers=headers,
+        cookies=cookies,
+        body=body,
+    )
+
+
 TOOLS = (
     probe_http,
     get_response_headers,
@@ -240,6 +297,8 @@ TOOLS = (
     analyze_source,
     explore_browser,
     detect_sqli,
+    detect_xss,
+    verify_xss_browser,
 )
 
 

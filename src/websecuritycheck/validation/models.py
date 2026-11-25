@@ -20,6 +20,22 @@ SUPPORTED_SQLI_LOCATIONS = frozenset(
     }
 )
 
+SUPPORTED_XSS_DETECTION_LOCATIONS = frozenset(
+    {
+        InputLocation.QUERY,
+        InputLocation.FORM,
+        InputLocation.HEADER,
+    }
+)
+
+SUPPORTED_BROWSER_XSS_LOCATIONS = frozenset(
+    {
+        InputLocation.QUERY,
+        InputLocation.FORM,
+        InputLocation.DOM,
+    }
+)
+
 
 class SQLiTechnique(StrEnum):
     """Supported non-destructive SQLi detection techniques in v0.1."""
@@ -172,6 +188,110 @@ class SqliDetectionCapabilityOutput(StrictModel):
     error_code: str | None = None
 
 
+class ReflectionContext(StrEnum):
+    """Supported HTTP/DOM reflection contexts from ``docs/CAPABILITY_CONTRACTS.md``."""
+
+    HTML_TEXT = "HTML_TEXT"
+    HTML_ATTR = "HTML_ATTR"
+    SCRIPT_STRING = "SCRIPT_STRING"
+    URL_ATTR = "URL_ATTR"
+    STYLE = "STYLE"
+    UNKNOWN = "UNKNOWN"
+
+
+class XSSProof(StrictModel):
+    """Structured XSS verification proof produced by HTTP or browser capabilities."""
+
+    parameter_name: str = Field(min_length=1)
+    verification_method: str = Field(min_length=1)
+    reflection_context: ReflectionContext | None = None
+    unencoded_chars: list[str] = Field(default_factory=list)
+    execution_sink: str | None = None
+    matched_canary_token: bool | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    redacted_payload_summary: str | None = None
+    verified: bool = False
+
+
+class XssDetectionCapabilityInput(StrictModel):
+    """Input contract for ``XSS_DETECTION`` matching ``docs/CAPABILITY_CONTRACTS.md``."""
+
+    request_artifact_ref: str | None = None
+    target_url: str = Field(min_length=1)
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "GET"
+    parameter_name: str = Field(min_length=1)
+    parameter_location: InputLocation
+    auth_ref: str | None = None
+    baseline_artifact_refs: list[str] = Field(min_length=1)
+    max_requests: int = Field(default=150, ge=10, le=500)
+    timeout_seconds: int = Field(default=120, ge=5, le=300)
+    risk_profile: RiskProfile = RiskProfile.LOW
+
+    @field_validator("request_artifact_ref")
+    @classmethod
+    def validate_request_ref(cls, value: str | None) -> str | None:
+        if value is not None:
+            _validate_opaque_artifact_ref(value)
+        return value
+
+    @field_validator("baseline_artifact_refs")
+    @classmethod
+    def validate_baseline_refs(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not item:
+                raise ValueError("baseline_artifact_refs entries must be non-empty")
+            _validate_opaque_artifact_ref(item)
+        return value
+
+
+class XssDetectionCapabilityOutput(StrictModel):
+    """Output contract for ``XSS_DETECTION`` matching ``capabilities_catalog.json``."""
+
+    execution_status: CapabilityExecutionStatus
+    detection_status: DetectionStatus
+    reflection_detected: bool = False
+    reflection_contexts: list[ReflectionContext] = Field(default_factory=list)
+    unencoded_chars: list[str] = Field(default_factory=list)
+    csp_observed: bool | None = None
+    needs_browser_verification: bool = False
+    proofs: list[XSSProof] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+
+
+class BrowserInteractionCapabilityInput(StrictModel):
+    """Input contract for ``BROWSER_INTERACTION`` matching ``docs/CAPABILITY_CONTRACTS.md``."""
+
+    target_url: str = Field(min_length=1)
+    method: Literal["GET", "POST"] = "GET"
+    parameter_name: str = Field(min_length=1)
+    parameter_location: InputLocation
+    auth_ref: str | None = None
+    canary_token: str = Field(min_length=1)
+    candidate_payload_ref: str | None = None
+    timeout_seconds: int = Field(default=30, ge=5, le=120)
+
+    @field_validator("candidate_payload_ref")
+    @classmethod
+    def validate_candidate_payload_ref(cls, value: str | None) -> str | None:
+        if value is not None:
+            _validate_opaque_artifact_ref(value)
+        return value
+
+
+class BrowserInteractionCapabilityOutput(StrictModel):
+    """Output contract for ``BROWSER_INTERACTION`` matching ``capabilities_catalog.json``."""
+
+    execution_status: CapabilityExecutionStatus
+    js_execution_confirmed: bool = False
+    matched_canary_token: bool = False
+    execution_sink: str | None = None
+    csp_blocked: bool | None = None
+    proofs: list[XSSProof] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+
+
 class ValidationOutcome(StrEnum):
     """Terminal validation outcome matching ``tactics/sqli/sqli_testing.yaml``."""
 
@@ -195,6 +315,8 @@ class TestCaseExecutionRecord(StrictModel):
     skip_reason: str | None = None
     http_output: HttpRequestCapabilityOutput | None = None
     sqli_output: SqliDetectionCapabilityOutput | None = None
+    xss_output: XssDetectionCapabilityOutput | None = None
+    browser_output: BrowserInteractionCapabilityOutput | None = None
     triggered_stop_conditions: list[str] = Field(default_factory=list)
 
 
@@ -208,7 +330,7 @@ class PlanExecutionResult(StrictModel):
     dbms_identified: str | None = None
     tested_techniques: list[SQLiTechnique] = Field(default_factory=list)
     confirmed_techniques: list[SQLiTechnique] = Field(default_factory=list)
-    proofs: list[SQLiProof] = Field(default_factory=list)
+    proofs: list[SQLiProof | XSSProof] = Field(default_factory=list)
     artifact_refs: list[str] = Field(default_factory=list)
     case_results: list[TestCaseExecutionRecord] = Field(default_factory=list)
     estimated_requests_budget_used: int = Field(default=0, ge=0)

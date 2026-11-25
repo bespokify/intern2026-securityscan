@@ -60,6 +60,8 @@ class InMemoryRequestMaterializer:
         self._headers_map = {k: dict(v) for k, v in (headers_map or {}).items()}
         self._bodies_map = dict(bodies_map or {})
         self._auth_contexts = dict(auth_contexts or {})
+        self._candidate_payloads: dict[str, str] = {}
+        self._latest_payload_refs: dict[tuple[str, str], str] = {}
         self.artifacts: dict[str, ArtifactManifest] = {}
 
     def register_raw_request(self, artifact_ref: str, raw_http: str) -> None:
@@ -118,6 +120,74 @@ class InMemoryRequestMaterializer:
 
     def get_artifact(self, artifact_ref: str) -> ArtifactManifest | None:
         return self.artifacts.get(artifact_ref)
+
+    def record_candidate_payload(
+        self,
+        payload_ref: str,
+        payload: str,
+        *,
+        target_url: str | None = None,
+        parameter_name: str | None = None,
+    ) -> str:
+        """Store an executable candidate payload under an opaque artifact ref."""
+
+        self._candidate_payloads[payload_ref] = payload
+        if target_url and parameter_name:
+            self._latest_payload_refs[(target_url, parameter_name)] = payload_ref
+        return payload_ref
+
+    def resolve_candidate_payload(self, payload_ref: str | None) -> str | None:
+        """Resolve an opaque candidate payload reference strictly in adapter memory."""
+
+        if payload_ref is None:
+            return None
+        if payload_ref in self._candidate_payloads:
+            return self._candidate_payloads[payload_ref]
+        manifest = self.artifacts.get(payload_ref)
+        if manifest is None or not manifest.content:
+            return None
+        if manifest.media_type == "application/json":
+            try:
+                parsed = json.loads(manifest.content)
+            except json.JSONDecodeError:
+                return None
+            if isinstance(parsed, dict):
+                for key in ("candidate_payload", "executable_poc", "payload"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val:
+                        return val
+        return None
+
+    def latest_candidate_payload_ref(self, target_url: str, parameter_name: str) -> str | None:
+        """Return the most recently recorded candidate payload ref for a target/parameter."""
+
+        return self._latest_payload_refs.get((target_url, parameter_name))
+
+
+def resolve_candidate_payload_from_materializer(
+    materializer: Any, payload_ref: str | None
+) -> str | None:
+    """Resolve candidate payload via materializer if supported, else return None."""
+
+    if payload_ref is None:
+        return None
+    resolver = getattr(materializer, "resolve_candidate_payload", None)
+    if callable(resolver):
+        result = resolver(payload_ref)
+        return result if isinstance(result, str) else None
+    return None
+
+
+def latest_candidate_payload_ref_from_materializer(
+    materializer: Any, target_url: str, parameter_name: str
+) -> str | None:
+    """Look up latest opaque candidate payload ref if supported by materializer."""
+
+    lookup = getattr(materializer, "latest_candidate_payload_ref", None)
+    if callable(lookup):
+        result = lookup(target_url, parameter_name)
+        return result if isinstance(result, str) else None
+    return None
 
 
 def _extract_raw_from_artifact(manifest: ArtifactManifest) -> str | None:

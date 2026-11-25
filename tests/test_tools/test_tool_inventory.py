@@ -22,6 +22,8 @@ TOOL_COVERAGE = {
     "search_source": "source",
     "analyze_source": "opengrep",
     "detect_sqli": "sqlmap",
+    "detect_xss": "dalfox",
+    "verify_xss_browser": "playwright_xss",
 }
 
 
@@ -42,4 +44,6 @@ def test_tool_inventory_has_no_unclassified_entries():
         "source",
         "opengrep",
         "sqlmap",
+        "dalfox",
+        "playwright_xss",
     }

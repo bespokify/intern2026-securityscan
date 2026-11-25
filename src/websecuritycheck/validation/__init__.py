@@ -1,14 +1,20 @@
 """Module 3 validation capability adapters and deterministic proof verifiers."""
 
+from .dalfox_adapter import DalfoxDetectionAdapter
 from .executor import ValidationPlanExecutor
 from .http_baseline import HttpBaselineAdapter
 from .models import (
+    SUPPORTED_BROWSER_XSS_LOCATIONS,
     SUPPORTED_SQLI_LOCATIONS,
+    SUPPORTED_XSS_DETECTION_LOCATIONS,
+    BrowserInteractionCapabilityInput,
+    BrowserInteractionCapabilityOutput,
     CapabilityExecutionStatus,
     DetectionStatus,
     HttpRequestCapabilityInput,
     HttpRequestCapabilityOutput,
     PlanExecutionResult,
+    ReflectionContext,
     RiskProfile,
     SqliDetectionCapabilityInput,
     SqliDetectionCapabilityOutput,
@@ -16,7 +22,11 @@ from .models import (
     SQLiTechnique,
     TestCaseExecutionRecord,
     ValidationOutcome,
+    XssDetectionCapabilityInput,
+    XssDetectionCapabilityOutput,
+    XSSProof,
 )
+from .playwright_adapter import PlaywrightXssAdapter
 from .resolvers import (
     InMemoryRequestMaterializer,
     MaterializedRequest,
@@ -24,11 +34,16 @@ from .resolvers import (
     ResolvedAuthContext,
 )
 from .sqlmap_adapter import SqlmapDetectionAdapter
-from .verifier import verify_sqli_proofs
+from .verifier import verify_browser_xss_proofs, verify_sqli_proofs, verify_xss_detection_proofs
 
 __all__ = [
+    "SUPPORTED_BROWSER_XSS_LOCATIONS",
     "SUPPORTED_SQLI_LOCATIONS",
+    "SUPPORTED_XSS_DETECTION_LOCATIONS",
+    "BrowserInteractionCapabilityInput",
+    "BrowserInteractionCapabilityOutput",
     "CapabilityExecutionStatus",
+    "DalfoxDetectionAdapter",
     "DetectionStatus",
     "HttpBaselineAdapter",
     "HttpRequestCapabilityInput",
@@ -36,6 +51,8 @@ __all__ = [
     "InMemoryRequestMaterializer",
     "MaterializedRequest",
     "PlanExecutionResult",
+    "PlaywrightXssAdapter",
+    "ReflectionContext",
     "RequestMaterializerProtocol",
     "ResolvedAuthContext",
     "RiskProfile",
@@ -47,5 +64,10 @@ __all__ = [
     "TestCaseExecutionRecord",
     "ValidationOutcome",
     "ValidationPlanExecutor",
+    "XSSProof",
+    "XssDetectionCapabilityInput",
+    "XssDetectionCapabilityOutput",
+    "verify_browser_xss_proofs",
     "verify_sqli_proofs",
+    "verify_xss_detection_proofs",
 ]

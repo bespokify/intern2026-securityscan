@@ -6,12 +6,16 @@ from mcp_servers.websec_tools.validation.sqlmap import redact_sensitive_text
 from websecuritycheck.domain.models import _validate_opaque_artifact_ref
 
 from .models import (
+    BrowserInteractionCapabilityOutput,
     CapabilityExecutionStatus,
     DetectionStatus,
     HttpRequestCapabilityOutput,
+    ReflectionContext,
     SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
+    XssDetectionCapabilityOutput,
+    XSSProof,
 )
 
 _EXPECTED_METHODS = {
@@ -143,3 +147,177 @@ def verify_sqli_proofs(
             "proofs": verified_proofs,
         }
     )
+
+
+_XSS_HTTP_METHODS = frozenset({"dalfox_unencoded_reflection", "http_unencoded_reflection"})
+_XSS_BROWSER_METHOD = "playwright_canary_callback"
+
+
+def _baseline_has_anomalies(baseline: HttpRequestCapabilityOutput | None) -> bool:
+    return bool(
+        baseline is not None
+        and (
+            not baseline.baseline_ready
+            or baseline.auth_failure_detected
+            or baseline.rate_limited
+            or baseline.waf_or_filter_detected
+            or baseline.target_stable is False
+        )
+    )
+
+
+def _xss_http_proof_passes_rules(
+    proof: XSSProof,
+    *,
+    output: XssDetectionCapabilityOutput,
+    has_executable_poc: bool,
+) -> bool:
+    if proof.verification_method not in _XSS_HTTP_METHODS:
+        return False
+    if not _are_valid_opaque_refs(proof.evidence_refs):
+        return False
+    if not output.reflection_detected or not has_executable_poc:
+        return False
+    if output.csp_observed is True:
+        return False
+
+    ctx = proof.reflection_context or ReflectionContext.UNKNOWN
+    chars = set(proof.unencoded_chars or output.unencoded_chars)
+    if ctx == ReflectionContext.HTML_TEXT:
+        return "<" in chars and ">" in chars
+    if ctx == ReflectionContext.HTML_ATTR:
+        return bool(chars & {'"', "'", ">", "<"})
+    if ctx == ReflectionContext.SCRIPT_STRING:
+        return bool(chars & {'"', "'", "\\", "<"})
+    if ctx == ReflectionContext.URL_ATTR:
+        return bool(chars & {":", '"', "'", "<"})
+    return False
+
+
+def verify_xss_detection_proofs(
+    output: XssDetectionCapabilityOutput,
+    *,
+    baseline: HttpRequestCapabilityOutput | None = None,
+    candidate_proofs: list[XSSProof] | None = None,
+    anomalies_present: bool = False,
+    has_executable_poc: bool = False,
+) -> XssDetectionCapabilityOutput:
+    """Deterministically verify HTTP ``XSS_DETECTION`` proofs and browser-escalation flag."""
+
+    source_proofs = list(candidate_proofs if candidate_proofs is not None else output.proofs)
+    anomalies = anomalies_present or _baseline_has_anomalies(baseline)
+
+    verified_proofs: list[XSSProof] = []
+    has_verified = False
+    for proof in source_proofs:
+        redacted_summary = (
+            redact_sensitive_text(proof.redacted_payload_summary)
+            if proof.redacted_payload_summary is not None
+            else None
+        )
+        can_verify = (
+            output.execution_status == CapabilityExecutionStatus.COMPLETED
+            and not anomalies
+            and _xss_http_proof_passes_rules(
+                proof, output=output, has_executable_poc=has_executable_poc
+            )
+        )
+        updated = proof.model_copy(
+            update={
+                "redacted_payload_summary": redacted_summary,
+                "verified": can_verify,
+            }
+        )
+        verified_proofs.append(updated)
+        if can_verify:
+            has_verified = True
+
+    complex_contexts = {
+        ReflectionContext.SCRIPT_STRING,
+        ReflectionContext.URL_ATTR,
+        ReflectionContext.STYLE,
+        ReflectionContext.UNKNOWN,
+    }
+    has_unencoded_dangerous = bool(set(output.unencoded_chars) & {"<", ">", '"', "'", ":"})
+    needs_browser = output.needs_browser_verification
+    if not anomalies and output.execution_status == CapabilityExecutionStatus.COMPLETED:
+        if has_verified:
+            needs_browser = bool(output.needs_browser_verification)
+        elif (
+            output.csp_observed is True and (output.reflection_detected or has_executable_poc)
+        ) or (
+            output.reflection_detected
+            and (
+                has_unencoded_dangerous
+                or bool(set(output.reflection_contexts) & complex_contexts)
+            )
+        ):
+            needs_browser = True
+    else:
+        needs_browser = False
+
+    if output.execution_status != CapabilityExecutionStatus.COMPLETED or anomalies:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    elif has_verified:
+        detection_status = DetectionStatus.CONFIRMED
+    elif (
+        source_proofs
+        or has_executable_poc
+        or needs_browser
+        or (output.reflection_detected and bool(output.unencoded_chars))
+    ):
+        detection_status = DetectionStatus.HEURISTIC_ONLY
+    else:
+        detection_status = DetectionStatus.NOT_DETECTED
+
+    return output.model_copy(
+        update={
+            "detection_status": detection_status,
+            "needs_browser_verification": needs_browser,
+            "proofs": verified_proofs,
+        }
+    )
+
+
+def verify_browser_xss_proofs(
+    output: BrowserInteractionCapabilityOutput,
+    *,
+    baseline: HttpRequestCapabilityOutput | None = None,
+    candidate_proofs: list[XSSProof] | None = None,
+) -> BrowserInteractionCapabilityOutput:
+    """Deterministically verify ``BROWSER_INTERACTION`` JS-execution proofs."""
+
+    source_proofs = list(candidate_proofs if candidate_proofs is not None else output.proofs)
+    anomalies = _baseline_has_anomalies(baseline)
+    browser_ok = (
+        output.execution_status == CapabilityExecutionStatus.COMPLETED
+        and not anomalies
+        and output.js_execution_confirmed is True
+        and output.matched_canary_token is True
+        and output.csp_blocked is not True
+        and bool(output.execution_sink and output.execution_sink.strip())
+    )
+
+    verified_proofs: list[XSSProof] = []
+    for proof in source_proofs:
+        redacted_summary = (
+            redact_sensitive_text(proof.redacted_payload_summary)
+            if proof.redacted_payload_summary is not None
+            else None
+        )
+        can_verify = (
+            browser_ok
+            and proof.verification_method == _XSS_BROWSER_METHOD
+            and proof.matched_canary_token is True
+            and _are_valid_opaque_refs(proof.evidence_refs)
+        )
+        verified_proofs.append(
+            proof.model_copy(
+                update={
+                    "redacted_payload_summary": redacted_summary,
+                    "verified": can_verify,
+                }
+            )
+        )
+
+    return output.model_copy(update={"proofs": verified_proofs})

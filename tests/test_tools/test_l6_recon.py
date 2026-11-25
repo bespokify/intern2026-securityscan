@@ -469,4 +469,6 @@ def test_server_registers_all_l6_tools():
         "analyze_source",
         "explore_browser",
         "detect_sqli",
+        "detect_xss",
+        "verify_xss_browser",
     ]

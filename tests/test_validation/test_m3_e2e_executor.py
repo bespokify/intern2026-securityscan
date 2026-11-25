@@ -499,3 +499,284 @@ async def test_e2e_heuristic_only_and_out_of_scope_fail_closed(tmp_path: Path):
     )
     blocked_res = await blocked_executor.execute_handoff(handoff)
     assert blocked_res.outcome == ValidationOutcome.POLICY_BLOCKED
+
+
+def _build_xss_handoff(*, location: str = "QUERY") -> dict:
+    return {
+        "schema_version": "0.1.0",
+        "plan": {
+            "plan_id": "PLAN-XSS-001",
+            "hypothesis_ref": "HYP-XSS-001",
+            "execution_limits": {"aggregate_max_requests": 200},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "baseline",
+                    "capability_id": "HTTP_REQUEST",
+                    "dependencies": [],
+                    "stop_conditions": ["BASELINE_NOT_READY", "AUTH_FAILURE", "RATE_LIMITED"],
+                    "max_requests": 2,
+                    "capability_arguments": {"sample_count": 2, "timeout_seconds": 15},
+                },
+                {
+                    "test_case_id": "TC-002",
+                    "tactic_step_ref": "primary_http_xss_detection",
+                    "capability_id": "XSS_DETECTION",
+                    "optional": True,
+                    "dependencies": ["TC-001"],
+                    "stop_conditions": [
+                        "VERIFIED_PROOF_FOUND",
+                        "AUTH_FAILURE",
+                        "RATE_LIMITED",
+                    ],
+                    "max_requests": 100,
+                    "capability_arguments": {"risk_profile": "LOW", "timeout_seconds": 60},
+                },
+                {
+                    "test_case_id": "TC-003",
+                    "tactic_step_ref": "optional_browser_dom_verification",
+                    "capability_id": "BROWSER_INTERACTION",
+                    "optional": True,
+                    "dependencies": ["TC-001"],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND", "CSP_BLOCKED"],
+                    "max_requests": 1,
+                    "capability_arguments": {"timeout_seconds": 30},
+                },
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": "https://api-target.7an6rando.workers.dev/search", "method": "GET"},
+            "input": {"parameter": "q", "location": location},
+        },
+    }
+
+
+@async_test
+async def test_e2e_xss_confirmed_http_only_skips_optional_playwright():
+    from websecuritycheck.validation import DalfoxDetectionAdapter, PlaywrightXssAdapter
+
+    dalfox_calls: list[str] = []
+    browser_calls: list[str] = []
+
+    async def fake_dalfox(url: str, param: str, **kwargs):
+        dalfox_calls.append(param)
+        return l6_envelope(
+            "xss confirmed",
+            {
+                "findings": [
+                    {
+                        "finding_type": "V",
+                        "parameter_name": param,
+                        "reflection_context": "HTML_TEXT",
+                        "unencoded_chars": ["<", ">"],
+                        "executable_poc": "<script>alert(1)</script>",
+                        "redacted_payload_summary": "<script>alert(1)</script>",
+                    }
+                ],
+                "reflection_detected": True,
+                "reflection_contexts": ["HTML_TEXT"],
+                "unencoded_chars": ["<", ">"],
+                "csp_observed": False,
+                "target_stable": True,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-dalfox-e2e-1",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    async def fake_browser(url: str, param: str, **kwargs):
+        browser_calls.append(param)
+        return l6_envelope("unused", {})
+
+    scope = ["https://api-target.7an6rando.workers.dev"]
+    materializer = InMemoryRequestMaterializer()
+    executor = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=materializer,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=materializer, probe_fn=_probe_ok(status=200)
+        ),
+        xss_adapter=DalfoxDetectionAdapter(
+            authorized_scope=scope, materializer=materializer, detect_fn=fake_dalfox
+        ),
+        browser_adapter=PlaywrightXssAdapter(
+            authorized_scope=scope, materializer=materializer, verify_fn=fake_browser
+        ),
+    )
+
+    result = await executor.execute_handoff(_build_xss_handoff(location="QUERY"))
+    assert result.outcome == ValidationOutcome.CONFIRMED
+    assert result.stop_reason == "VERIFIED_PROOF_FOUND"
+    assert dalfox_calls == ["q"]
+    assert browser_calls == []
+
+
+@async_test
+async def test_e2e_xss_csp_escalation_confirmed_or_blocked_by_playwright():
+    from websecuritycheck.validation import DalfoxDetectionAdapter, PlaywrightXssAdapter
+
+    async def fake_dalfox_csp(url: str, param: str, **kwargs):
+        return l6_envelope(
+            "csp observed",
+            {
+                "findings": [
+                    {
+                        "finding_type": "V",
+                        "parameter_name": param,
+                        "reflection_context": "HTML_TEXT",
+                        "unencoded_chars": ["<", ">"],
+                        "executable_poc": "<script>alert(1)</script>",
+                        "redacted_payload_summary": "<script>alert(1)</script>",
+                    }
+                ],
+                "reflection_detected": True,
+                "reflection_contexts": ["HTML_TEXT"],
+                "unencoded_chars": ["<", ">"],
+                "csp_observed": True,
+                "target_stable": True,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-dalfox-csp-e2e",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    captured_payloads: list[str | None] = []
+
+    async def fake_browser_confirmed(url: str, param: str, **kwargs):
+        captured_payloads.append(kwargs.get("candidate_payload"))
+        return l6_envelope(
+            "js ran",
+            {
+                "js_execution_confirmed": True,
+                "matched_canary_token": True,
+                "execution_sink": "script",
+                "csp_blocked": False,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-pw-e2e-1",
+                        "artifact_type": "BROWSER_TRACE",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    scope = ["https://api-target.7an6rando.workers.dev"]
+    mat1 = InMemoryRequestMaterializer()
+    exec1 = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat1,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat1, probe_fn=_probe_ok(status=200)
+        ),
+        xss_adapter=DalfoxDetectionAdapter(
+            authorized_scope=scope, materializer=mat1, detect_fn=fake_dalfox_csp
+        ),
+        browser_adapter=PlaywrightXssAdapter(
+            authorized_scope=scope, materializer=mat1, verify_fn=fake_browser_confirmed
+        ),
+    )
+    res1 = await exec1.execute_handoff(_build_xss_handoff(location="QUERY"))
+    assert res1.outcome == ValidationOutcome.CONFIRMED
+    assert captured_payloads == ["<script>alert(1)</script>"]
+    assert len(res1.case_results) == 3
+
+    async def fake_browser_blocked(url: str, param: str, **kwargs):
+        return l6_envelope(
+            "csp blocked",
+            {
+                "js_execution_confirmed": False,
+                "matched_canary_token": False,
+                "csp_blocked": True,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-pw-blocked-1",
+                        "artifact_type": "BROWSER_TRACE",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    mat2 = InMemoryRequestMaterializer()
+    exec2 = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat2,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat2, probe_fn=_probe_ok(status=200)
+        ),
+        xss_adapter=DalfoxDetectionAdapter(
+            authorized_scope=scope, materializer=mat2, detect_fn=fake_dalfox_csp
+        ),
+        browser_adapter=PlaywrightXssAdapter(
+            authorized_scope=scope, materializer=mat2, verify_fn=fake_browser_blocked
+        ),
+    )
+    res2 = await exec2.execute_handoff(_build_xss_handoff(location="QUERY"))
+    assert res2.outcome == ValidationOutcome.NOT_CONFIRMED
+    assert res2.stop_reason == "CSP_BLOCKED"
+
+
+@async_test
+async def test_e2e_xss_dom_location_skips_dalfox_and_runs_playwright():
+    from websecuritycheck.validation import DalfoxDetectionAdapter, PlaywrightXssAdapter
+
+    dalfox_calls: list[str] = []
+
+    async def fake_dalfox(url: str, param: str, **kwargs):
+        dalfox_calls.append(param)
+        return l6_envelope("unused", {})
+
+    async def fake_browser_dom(url: str, param: str, **kwargs):
+        assert kwargs["parameter_location"] == "DOM"
+        return l6_envelope(
+            "dom xss confirmed",
+            {
+                "js_execution_confirmed": True,
+                "matched_canary_token": True,
+                "execution_sink": "dom_innerHTML",
+                "csp_blocked": False,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-pw-dom-1",
+                        "artifact_type": "BROWSER_TRACE",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    scope = ["https://api-target.7an6rando.workers.dev"]
+    mat = InMemoryRequestMaterializer()
+    executor = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat, probe_fn=_probe_ok(status=200)
+        ),
+        xss_adapter=DalfoxDetectionAdapter(
+            authorized_scope=scope, materializer=mat, detect_fn=fake_dalfox
+        ),
+        browser_adapter=PlaywrightXssAdapter(
+            authorized_scope=scope, materializer=mat, verify_fn=fake_browser_dom
+        ),
+    )
+
+    result = await executor.execute_handoff(_build_xss_handoff(location="DOM"))
+    assert result.outcome == ValidationOutcome.CONFIRMED
+    assert dalfox_calls == []
+    assert result.case_results[1].status == "SKIPPED"
+    assert result.case_results[2].status == "EXECUTED"
