@@ -26,14 +26,13 @@ from ..recon.browser import _trusted_proxy
 from ._common import (
     ALLOWED_XSS_METHODS,
     build_redacted_manifest,
-    format_cookie_header,
-    header_get_ci,
-    header_set_ci,
+    merge_headers_and_cookies,
     set_form_param,
     set_query_param,
     validate_cookie_map,
     validate_header_map,
     validate_parameter_name,
+    validate_timeout_seconds,
 )
 
 ALLOWED_BROWSER_LOCATIONS = frozenset({"QUERY", "FORM", "DOM"})
@@ -343,15 +342,9 @@ async def verify_xss_browser(
 
     safe_param = validate_parameter_name(parameter_name)
     safe_token = _validate_canary_token(canary_token)
-    if (
-        isinstance(timeout_seconds, bool)
-        or not isinstance(timeout_seconds, (int, float))
-        or not MIN_TIMEOUT_SECONDS <= float(timeout_seconds) <= MAX_TIMEOUT_SECONDS
-    ):
-        raise ToolError(
-            "E_INVALID_ARGUMENT",
-            f"timeout_seconds must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS}",
-        )
+    validated_timeout = validate_timeout_seconds(
+        timeout_seconds, min_s=MIN_TIMEOUT_SECONDS, max_s=MAX_TIMEOUT_SECONDS
+    )
 
     safe_headers = validate_header_map(headers)
     safe_cookies = validate_cookie_map(cookies)
@@ -375,14 +368,7 @@ async def verify_xss_browser(
         if proxy:
             context_kwargs["proxy"] = proxy
 
-        merged_headers = dict(safe_headers)
-        if safe_cookies:
-            existing_cookie = header_get_ci(merged_headers, "Cookie")
-            header_set_ci(
-                merged_headers,
-                "Cookie",
-                format_cookie_header(existing_cookie, safe_cookies),
-            )
+        merged_headers = merge_headers_and_cookies(safe_headers, safe_cookies)
         if merged_headers:
             context_kwargs["extra_http_headers"] = merged_headers
 
@@ -399,7 +385,7 @@ async def verify_xss_browser(
     console_messages: list[str] = []
     csp_header_present = False
     warnings: list[str] = []
-    deadline = time.monotonic() + float(timeout_seconds)
+    deadline = time.monotonic() + validated_timeout
 
     async def _route_handler(route: Any) -> None:
         req = route.request

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from websecuritycheck.domain.models import ArtifactManifest
+
+_DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "config" / "nuclei_templates"
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,7 @@ class InMemoryRequestMaterializer:
         self._auth_contexts = dict(auth_contexts or {})
         self._candidate_payloads: dict[str, str] = {}
         self._latest_payload_refs: dict[tuple[str, str], str] = {}
+        self._template_allowlist: dict[str, tuple[Path, Path | None]] = {}
         self.artifacts: dict[str, ArtifactManifest] = {}
 
     def register_raw_request(self, artifact_ref: str, raw_http: str) -> None:
@@ -162,6 +168,83 @@ class InMemoryRequestMaterializer:
         """Return the most recently recorded candidate payload ref for a target/parameter."""
 
         return self._latest_payload_refs.get((target_url, parameter_name))
+
+    def register_template_allowlist(
+        self,
+        template_ref: str,
+        template_path: str | Path,
+        *,
+        allowlist_root: str | Path | None = None,
+    ) -> None:
+        """Register an opaque template_allowlist_ref to a local offline YAML template."""
+
+        path = Path(template_path)
+        root = Path(allowlist_root) if allowlist_root is not None else path.parent
+        self._template_allowlist[template_ref] = (path, root)
+
+    def resolve_template_allowlist(
+        self,
+        template_refs: Sequence[str],
+    ) -> tuple[list[Path], Path | None]:
+        """Resolve opaque template_allowlist_refs strictly against registered or allowlist.json."""
+
+        paths: list[Path] = []
+        chosen_root: Path | None = None
+        disk_index, disk_root = _load_disk_template_allowlist()
+
+        for ref in template_refs:
+            if ref in self._template_allowlist:
+                tpl_path, tpl_root = self._template_allowlist[ref]
+                if chosen_root is None and tpl_root is not None:
+                    chosen_root = tpl_root
+                paths.append(tpl_path)
+                continue
+            if ref in disk_index and disk_root is not None:
+                if chosen_root is None:
+                    chosen_root = disk_root
+                paths.append(disk_index[ref])
+                continue
+            return [], None
+
+        return paths, chosen_root
+
+
+def _load_disk_template_allowlist() -> tuple[dict[str, Path], Path | None]:
+    raw_dir = os.getenv("WEBSEC_NUCLEI_TEMPLATES_DIR")
+    root = Path(raw_dir).expanduser().resolve() if raw_dir else _DEFAULT_TEMPLATES_DIR.resolve()
+    index_file = root / "allowlist.json"
+    if not index_file.is_file():
+        return {}, None
+    try:
+        payload = json.loads(index_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}, None
+    entries = payload.get("templates") if isinstance(payload, dict) else None
+    if not isinstance(entries, dict):
+        return {}, None
+    resolved: dict[str, Path] = {}
+    for ref, meta in entries.items():
+        if isinstance(meta, dict) and isinstance(meta.get("file"), str) and meta["file"].strip():
+            resolved[str(ref)] = (root / meta["file"]).resolve()
+    return resolved, root
+
+
+def resolve_template_allowlist_from_materializer(
+    materializer: Any,
+    template_refs: Sequence[str],
+) -> tuple[list[Path], Path | None]:
+    """Resolve opaque template_allowlist_refs via materializer or default disk allowlist."""
+
+    resolver = getattr(materializer, "resolve_template_allowlist", None)
+    if callable(resolver):
+        return resolver(template_refs)
+    disk_index, disk_root = _load_disk_template_allowlist()
+    paths: list[Path] = []
+    for ref in template_refs:
+        if ref not in disk_index:
+            return [], None
+        paths.append(disk_index[ref])
+    return paths, disk_root
 
 
 def resolve_candidate_payload_from_materializer(

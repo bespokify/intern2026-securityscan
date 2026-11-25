@@ -5,11 +5,14 @@ from .executor import ValidationPlanExecutor
 from .http_baseline import HttpBaselineAdapter
 from .models import (
     SUPPORTED_BROWSER_XSS_LOCATIONS,
+    SUPPORTED_CVE_LOCATIONS,
     SUPPORTED_SQLI_LOCATIONS,
     SUPPORTED_XSS_DETECTION_LOCATIONS,
     BrowserInteractionCapabilityInput,
     BrowserInteractionCapabilityOutput,
     CapabilityExecutionStatus,
+    CveSafeCheckCapabilityInput,
+    CveSafeCheckCapabilityOutput,
     DetectionStatus,
     HttpRequestCapabilityInput,
     HttpRequestCapabilityOutput,
@@ -20,12 +23,14 @@ from .models import (
     SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
+    TemplateProof,
     TestCaseExecutionRecord,
     ValidationOutcome,
     XssDetectionCapabilityInput,
     XssDetectionCapabilityOutput,
     XSSProof,
 )
+from .nuclei_adapter import NucleiCveAdapter
 from .playwright_adapter import PlaywrightXssAdapter
 from .resolvers import (
     InMemoryRequestMaterializer,
@@ -34,15 +39,23 @@ from .resolvers import (
     ResolvedAuthContext,
 )
 from .sqlmap_adapter import SqlmapDetectionAdapter
-from .verifier import verify_browser_xss_proofs, verify_sqli_proofs, verify_xss_detection_proofs
+from .verifier import (
+    verify_browser_xss_proofs,
+    verify_cve_safe_check_proofs,
+    verify_sqli_proofs,
+    verify_xss_detection_proofs,
+)
 
 __all__ = [
     "SUPPORTED_BROWSER_XSS_LOCATIONS",
+    "SUPPORTED_CVE_LOCATIONS",
     "SUPPORTED_SQLI_LOCATIONS",
     "SUPPORTED_XSS_DETECTION_LOCATIONS",
     "BrowserInteractionCapabilityInput",
     "BrowserInteractionCapabilityOutput",
     "CapabilityExecutionStatus",
+    "CveSafeCheckCapabilityInput",
+    "CveSafeCheckCapabilityOutput",
     "DalfoxDetectionAdapter",
     "DetectionStatus",
     "HttpBaselineAdapter",
@@ -50,6 +63,7 @@ __all__ = [
     "HttpRequestCapabilityOutput",
     "InMemoryRequestMaterializer",
     "MaterializedRequest",
+    "NucleiCveAdapter",
     "PlanExecutionResult",
     "PlaywrightXssAdapter",
     "ReflectionContext",
@@ -61,6 +75,7 @@ __all__ = [
     "SqliDetectionCapabilityInput",
     "SqliDetectionCapabilityOutput",
     "SqlmapDetectionAdapter",
+    "TemplateProof",
     "TestCaseExecutionRecord",
     "ValidationOutcome",
     "ValidationPlanExecutor",
@@ -68,6 +83,7 @@ __all__ = [
     "XssDetectionCapabilityInput",
     "XssDetectionCapabilityOutput",
     "verify_browser_xss_proofs",
+    "verify_cve_safe_check_proofs",
     "verify_sqli_proofs",
     "verify_xss_detection_proofs",
 ]

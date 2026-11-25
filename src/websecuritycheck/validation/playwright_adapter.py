@@ -9,7 +9,12 @@ from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import playwright_xss as l6_playwright_xss
 from websecuritycheck.domain.models import ExecutionPolicy
 
-from ._policy import check_scope_and_policy
+from ._policy import (
+    check_scope_and_policy,
+    effective_timeout_seconds,
+    execution_status_for_tool_error,
+    record_artifact_manifests,
+)
 from .models import (
     SUPPORTED_BROWSER_XSS_LOCATIONS,
     BrowserInteractionCapabilityInput,
@@ -82,9 +87,7 @@ class PlaywrightXssAdapter:
             self._materializer, request.candidate_payload_ref
         )
 
-        effective_timeout = float(request.timeout_seconds)
-        if self._policy is not None:
-            effective_timeout = min(effective_timeout, float(self._policy.max_execution_seconds))
+        effective_timeout = effective_timeout_seconds(request.timeout_seconds, self._policy)
 
         try:
             envelope_res = await self._verify_fn(
@@ -100,22 +103,15 @@ class PlaywrightXssAdapter:
                 body=materialized.body,
             )
         except ToolError as exc:
-            exec_status = (
-                CapabilityExecutionStatus.TIMEOUT
-                if exc.code == "E_TIMEOUT"
-                else CapabilityExecutionStatus.FAILED
-            )
             return BrowserInteractionCapabilityOutput(
-                execution_status=exec_status,
+                execution_status=execution_status_for_tool_error(exc),
                 error_code=exc.code,
             )
 
         data = envelope_res.get("data") or {}
-        artifact_refs: list[str] = []
-        for manifest in data.get("artifact_manifests") or []:
-            ref = self._materializer.record_artifact(manifest)
-            if ref not in artifact_refs:
-                artifact_refs.append(ref)
+        artifact_refs = record_artifact_manifests(
+            self._materializer, data.get("artifact_manifests")
+        )
 
         js_confirmed = bool(data.get("js_execution_confirmed", False))
         matched_canary = bool(data.get("matched_canary_token", False))

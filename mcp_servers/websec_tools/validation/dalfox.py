@@ -7,9 +7,7 @@ redacts sensitive data from all persisted artifacts.
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
 import re
 import tempfile
 from collections.abc import Awaitable, Callable
@@ -24,7 +22,9 @@ from ..probes import _validate_target
 from ._common import (
     ALLOWED_XSS_METHODS,
     MAX_OUTPUT_BYTES,
+    assert_no_forbidden_flags,
     build_redacted_manifest,
+    compute_per_request_timeout,
     format_cookie_header,
     header_get_ci,
     header_set_ci,
@@ -35,7 +35,10 @@ from ._common import (
     split_raw_request,
     validate_cookie_map,
     validate_header_map,
+    validate_int_range,
     validate_parameter_name,
+    validate_timeout_seconds,
+    write_ephemeral_file,
 )
 
 DEFAULT_DALFOX_PATH = "dalfox"
@@ -140,18 +143,12 @@ def _assert_safe_argv(argv: list[str]) -> None:
         )
     if "--format=json" not in argv and "--format" not in argv:
         raise ToolError("E_INVALID_ARGUMENT", "Dalfox argv must enforce JSON output format")
-
-    for arg in argv:
-        lowered = arg.casefold()
-        if lowered in FORBIDDEN_FLAGS or any(
-            lowered.startswith(prefix) for prefix in _FORBIDDEN_FLAG_PREFIXES
-        ):
-            raise ToolError("E_INVALID_ARGUMENT", f"forbidden Dalfox flag {arg!r}")
-        if lowered.startswith(("authorization:", "cookie:")) or "bearer " in lowered:
-            raise ToolError(
-                "E_INVALID_ARGUMENT",
-                "credentials must not be embedded directly in Dalfox argv",
-            )
+    assert_no_forbidden_flags(
+        argv,
+        forbidden_flags=FORBIDDEN_FLAGS,
+        forbidden_prefixes=_FORBIDDEN_FLAG_PREFIXES,
+        tool_label="Dalfox",
+    )
 
 
 def _classify_reflection_context(inject_type: str, evidence: str, payload: str) -> str:
@@ -549,21 +546,10 @@ async def detect_xss(
         raise ToolError("E_INVALID_ARGUMENT", "Only risk_profile=LOW is permitted in v0.1")
 
     safe_param = validate_parameter_name(parameter_name)
-    if (
-        isinstance(timeout_seconds, bool)
-        or not isinstance(timeout_seconds, (int, float))
-        or not MIN_TIMEOUT_SECONDS <= float(timeout_seconds) <= MAX_TIMEOUT_SECONDS
-    ):
-        raise ToolError(
-            "E_INVALID_ARGUMENT",
-            f"timeout_seconds must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS}",
-        )
-    if (
-        isinstance(max_requests, bool)
-        or not isinstance(max_requests, int)
-        or not 1 <= max_requests <= 500
-    ):
-        raise ToolError("E_INVALID_ARGUMENT", "max_requests must be between 1 and 500")
+    validated_timeout = validate_timeout_seconds(
+        timeout_seconds, min_s=MIN_TIMEOUT_SECONDS, max_s=MAX_TIMEOUT_SECONDS
+    )
+    validate_int_range(max_requests, name="max_requests", min_v=1, max_v=500)
 
     safe_headers = validate_header_map(headers)
     safe_cookies = validate_cookie_map(cookies)
@@ -636,12 +622,11 @@ async def detect_xss(
         default=DEFAULT_DALFOX_PATH,
         label="Dalfox",
     )
-    per_req_timeout = max(
-        MIN_PER_REQUEST_TIMEOUT,
-        min(
-            MAX_PER_REQUEST_TIMEOUT,
-            int(float(timeout_seconds) // 4) or DEFAULT_PER_REQUEST_TIMEOUT,
-        ),
+    per_req_timeout = compute_per_request_timeout(
+        validated_timeout,
+        default=DEFAULT_PER_REQUEST_TIMEOUT,
+        min_s=MIN_PER_REQUEST_TIMEOUT,
+        max_s=MAX_PER_REQUEST_TIMEOUT,
     )
 
     with tempfile.TemporaryDirectory(prefix="websec-dalfox-") as tmp_dir:
@@ -673,10 +658,9 @@ async def detect_xss(
 
         config_payload = _build_dalfox_config(merged_headers)
         if config_payload:
-            cfg_file = tmp_path / "dalfox_config.json"
-            cfg_file.write_text(json.dumps(config_payload), encoding="utf-8")
-            with contextlib.suppress(OSError):
-                os.chmod(cfg_file, 0o600)
+            cfg_file = write_ephemeral_file(
+                tmp_path / "dalfox_config.json", json.dumps(config_payload)
+            )
             argv.extend(["--config", str(cfg_file)])
 
         _assert_safe_argv(argv)

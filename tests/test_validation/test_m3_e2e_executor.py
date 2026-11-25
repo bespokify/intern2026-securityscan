@@ -780,3 +780,154 @@ async def test_e2e_xss_dom_location_skips_dalfox_and_runs_playwright():
     assert dalfox_calls == []
     assert result.case_results[1].status == "SKIPPED"
     assert result.case_results[2].status == "EXECUTED"
+
+
+def _build_cve_handoff(
+    *,
+    template_refs: list[str] | None = None,
+    location: str | None = None,
+) -> dict:
+    target_input = {"parameter": "id", "location": location} if location is not None else None
+    cap_args: dict = {"risk_profile": "LOW", "timeout_seconds": 60}
+    if template_refs is not None:
+        cap_args["template_allowlist_refs"] = template_refs
+    return {
+        "schema_version": "0.1.0",
+        "plan": {
+            "plan_id": "PLAN-CVE-001",
+            "hypothesis_ref": "HYP-CVE-001",
+            "execution_limits": {"aggregate_max_requests": 80},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "baseline",
+                    "capability_id": "HTTP_REQUEST",
+                    "dependencies": [],
+                    "stop_conditions": ["AUTH_FAILURE", "RATE_LIMITED", "WAF_OR_FILTER_DETECTED"],
+                    "max_requests": 1,
+                    "capability_arguments": {"sample_count": 1, "timeout_seconds": 15},
+                },
+                {
+                    "test_case_id": "TC-002",
+                    "tactic_step_ref": "safe_template_verification",
+                    "capability_id": "CVE_SAFE_CHECK",
+                    "dependencies": ["TC-001"],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND", "AUTH_FAILURE", "RATE_LIMITED"],
+                    "max_requests": 50,
+                    "capability_arguments": cap_args,
+                },
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": "https://api-target.7an6rando.workers.dev", "method": "GET"},
+            "input": target_input,
+        },
+    }
+
+
+@async_test
+async def test_e2e_cve_safe_check_endpoint_level_confirmed_and_not_confirmed():
+    from websecuritycheck.validation import NucleiCveAdapter
+
+    async def fake_nuclei_match(url: str, template_paths, **kwargs):
+        return l6_envelope(
+            "matched",
+            {
+                "executed_template_ids": ["safe-http-reachability-check"],
+                "matched_template_ids": ["safe-http-reachability-check"],
+                "matcher_names": ["http-ok"],
+                "findings": [
+                    {
+                        "template_id": "safe-http-reachability-check",
+                        "matcher_name": "http-ok",
+                        "matched_at": url,
+                        "redacted_evidence_summary": "template=safe-http-reachability-check",
+                    }
+                ],
+                "target_stable": True,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-nuclei-e2e-1",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "media_type": "text/plain",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    scope = ["https://api-target.7an6rando.workers.dev"]
+    mat1 = InMemoryRequestMaterializer()
+    exec1 = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat1,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat1, probe_fn=_probe_ok(status=200)
+        ),
+        cve_adapter=NucleiCveAdapter(
+            authorized_scope=scope, materializer=mat1, check_fn=fake_nuclei_match
+        ),
+    )
+    res1 = await exec1.execute_handoff(
+        _build_cve_handoff(template_refs=["tpl-safe-http-reachability-check"], location=None)
+    )
+    assert res1.outcome == ValidationOutcome.CONFIRMED
+    assert res1.stop_reason == "VERIFIED_PROOF_FOUND"
+    assert res1.matched_template_ids == ["safe-http-reachability-check"]
+    assert any(p.verified for p in res1.proofs)
+
+    async def fake_nuclei_clean(url: str, template_paths, **kwargs):
+        return l6_envelope(
+            "clean",
+            {
+                "executed_template_ids": ["safe-http-reachability-check"],
+                "matched_template_ids": [],
+                "matcher_names": [],
+                "findings": [],
+                "target_stable": True,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-nuclei-clean-1",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "media_type": "text/plain",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+        )
+
+    mat2 = InMemoryRequestMaterializer()
+    exec2 = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat2,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat2, probe_fn=_probe_ok(status=200)
+        ),
+        cve_adapter=NucleiCveAdapter(
+            authorized_scope=scope, materializer=mat2, check_fn=fake_nuclei_clean
+        ),
+    )
+    res2 = await exec2.execute_handoff(
+        _build_cve_handoff(template_refs=["tpl-safe-http-reachability-check"], location="PATH")
+    )
+    assert res2.outcome == ValidationOutcome.NOT_CONFIRMED
+    assert res2.matched_template_ids == []
+
+
+@async_test
+async def test_e2e_cve_safe_check_without_allowlist_returns_unsupported():
+    from websecuritycheck.validation import NucleiCveAdapter
+
+    scope = ["https://api-target.7an6rando.workers.dev"]
+    mat = InMemoryRequestMaterializer()
+    executor = ValidationPlanExecutor(
+        authorized_scope=scope,
+        materializer=mat,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=scope, materializer=mat, probe_fn=_probe_ok(status=200)
+        ),
+        cve_adapter=NucleiCveAdapter(authorized_scope=scope, materializer=mat),
+    )
+    res = await executor.execute_handoff(_build_cve_handoff(template_refs=[], location=None))
+    assert res.outcome == ValidationOutcome.UNSUPPORTED
+    assert res.stop_reason == "NO_APPROVED_TEMPLATE"

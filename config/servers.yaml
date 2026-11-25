@@ -39,6 +39,8 @@ servers:
       # Constrained Module 3 validation tools (empty falls back to L6 defaults).
       WEBSEC_SQLMAP_PATH: "${WEBSEC_SQLMAP_PATH}"
       WEBSEC_DALFOX_PATH: "${WEBSEC_DALFOX_PATH}"
+      WEBSEC_NUCLEI_PATH: "${WEBSEC_NUCLEI_PATH}"
+      WEBSEC_NUCLEI_TEMPLATES_DIR: "${WEBSEC_NUCLEI_TEMPLATES_DIR}"
 
   # Partner's server. Fill in once the transport is agreed.
   - name: partner-websec

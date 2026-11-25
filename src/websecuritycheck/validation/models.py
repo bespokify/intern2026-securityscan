@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Literal
 
@@ -9,6 +10,8 @@ from pydantic import Field, field_validator
 
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import StrictModel, _validate_opaque_artifact_ref
+
+_CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 
 SUPPORTED_SQLI_LOCATIONS = frozenset(
     {
@@ -33,6 +36,16 @@ SUPPORTED_BROWSER_XSS_LOCATIONS = frozenset(
         InputLocation.QUERY,
         InputLocation.FORM,
         InputLocation.DOM,
+    }
+)
+
+SUPPORTED_CVE_LOCATIONS = frozenset(
+    {
+        InputLocation.QUERY,
+        InputLocation.FORM,
+        InputLocation.JSON_BODY,
+        InputLocation.HEADER,
+        InputLocation.PATH,
     }
 )
 
@@ -292,6 +305,66 @@ class BrowserInteractionCapabilityOutput(StrictModel):
     error_code: str | None = None
 
 
+class TemplateProof(StrictModel):
+    """Structured allowlisted Nuclei template match proof."""
+
+    template_id: str = Field(min_length=1)
+    verification_method: str = Field(min_length=1)
+    cve_id: str | None = None
+    matcher_name: str | None = None
+    matched_at: str | None = None
+    evidence_refs: list[str] = Field(default_factory=list)
+    redacted_evidence_summary: str | None = None
+    verified: bool = False
+
+
+class CveSafeCheckCapabilityInput(StrictModel):
+    """Input contract for ``CVE_SAFE_CHECK`` matching ``capabilities_catalog.json``."""
+
+    target_url: str = Field(min_length=1)
+    cve_id: str | None = None
+    technology_name: str | None = None
+    technology_version: str | None = None
+    template_allowlist_refs: list[str] = Field(min_length=1)
+    auth_ref: str | None = None
+    max_requests: int = Field(default=50, ge=1, le=200)
+    timeout_seconds: int = Field(default=60, ge=5, le=300)
+    risk_profile: RiskProfile = RiskProfile.LOW
+
+    @field_validator("cve_id")
+    @classmethod
+    def validate_cve_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if not cleaned:
+            return None
+        if not _CVE_ID_RE.fullmatch(cleaned):
+            raise ValueError(f"cve_id {value!r} must match CVE-YYYY-NNNN")
+        return cleaned
+
+    @field_validator("template_allowlist_refs")
+    @classmethod
+    def validate_template_refs(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not item:
+                raise ValueError("template_allowlist_refs entries must be non-empty")
+            _validate_opaque_artifact_ref(item)
+        return value
+
+
+class CveSafeCheckCapabilityOutput(StrictModel):
+    """Output contract for ``CVE_SAFE_CHECK`` matching ``capabilities_catalog.json``."""
+
+    execution_status: CapabilityExecutionStatus
+    detection_status: DetectionStatus
+    matched_template_ids: list[str] = Field(default_factory=list)
+    matcher_names: list[str] = Field(default_factory=list)
+    proofs: list[TemplateProof] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    error_code: str | None = None
+
+
 class ValidationOutcome(StrEnum):
     """Terminal validation outcome matching ``tactics/sqli/sqli_testing.yaml``."""
 
@@ -317,6 +390,7 @@ class TestCaseExecutionRecord(StrictModel):
     sqli_output: SqliDetectionCapabilityOutput | None = None
     xss_output: XssDetectionCapabilityOutput | None = None
     browser_output: BrowserInteractionCapabilityOutput | None = None
+    cve_output: CveSafeCheckCapabilityOutput | None = None
     triggered_stop_conditions: list[str] = Field(default_factory=list)
 
 
@@ -330,7 +404,8 @@ class PlanExecutionResult(StrictModel):
     dbms_identified: str | None = None
     tested_techniques: list[SQLiTechnique] = Field(default_factory=list)
     confirmed_techniques: list[SQLiTechnique] = Field(default_factory=list)
-    proofs: list[SQLiProof | XSSProof] = Field(default_factory=list)
+    matched_template_ids: list[str] = Field(default_factory=list)
+    proofs: list[SQLiProof | XSSProof | TemplateProof] = Field(default_factory=list)
     artifact_refs: list[str] = Field(default_factory=list)
     case_results: list[TestCaseExecutionRecord] = Field(default_factory=list)
     estimated_requests_budget_used: int = Field(default=0, ge=0)

@@ -1,4 +1,4 @@
-"""Shared validation helpers for Layer 6 XSS and browser verification tools."""
+"""Shared validation helpers for Layer 6 SQLi, XSS, browser, and CVE tools."""
 
 from __future__ import annotations
 
@@ -7,20 +7,42 @@ import contextlib
 import hashlib
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..errors import ToolError
-from .sqlmap import redact_sensitive_text
 
 ALLOWED_XSS_METHODS = frozenset({"GET", "POST"})
 MAX_PARAM_LENGTH = 256
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
 _PARAM_SAFE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,256}$")
+_SENSITIVE_HEADER_RE = re.compile(
+    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token)"
+    r"(\s*:\s*)(.+)$"
+)
+_ESCAPED_SENSITIVE_HEADER_RE = re.compile(
+    r"(?i)((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token)"
+    r"(\s*:\s*)((?:(?!\\r|\\n|\"|\r|\n).)+)"
+)
+_BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}")
+_SENSITIVE_KV_RE = re.compile(
+    r"(?i)(\b(?:password|passwd|secret|token|api_key|apikey|access_token|refresh_token|"
+    r"sessionid|session_id)\b\s*[:=]\s*)([\"']?)([^&\s,;\"'\r\n]+)\2"
+)
 
 Runner = Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]]
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact credentials, cookies, tokens, and secrets from text before persistence."""
+    redacted = _SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", text)
+    redacted = _ESCAPED_SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", redacted)
+    redacted = _BEARER_RE.sub(r"\1 [REDACTED]", redacted)
+    redacted = _SENSITIVE_KV_RE.sub(r"\1\2[REDACTED]\2", redacted)
+    return redacted
 
 
 def resolve_executable(
@@ -43,6 +65,43 @@ def resolve_executable(
     ):
         raise ToolError("E_TOOL_UNAVAILABLE", f"{label} executable configuration is invalid")
     return os.path.expanduser(candidate) if candidate.startswith("~") else candidate
+
+
+def validate_timeout_seconds(
+    timeout_seconds: float,
+    *,
+    min_s: float,
+    max_s: float,
+) -> float:
+    """Validate bounded execution timeout in seconds."""
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not min_s <= float(timeout_seconds) <= max_s
+    ):
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            f"timeout_seconds must be between {min_s} and {max_s}",
+        )
+    return float(timeout_seconds)
+
+
+def validate_int_range(value: int, *, name: str, min_v: int, max_v: int) -> int:
+    """Validate bounded integer argument (rejecting booleans)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not min_v <= value <= max_v:
+        raise ToolError("E_INVALID_ARGUMENT", f"{name} must be between {min_v} and {max_v}")
+    return value
+
+
+def compute_per_request_timeout(
+    total_timeout: float,
+    *,
+    default: int = 10,
+    min_s: int = 2,
+    max_s: int = 30,
+) -> int:
+    """Derive bounded per-request timeout from total execution timeout."""
+    return max(min_s, min(max_s, int(float(total_timeout) // 4) or default))
 
 
 def validate_parameter_name(parameter_name: str) -> str:
@@ -120,6 +179,18 @@ def format_cookie_header(existing_cookie: str | None, cookies: dict[str, str]) -
     return "; ".join(f"{key}={value}" for key, value in merged.items())
 
 
+def merge_headers_and_cookies(
+    headers: dict[str, str],
+    cookies: dict[str, str],
+) -> dict[str, str]:
+    """Return a merged header map folding any cookies into the Cookie header."""
+    merged = dict(headers)
+    if cookies:
+        existing_cookie = header_get_ci(merged, "Cookie")
+        header_set_ci(merged, "Cookie", format_cookie_header(existing_cookie, cookies))
+    return merged
+
+
 def split_raw_request(raw_request: str) -> tuple[str, str, dict[str, str], str]:
     """Split an HTTP/1.1 raw request into method, target, headers, and body."""
     normalized = raw_request.replace("\r\n", "\n")
@@ -174,6 +245,38 @@ def set_form_param(
     elif not any(k == parameter_name for k, _ in pairs):
         pairs.append((parameter_name, value))
     return urlencode(pairs)
+
+
+def assert_no_forbidden_flags(
+    argv: Sequence[str],
+    *,
+    forbidden_flags: frozenset[str],
+    forbidden_prefixes: tuple[str, ...],
+    tool_label: str,
+    forbid_credentials_in_argv: bool = True,
+) -> None:
+    """Verify CLI argv contains no forbidden flags or inline credentials."""
+    for arg in argv:
+        lowered = arg.casefold()
+        if lowered in forbidden_flags or any(
+            lowered.startswith(prefix) for prefix in forbidden_prefixes
+        ):
+            raise ToolError("E_INVALID_ARGUMENT", f"forbidden {tool_label} flag {arg!r}")
+        if forbid_credentials_in_argv and (
+            lowered.startswith(("authorization:", "cookie:")) or "bearer " in lowered
+        ):
+            raise ToolError(
+                "E_INVALID_ARGUMENT",
+                f"credentials must not be embedded directly in {tool_label} argv",
+            )
+
+
+def write_ephemeral_file(path: Path, content: str) -> Path:
+    """Write a temporary file with restricted 0o600 permissions (best-effort)."""
+    path.write_text(content, encoding="utf-8")
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+    return path
 
 
 def build_redacted_manifest(

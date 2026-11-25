@@ -10,7 +10,12 @@ from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import dalfox as l6_dalfox
 from websecuritycheck.domain.models import ExecutionPolicy
 
-from ._policy import check_scope_and_policy
+from ._policy import (
+    check_scope_and_policy,
+    effective_timeout_seconds,
+    execution_status_for_tool_error,
+    record_artifact_manifests,
+)
 from .models import (
     SUPPORTED_XSS_DETECTION_LOCATIONS,
     CapabilityExecutionStatus,
@@ -106,9 +111,7 @@ class DalfoxDetectionAdapter:
             auth_ref=request.auth_ref,
         )
 
-        effective_timeout = float(request.timeout_seconds)
-        if self._policy is not None:
-            effective_timeout = min(effective_timeout, float(self._policy.max_execution_seconds))
+        effective_timeout = effective_timeout_seconds(request.timeout_seconds, self._policy)
 
         try:
             envelope_res = await self._detect_fn(
@@ -125,23 +128,16 @@ class DalfoxDetectionAdapter:
                 max_requests=request.max_requests,
             )
         except ToolError as exc:
-            exec_status = (
-                CapabilityExecutionStatus.TIMEOUT
-                if exc.code == "E_TIMEOUT"
-                else CapabilityExecutionStatus.FAILED
-            )
             return XssDetectionCapabilityOutput(
-                execution_status=exec_status,
+                execution_status=execution_status_for_tool_error(exc),
                 detection_status=DetectionStatus.INCONCLUSIVE,
                 error_code=exc.code,
             )
 
         data = envelope_res.get("data") or {}
-        artifact_refs: list[str] = []
-        for manifest in data.get("artifact_manifests") or []:
-            ref = self._materializer.record_artifact(manifest)
-            if ref not in artifact_refs:
-                artifact_refs.append(ref)
+        artifact_refs = record_artifact_manifests(
+            self._materializer, data.get("artifact_manifests")
+        )
 
         anomalies_present = (
             not bool(data.get("target_stable", True))

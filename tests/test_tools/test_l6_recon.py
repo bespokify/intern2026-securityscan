@@ -471,4 +471,5 @@ def test_server_registers_all_l6_tools():
         "detect_sqli",
         "detect_xss",
         "verify_xss_browser",
+        "check_cve_nuclei",
     ]

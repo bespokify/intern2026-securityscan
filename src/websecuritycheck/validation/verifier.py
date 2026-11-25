@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from mcp_servers.websec_tools.validation.sqlmap import redact_sensitive_text
+from mcp_servers.websec_tools.validation._common import redact_sensitive_text
 from websecuritycheck.domain.models import _validate_opaque_artifact_ref
 
 from .models import (
     BrowserInteractionCapabilityOutput,
     CapabilityExecutionStatus,
+    CveSafeCheckCapabilityOutput,
     DetectionStatus,
     HttpRequestCapabilityOutput,
     ReflectionContext,
     SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
+    TemplateProof,
     XssDetectionCapabilityOutput,
     XSSProof,
 )
@@ -321,3 +323,73 @@ def verify_browser_xss_proofs(
         )
 
     return output.model_copy(update={"proofs": verified_proofs})
+
+
+_CVE_TEMPLATE_METHOD = "nuclei_allowlisted_template_match"
+
+
+def _redact_optional(text: str | None) -> str | None:
+    return redact_sensitive_text(text) if text is not None else None
+
+
+def verify_cve_safe_check_proofs(
+    output: CveSafeCheckCapabilityOutput,
+    *,
+    allowed_template_ids: set[str] | frozenset[str],
+    baseline: HttpRequestCapabilityOutput | None = None,
+    candidate_proofs: list[TemplateProof] | None = None,
+    anomalies_present: bool = False,
+) -> CveSafeCheckCapabilityOutput:
+    """Deterministically verify allowlisted ``CVE_SAFE_CHECK`` template proofs."""
+
+    source_proofs = list(candidate_proofs if candidate_proofs is not None else output.proofs)
+    baseline_blocked = bool(
+        baseline is not None
+        and (
+            baseline.reachable is False
+            or baseline.auth_failure_detected
+            or baseline.rate_limited
+            or baseline.waf_or_filter_detected
+        )
+    )
+    anomalies = anomalies_present or baseline_blocked
+
+    matched_set = set(output.matched_template_ids)
+    verified_proofs: list[TemplateProof] = []
+    verified_template_ids: list[str] = []
+
+    for proof in source_proofs:
+        can_verify = (
+            output.execution_status == CapabilityExecutionStatus.COMPLETED
+            and not anomalies
+            and proof.verification_method == _CVE_TEMPLATE_METHOD
+            and proof.template_id in allowed_template_ids
+            and proof.template_id in matched_set
+            and bool(proof.matcher_name or proof.matched_at)
+            and _are_valid_opaque_refs(proof.evidence_refs)
+        )
+        updated = proof.model_copy(
+            update={
+                "redacted_evidence_summary": _redact_optional(proof.redacted_evidence_summary),
+                "verified": can_verify,
+            }
+        )
+        verified_proofs.append(updated)
+        if can_verify and updated.template_id not in verified_template_ids:
+            verified_template_ids.append(updated.template_id)
+
+    if output.execution_status != CapabilityExecutionStatus.COMPLETED or anomalies:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    elif verified_template_ids:
+        detection_status = DetectionStatus.CONFIRMED
+    elif output.matched_template_ids or source_proofs:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    else:
+        detection_status = DetectionStatus.NOT_DETECTED
+
+    return output.model_copy(
+        update={
+            "detection_status": detection_status,
+            "proofs": verified_proofs,
+        }
+    )

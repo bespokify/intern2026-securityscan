@@ -277,6 +277,34 @@ async def verify_xss_browser(
     )
 
 
+async def check_cve_nuclei(
+    target: str,
+    template_paths: list[str],
+    cve_id: str | None = None,
+    technology_name: str | None = None,
+    technology_version: str | None = None,
+    timeout_seconds: float = 60.0,
+    max_requests: int = 50,
+    headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run constrained, offline-allowlisted Nuclei CVE verification under LOW risk profile."""
+
+    return await _invoke(
+        validation_tools.nuclei.check_cve_nuclei,
+        target,
+        template_paths,
+        cve_id=cve_id,
+        technology_name=technology_name,
+        technology_version=technology_version,
+        timeout_seconds=timeout_seconds,
+        max_requests=max_requests,
+        risk_profile="LOW",
+        headers=headers,
+        cookies=cookies,
+    )
+
+
 TOOLS = (
     probe_http,
     get_response_headers,
@@ -299,6 +327,7 @@ TOOLS = (
     detect_sqli,
     detect_xss,
     verify_xss_browser,
+    check_cve_nuclei,
 )
 
 

@@ -24,6 +24,7 @@ TOOL_COVERAGE = {
     "detect_sqli": "sqlmap",
     "detect_xss": "dalfox",
     "verify_xss_browser": "playwright_xss",
+    "check_cve_nuclei": "nuclei",
 }
 
 
@@ -46,4 +47,5 @@ def test_tool_inventory_has_no_unclassified_entries():
         "sqlmap",
         "dalfox",
         "playwright_xss",
+        "nuclei",
     }

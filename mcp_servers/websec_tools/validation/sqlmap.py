@@ -6,22 +6,38 @@ exfiltration, enumeration, OS shell, file R/W, and WAF tamper flags.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import hashlib
 import json
-import os
 import re
 import tempfile
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
+from ._common import (
+    MAX_OUTPUT_BYTES,
+    Runner,
+    build_redacted_manifest,
+    compute_per_request_timeout,
+    format_cookie_header,
+    header_get_ci,
+    header_set_ci,
+    redact_sensitive_text,
+    resolve_executable,
+    run_subprocess,
+    set_form_param,
+    set_query_param,
+    split_raw_request,
+    validate_cookie_map,
+    validate_header_map,
+    validate_parameter_name,
+    validate_timeout_seconds,
+    write_ephemeral_file,
+)
 
 DEFAULT_SQLMAP_PATH = "sqlmap"
 DEFAULT_TIMEOUT_SECONDS = 120.0
@@ -30,9 +46,7 @@ MAX_TIMEOUT_SECONDS = 300.0
 DEFAULT_PER_REQUEST_TIMEOUT = 10
 MIN_PER_REQUEST_TIMEOUT = 2
 MAX_PER_REQUEST_TIMEOUT = 30
-MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_FINDINGS = 20
-MAX_PARAM_LENGTH = 256
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 ALLOWED_LOCATIONS = frozenset({"QUERY", "FORM", "JSON_BODY", "COOKIE", "HEADER"})
@@ -94,21 +108,9 @@ _FORBIDDEN_FLAG_PREFIXES = (
     "--eval",
     "--reg-",
 )
-_PARAM_SAFE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,256}$")
 _DBMS_HINT_RE = re.compile(r"^[A-Za-z0-9 _.-]{1,40}$")
-_SENSITIVE_HEADER_RE = re.compile(
-    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token)"
-    r"(\s*:\s*)(.+)$"
-)
-_BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}")
-_SENSITIVE_KV_RE = re.compile(
-    r"(?i)(\b(?:password|passwd|secret|token|api_key|apikey|access_token|refresh_token|"
-    r"sessionid|session_id)\b\s*[:=]\s*)([\"']?)([^&\s,;\"'\r\n]+)\2"
-)
 _PARAMETER_HEADER_RE = re.compile(r"^Parameter:\s*(.+?)\s*(?:\(([^)]+)\))?\s*$")
 _DBMS_LINE_RE = re.compile(r"(?im)^back-end DBMS:\s*(.+)$")
-
-Runner = Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]]
 
 
 class SQLMapFinding(BaseModel):
@@ -149,40 +151,17 @@ class SQLMapExecutionData(BaseModel):
     artifact_manifests: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def redact_sensitive_text(text: str) -> str:
-    """Redact credentials, cookies, tokens, and secrets from text before persistence."""
-
-    redacted = _SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", text)
-    redacted = _BEARER_RE.sub(r"\1 [REDACTED]", redacted)
-    redacted = _SENSITIVE_KV_RE.sub(r"\1\2[REDACTED]\2", redacted)
-    return redacted
-
-
 def _resolve_executable(executable: str | None) -> str:
-    candidate = executable if executable is not None else os.getenv("WEBSEC_SQLMAP_PATH")
-    if candidate is None or candidate == "":
-        return DEFAULT_SQLMAP_PATH
-    if (
-        not isinstance(candidate, str)
-        or not candidate.strip()
-        or "\x00" in candidate
-        or any(ord(ch) < 32 for ch in candidate)
-        or candidate.startswith("-")
-    ):
-        raise ToolError("E_TOOL_UNAVAILABLE", "SQLMap executable configuration is invalid")
-    return os.path.expanduser(candidate) if candidate.startswith("~") else candidate
+    return resolve_executable(
+        executable,
+        env_var="WEBSEC_SQLMAP_PATH",
+        default=DEFAULT_SQLMAP_PATH,
+        label="SQLMap",
+    )
 
 
 def _validate_parameter_name(parameter_name: str) -> str:
-    if (
-        not isinstance(parameter_name, str)
-        or not parameter_name
-        or len(parameter_name) > MAX_PARAM_LENGTH
-        or parameter_name.startswith("-")
-        or not _PARAM_SAFE_RE.fullmatch(parameter_name)
-    ):
-        raise ToolError("E_INVALID_ARGUMENT", "parameter_name contains unsupported characters")
-    return parameter_name
+    return validate_parameter_name(parameter_name)
 
 
 def _normalize_techniques(techniques: Sequence[str] | None) -> tuple[list[str], str]:
@@ -222,50 +201,10 @@ def _validate_dbms_hint(dbms_hint: str | None) -> str | None:
     return cleaned
 
 
-def _validate_header_map(headers: dict[str, str] | None) -> dict[str, str]:
-    cleaned: dict[str, str] = {}
-    if not headers:
-        return cleaned
-    for name, value in headers.items():
-        if not isinstance(name, str) or not isinstance(value, str):
-            raise ToolError("E_INVALID_ARGUMENT", "headers must map strings to strings")
-        if any(ch in name for ch in "\r\n\x00:") or not name.strip():
-            raise ToolError("E_INVALID_ARGUMENT", "header name is invalid")
-        if any(ch in value for ch in "\r\n\x00"):
-            raise ToolError("E_INVALID_ARGUMENT", "header value contains forbidden characters")
-        cleaned[name.strip()] = value
-    return cleaned
-
-
-def _validate_cookie_map(cookies: dict[str, str] | None) -> dict[str, str]:
-    cleaned: dict[str, str] = {}
-    if not cookies:
-        return cleaned
-    for name, value in cookies.items():
-        if not isinstance(name, str) or not isinstance(value, str):
-            raise ToolError("E_INVALID_ARGUMENT", "cookies must map strings to strings")
-        if any(ch in name for ch in "\r\n\x00=;") or not name.strip():
-            raise ToolError("E_INVALID_ARGUMENT", "cookie name is invalid")
-        if any(ch in value for ch in "\r\n\x00;"):
-            raise ToolError("E_INVALID_ARGUMENT", "cookie value contains forbidden characters")
-        cleaned[name.strip()] = value
-    return cleaned
-
-
-def _header_get_ci(headers: dict[str, str], target_name: str) -> str | None:
-    wanted = target_name.casefold()
-    for name, value in headers.items():
-        if name.casefold() == wanted:
-            return value
-    return None
-
-
-def _header_set_ci(headers: dict[str, str], name: str, value: str) -> None:
-    wanted = name.casefold()
-    for existing in list(headers):
-        if existing.casefold() == wanted:
-            del headers[existing]
-    headers[name] = value
+_validate_header_map = validate_header_map
+_validate_cookie_map = validate_cookie_map
+_header_get_ci = header_get_ci
+_header_set_ci = header_set_ci
 
 
 def _inject_json_marker(
@@ -330,52 +269,15 @@ def _ensure_json_body(
 
 
 def _ensure_query_param(url: str, parameter_name: str, sample_value: str) -> str:
-    split = urlsplit(url)
-    pairs = parse_qsl(split.query, keep_blank_values=True)
-    if not any(key == parameter_name for key, _ in pairs):
-        pairs.append((parameter_name, sample_value))
-    new_query = urlencode(pairs)
-    return urlunsplit((split.scheme, split.netloc, split.path or "/", new_query, ""))
+    return set_query_param(url, parameter_name, sample_value, overwrite=False)
 
 
 def _ensure_form_body(body: str | None, parameter_name: str, sample_value: str) -> str:
-    pairs = parse_qsl(body or "", keep_blank_values=True)
-    if not any(key == parameter_name for key, _ in pairs):
-        pairs.append((parameter_name, sample_value))
-    return urlencode(pairs)
+    return set_form_param(body, parameter_name, sample_value, overwrite=False)
 
 
-def _format_cookie_header(existing_cookie: str | None, cookies: dict[str, str]) -> str:
-    merged: dict[str, str] = {}
-    if existing_cookie:
-        for chunk in existing_cookie.split(";"):
-            if "=" in chunk:
-                key, value = chunk.split("=", 1)
-                merged[key.strip()] = value.strip()
-    merged.update(cookies)
-    return "; ".join(f"{key}={value}" for key, value in merged.items())
-
-
-def _split_raw_request(raw_request: str) -> tuple[str, str, dict[str, str], str]:
-    normalized = raw_request.replace("\r\n", "\n")
-    head, _, body = normalized.partition("\n\n")
-    lines = head.split("\n")
-    if not lines or " " not in lines[0]:
-        raise ToolError("E_INVALID_ARGUMENT", "raw_request is not a valid HTTP/1.1 request")
-    parts = lines[0].split(" ")
-    if len(parts) < 2:
-        raise ToolError("E_INVALID_ARGUMENT", "raw_request request-line is invalid")
-    req_method = parts[0].strip().upper()
-    req_target = parts[1].strip()
-    headers: dict[str, str] = {}
-    for line in lines[1:]:
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        if any(ch in key for ch in "\r\n\x00") or any(ch in value for ch in "\r\n\x00"):
-            raise ToolError("E_INVALID_ARGUMENT", "raw_request contains invalid header characters")
-        headers[key.strip()] = value.strip()
-    return req_method, req_target, headers, body
+_format_cookie_header = format_cookie_header
+_split_raw_request = split_raw_request
 
 
 def _build_request_and_profile(
@@ -640,8 +542,9 @@ def parse_sqlmap_output(
     if server_error:
         warnings.append("SQLMap observed HTTP 500 server error signals")
 
-    redacted_raw = redact_sensitive_text(
-        "\n".join(
+    manifest = build_redacted_manifest(
+        prefix="sqlmap-output",
+        raw_text="\n".join(
             section
             for section in (
                 f"[STDOUT]\n{stdout_text}" if stdout_text else "",
@@ -649,26 +552,15 @@ def parse_sqlmap_output(
                 f"[STDERR]\n{stderr_text}" if stderr_text else "",
             )
             if section
-        )
-    )
-    raw_bytes = redacted_raw.encode("utf-8", errors="replace")
-    digest = hashlib.sha256(raw_bytes).hexdigest()
-    manifest = {
-        "artifact_ref": f"sqlmap-output-{digest[:16]}",
-        "artifact_type": "TOOL_RAW_OUTPUT",
-        "content": redacted_raw,
-        "sha256_hash": digest,
-        "size_bytes": len(raw_bytes),
-        "media_type": "text/plain",
-        "redaction_applied": True,
-        "metadata": {
+        ),
+        metadata={
             "tool": "sqlmap",
             "target": target,
             "method": method,
             "parameter_name": parameter_name,
             "parameter_location": parameter_location,
         },
-    }
+    )
 
     return SQLMapExecutionData(
         target=target,
@@ -691,29 +583,7 @@ def parse_sqlmap_output(
 
 
 async def _default_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as exc:
-        raise ToolError("E_TOOL_UNAVAILABLE", "SQLMap executable is not available") from exc
-    except OSError as exc:
-        raise ToolError("E_TOOL_UNAVAILABLE", "SQLMap executable could not be started") from exc
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.communicate()
-        raise ToolError("E_TIMEOUT", "SQLMap execution timed out") from exc
-    except asyncio.CancelledError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.communicate()
-        raise
-    return process.returncode or 0, stdout, stderr
+    return await run_subprocess(argv, timeout, tool_label="SQLMap")
 
 
 def _read_session_logs(output_dir: Path) -> str:
@@ -770,15 +640,9 @@ async def detect_sqli(
     safe_param = _validate_parameter_name(parameter_name)
     requested_techniques, technique_codes = _normalize_techniques(techniques)
     safe_dbms = _validate_dbms_hint(dbms_hint)
-    if (
-        isinstance(timeout_seconds, bool)
-        or not isinstance(timeout_seconds, (int, float))
-        or not MIN_TIMEOUT_SECONDS <= float(timeout_seconds) <= MAX_TIMEOUT_SECONDS
-    ):
-        raise ToolError(
-            "E_INVALID_ARGUMENT",
-            f"timeout_seconds must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS}",
-        )
+    validated_timeout = validate_timeout_seconds(
+        timeout_seconds, min_s=MIN_TIMEOUT_SECONDS, max_s=MAX_TIMEOUT_SECONDS
+    )
 
     safe_headers = _validate_header_map(headers)
     safe_cookies = _validate_cookie_map(cookies)
@@ -807,22 +671,18 @@ async def detect_sqli(
     if boundary_level is not None:
         level = max(level, boundary_level)
 
-    per_req_timeout = max(
-        MIN_PER_REQUEST_TIMEOUT,
-        min(
-            MAX_PER_REQUEST_TIMEOUT,
-            int(float(timeout_seconds) // 4) or DEFAULT_PER_REQUEST_TIMEOUT,
-        ),
+    per_req_timeout = compute_per_request_timeout(
+        validated_timeout,
+        default=DEFAULT_PER_REQUEST_TIMEOUT,
+        min_s=MIN_PER_REQUEST_TIMEOUT,
+        max_s=MAX_PER_REQUEST_TIMEOUT,
     )
 
     with tempfile.TemporaryDirectory(prefix="websec-sqlmap-") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        req_file = tmp_path / "request.http"
+        req_file = write_ephemeral_file(tmp_path / "request.http", raw_http)
         out_dir = tmp_path / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
-        req_file.write_text(raw_http, encoding="utf-8")
-        with contextlib.suppress(OSError):
-            os.chmod(req_file, 0o600)
 
         argv = [
             exe,

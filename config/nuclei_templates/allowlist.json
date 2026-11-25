@@ -1,0 +1,11 @@
+{
+  "schema_version": "0.1.0",
+  "description": "Curated offline Nuclei template allowlist mapping opaque refs to safe local YAML files.",
+  "templates": {
+    "tpl-safe-http-reachability-check": {
+      "template_id": "safe-http-reachability-check",
+      "file": "safe-http-reachability-check.yaml",
+      "description": "Non-destructive HTTP 200 reachability and HTML/JSON check for offline and lab verification."
+    }
+  }
+}

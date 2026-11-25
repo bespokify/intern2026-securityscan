@@ -1,0 +1,19 @@
+id: safe-http-reachability-check
+
+info:
+  name: Safe HTTP Reachability Verification Template
+  author: websecuritycheck
+  severity: info
+  description: Non-destructive offline-allowlisted template for verifying Nuclei v3 execution pipeline.
+  tags: safe,http,verification
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers:
+      - type: status
+        name: http-ok
+        status:
+          - 200
