@@ -288,3 +288,30 @@ async def test_verify_xss_browser_rejects_invalid_inputs_and_exfil_payloads():
 
 def test_verify_xss_browser_registered_in_server():
     assert "verify_xss_browser" in [tool.__name__ for tool in server.TOOLS]
+
+
+@async_test
+async def test_verify_xss_browser_dom_injects_spa_hash_query_parameter():
+    page = _FakePage(
+        eval_state={
+            "executions": [{"token": "wsc_spa_canary1", "sink": "onerror_attr"}],
+            "cspBlocked": False,
+            "cspViolations": [],
+        }
+    )
+    res = await playwright_xss.verify_xss_browser(
+        "http://192.168.137.1:3000/#/search?q=test",
+        "q",
+        parameter_location="DOM",
+        method="GET",
+        canary_token="wsc_spa_canary1",
+        playwright_factory=_factory_for(page),
+    )
+
+    data = res["data"]
+    assert data["js_execution_confirmed"] is True
+    assert data["matched_canary_token"] is True
+    assert page.navigated_urls
+    nav = page.navigated_urls[0]
+    assert nav.startswith("http://192.168.137.1:3000/#/search?q=")
+    assert "wsc_spa_canary1" in nav

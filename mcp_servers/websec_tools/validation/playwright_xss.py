@@ -15,7 +15,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -148,6 +148,39 @@ def _infer_sink_from_payload(payload: str) -> str:
     return "dom_execution"
 
 
+def _inject_dom_url_param(target: str, parameter_name: str, payload: str) -> str:
+    """Inject payload into SPA hash-fragment query or existing query param for DOM flows."""
+    parts = urlsplit(target)
+    if parts.fragment:
+        if "?" in parts.fragment:
+            frag_path, frag_query = parts.fragment.split("?", 1)
+            pairs = parse_qsl(frag_query, keep_blank_values=True)
+            replaced = False
+            new_pairs: list[tuple[str, str]] = []
+            for key, value in pairs:
+                if key == parameter_name and not replaced:
+                    new_pairs.append((key, payload))
+                    replaced = True
+                else:
+                    new_pairs.append((key, value))
+            if not replaced:
+                new_pairs.append((parameter_name, payload))
+            new_fragment = f"{frag_path}?{urlencode(new_pairs, doseq=True)}"
+            return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, new_fragment))
+        if f"{parameter_name}=" in parts.fragment:
+            pairs = parse_qsl(parts.fragment, keep_blank_values=True)
+            new_pairs = [
+                (key, payload if key == parameter_name else value) for key, value in pairs
+            ]
+            new_fragment = urlencode(new_pairs, doseq=True)
+            return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, new_fragment))
+    if parts.query and any(
+        key == parameter_name for key, _ in parse_qsl(parts.query, keep_blank_values=True)
+    ):
+        return set_query_param(target, parameter_name, payload, overwrite=True)
+    return target
+
+
 async def _deliver_payload(
     page: Any,
     *,
@@ -224,11 +257,19 @@ async def _deliver_payload(
             await asyncio.wait_for(page.wait_for_load_state("domcontentloaded"), timeout=3.0)
         return
 
-    # DOM location: navigate, populate target input/textarea/select, trigger deterministic submit
+    # DOM location: inject SPA hash/query param when present, navigate, wait for SPA render,
+    # and populate matching DOM input/textarea/select elements deterministically.
+    dom_nav_url = _inject_dom_url_param(target, parameter_name, payload)
     await asyncio.wait_for(
-        page.goto(target, wait_until="domcontentloaded"),
+        page.goto(dom_nav_url, wait_until="domcontentloaded"),
         timeout=_remaining(),
     )
+    if hasattr(page, "wait_for_load_state"):
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(
+                page.wait_for_load_state("networkidle"),
+                timeout=min(5.0, _remaining()),
+            )
     selector = (
         f'input[name="{parameter_name}"], textarea[name="{parameter_name}"], '
         f'select[name="{parameter_name}"], #{parameter_name}'
