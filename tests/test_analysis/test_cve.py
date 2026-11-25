@@ -220,9 +220,9 @@ class MockExcludedCVEProvider:
                 product="http_server",
                 cpe_prefix="cpe:2.3:a:apache:http_server",
                 affected_range="==2.4.49",
-                primary_cwe_id="CWE-79",  # XSS
-                cwe_ids=("CWE-79",),
-                summary="Apache XSS",
+                primary_cwe_id="CWE-352",  # CSRF
+                cwe_ids=("CWE-352",),
+                summary="Apache CSRF",
                 advisory_source="NVD",
                 published_date="2020-01-01",
             ),
@@ -250,6 +250,25 @@ def test_excluded_cwes_rejected_as_excluded() -> None:
 
     excluded_diag = [d for d in result.diagnostics if d.outcome == "EXCLUDED"]
     assert len(excluded_diag) == 3
+
+
+def test_xss_cwe_79_advisory_is_allowed_as_xss_subtype() -> None:
+    policy = InjectionScopePolicy()
+    advisory = CVEAdvisoryRecord(
+        cve_id="CVE-2020-9999",
+        vendor="apache",
+        product="http_server",
+        cpe_prefix="cpe:2.3:a:apache:http_server",
+        affected_range="==2.4.49",
+        primary_cwe_id="CWE-79",
+        cwe_ids=("CWE-79",),
+        summary="Apache XSS",
+        advisory_source="NVD",
+        published_date="2020-01-01",
+    )
+    ev = policy.evaluate(advisory)
+    assert ev.status == InjectionScopeStatus.ALLOWED
+    assert ev.subtype == InjectionSubtype.XSS
 
 
 # ---------------------------------------------------------------------------

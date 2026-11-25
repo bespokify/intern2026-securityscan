@@ -74,3 +74,11 @@ Stage B nhận `Hypothesis` (từ Module 2) + `Tactic YAML` (đã duyệt hoặc
 
 - Partner Agent **không** tự gán `CONFIRMED` chỉ từ log chữ của tool hoặc `M2.Hypothesis.confidence == HIGH`.
 - Chỉ các **Tool Adapter & Deterministic Verifier** của Web Security Team mới có quyền đánh dấu `proofs[].verified = true` sau khi đối chiếu control/test observations và gắn `evidence_refs` đã redact.
+
+---
+
+## 5. Bàn giao Thực thi Runtime (Stage C — Layer 6 MCP & Module 3 SDK)
+
+Sau khi Stage B tạo `handoff` bundle (`build_m3_handoff`), xem hướng dẫn cài đặt môi trường, danh mục đầy đủ 5 capability/MCP tools, ví dụ gọi `ValidationPlanExecutor.execute_handoff(...)`, đọc `PlanExecutionResult`/`artifact_refs` và chạy live smoke test tại:
+
+👉 [`docs/M3_EXECUTION_AND_AGENT_HANDOFF.md`](M3_EXECUTION_AND_AGENT_HANDOFF.md)

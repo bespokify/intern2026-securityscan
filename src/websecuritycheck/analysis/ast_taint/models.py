@@ -71,6 +71,34 @@ _PATH_TEMPLATE_PARAM_RE = re.compile(
     r"\{([A-Za-z0-9_-]+)\}|:([A-Za-z0-9_-]+)|<(?:[A-Za-z0-9_-]+:)?([A-Za-z0-9_-]+)>"
 )
 _SQL_SINK_METHODS = frozenset({"prepare", "query", "execute", "executemany", "raw", "exec"})
+_HTML_SINK_METHODS = frozenset(
+    {
+        "send",
+        "write",
+        "writeln",
+        "end",
+        "html",
+        "insertAdjacentHTML",
+        "render",
+        "Markup",
+        "mark_safe",
+        "Response",
+        "HTMLResponse",
+        "make_response",
+    }
+)
+_HTML_SINK_PROPS = frozenset({"innerHTML", "outerHTML"})
+_HTML_SANITIZER_FUNCS = frozenset(
+    {
+        "escape",
+        "escapeHtml",
+        "escape_html",
+        "sanitize",
+        "sanitizeHtml",
+        "encodeURIComponent",
+        "clean",
+    }
+)
 _CMDI_SINK_METHODS = frozenset(
     {
         "exec",

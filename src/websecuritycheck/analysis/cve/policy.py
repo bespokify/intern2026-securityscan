@@ -27,6 +27,8 @@ DIRECT_INJECTION_CWES: Mapping[str, InjectionSubtype] = {
     "CWE-94": InjectionSubtype.CODE_INJECTION,
     "CWE-95": InjectionSubtype.CODE_INJECTION,
     "CWE-917": InjectionSubtype.CODE_INJECTION,
+    "CWE-79": InjectionSubtype.XSS,
+    "CWE-80": InjectionSubtype.XSS,
 }
 
 CONTEXT_DEPENDENT_CWES: frozenset[str] = frozenset(
@@ -37,8 +39,6 @@ EXCLUDED_CWES: frozenset[str] = frozenset(
     {
         "CWE-22",
         "CWE-23",
-        "CWE-79",
-        "CWE-80",
         "CWE-918",
         "CWE-287",
         "CWE-862",

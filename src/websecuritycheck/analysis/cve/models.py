@@ -27,6 +27,7 @@ class InjectionSubtype(StrEnum):
     ORM_QUERY_INJECTION = "ORM_QUERY_INJECTION"
     SSTI = "SSTI"
     CODE_INJECTION = "CODE_INJECTION"
+    XSS = "XSS"
 
 
 class InjectionScopeStatus(StrEnum):
