@@ -11,6 +11,8 @@ from websecuritycheck.domain.analysis_models import SinkKind
 from .models import (
     _CMDI_SINK_METHODS,
     _EVAL_SINK_FUNCS,
+    _HTML_SINK_METHODS,
+    _HTML_SINK_PROPS,
     _SQL_SINK_METHODS,
     _regex_guard_is_strict,
 )
@@ -374,6 +376,8 @@ def _js_sink_method_priority(call_name: str, sink_kind: SinkKind) -> int:
         return 10
     if sink_kind == SinkKind.CODE_EVAL and low in _EVAL_SINK_FUNCS:
         return 10
+    if sink_kind == SinkKind.HTML_OUTPUT and low in _HTML_SINK_METHODS:
+        return 10
     return 1
 
 
@@ -384,7 +388,7 @@ def _js_find_sink_call(
     sink_kind: SinkKind,
 ) -> tuple[Any | None, list[Any], bool, str | None]:
     """Return (call_node, arg_nodes, is_parameterized, sanitization_reason) at `sink_line`."""
-    candidates: list[tuple[int, int, Any, str]] = []
+    candidates: list[tuple[int, int, Any, str, list[Any] | None]] = []
     stack = [root_node]
     while stack:
         node = stack.pop()
@@ -397,7 +401,23 @@ def _js_find_sink_call(
             fn_name = _js_text(fn_node, content_bytes) if fn_node else ""
             prio = _js_sink_method_priority(fn_name, sink_kind)
             if s_line == sink_line or prio > 1:
-                candidates.append((prio, node.end_byte - node.start_byte, node, fn_name))
+                candidates.append((prio, node.end_byte - node.start_byte, node, fn_name, None))
+        elif sink_kind == SinkKind.HTML_OUTPUT and node.type == "assignment_expression":
+            left_n = node.child_by_field_name("left")
+            right_n = node.child_by_field_name("right")
+            if left_n and right_n and left_n.type == "member_expression":
+                prop_n = left_n.child_by_field_name("property")
+                prop_name = _js_text(prop_n, content_bytes) if prop_n else ""
+                if prop_name in _HTML_SINK_PROPS:
+                    candidates.append(
+                        (
+                            10,
+                            node.end_byte - node.start_byte,
+                            node,
+                            _js_text(left_n, content_bytes),
+                            [right_n],
+                        )
+                    )
         for ch in node.named_children:
             stack.append(ch)
 
@@ -405,15 +425,18 @@ def _js_find_sink_call(
         return None, [], False, None
 
     candidates.sort(key=lambda x: (-x[0], x[1]))
-    chosen_prio, _span, call_node, fn_name = candidates[0]
+    chosen_prio, _span, call_node, fn_name, explicit_args = candidates[0]
     if chosen_prio == 1 and len(candidates) > 1:
         line_exact = [c for c in candidates if _js_lines(c[2], content_bytes)[0] == sink_line]
         if line_exact:
-            call_node = min(line_exact, key=lambda x: x[1])[2]
-            fn_name = min(line_exact, key=lambda x: x[1])[3]
+            best = min(line_exact, key=lambda x: x[1])
+            call_node, fn_name, explicit_args = best[2], best[3], best[4]
 
-    args_node = call_node.child_by_field_name("arguments")
-    args = list(args_node.named_children) if args_node else []
+    if explicit_args is not None:
+        args = explicit_args
+    else:
+        args_node = call_node.child_by_field_name("arguments")
+        args = list(args_node.named_children) if args_node else []
 
     if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY} and args:
         sql_arg = args[0]

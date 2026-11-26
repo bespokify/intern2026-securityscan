@@ -581,3 +581,63 @@ export default {
     assert ep_sinks[0].candidate_input_names_in_handler == ("keyword",)
     assert ep_sinks[0].handler_code_slice is not None
     assert "env.DB.prepare(q)" in ep_sinks[0].handler_code_slice
+
+
+def test_js_and_python_html_output_xss_taint_and_sanitization(tmp_path: Path) -> None:
+    js_file = tmp_path / "xss_handler.js"
+    js_file.write_text(
+        """export function handleSearch(req, res, el) {
+  const q = req.query.q;
+  res.send("<div>" + q + "</div>");
+  el.innerHTML = q;
+  res.send(escapeHtml(q));
+}
+""",
+        encoding="utf-8",
+    )
+
+    res_send = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="xss_handler.js", sink_line=3, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_send.has_taint_flow is True
+    assert res_send.resolved_sources[0].parameter_name == "q"
+    assert res_send.resolved_sources[0].location == InputLocation.QUERY
+
+    res_dom = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="xss_handler.js", sink_line=4, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_dom.has_taint_flow is True
+    assert res_dom.resolved_sources[0].parameter_name == "q"
+
+    res_safe_js = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="xss_handler.js", sink_line=5, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_safe_js.has_taint_flow is False
+    assert res_safe_js.is_sanitized_or_parameterized is True
+
+    py_file = tmp_path / "xss_app.py"
+    py_file.write_text(
+        """import html
+
+def search_view(request):
+    q = request.args.get("q")
+    return HTMLResponse(f"<div>{q}</div>")
+
+def safe_view(request):
+    q = request.args.get("q")
+    return HTMLResponse(html.escape(q))
+""",
+        encoding="utf-8",
+    )
+
+    res_py = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="xss_app.py", sink_line=5, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_py.has_taint_flow is True
+    assert res_py.resolved_sources[0].parameter_name == "q"
+
+    res_py_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="xss_app.py", sink_line=9, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_py_safe.has_taint_flow is False
+    assert res_py_safe.is_sanitized_or_parameterized is True

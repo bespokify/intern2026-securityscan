@@ -60,14 +60,14 @@ def classify_injection_sink(
             reason="Evidence integrity verification failed",
         )
 
-    if sink.sink_kind in {SinkKind.HTML_OUTPUT, SinkKind.PATH_ACCESS}:
+    if sink.sink_kind == SinkKind.PATH_ACCESS:
         return InjectionSinkScope(
             sink_id=sink_id,
             scope_status=InjectionScopeStatus.EXCLUDED,
             scope_basis="SINK_KIND",
             rule_provenance=RuleProvenanceStatus.UNVERIFIED,
             flow_trust=FlowTrust.PATTERN_ONLY,
-            reason=f"SinkKind {sink.sink_kind.value} is outside OWASP A05: Injection scope",
+            reason=f"SinkKind {sink.sink_kind.value} is outside supported injection/XSS scope",
         )
 
     manifest_cwes = set()

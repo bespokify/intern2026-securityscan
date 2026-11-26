@@ -10,8 +10,12 @@ from mcp_servers.websec_tools import probes as l6_probes
 from mcp_servers.websec_tools.errors import ToolError
 from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
-from websecuritycheck.policy.scope_guard import in_scope
 
+from ._policy import (
+    check_scope_and_policy,
+    execution_status_for_tool_error,
+    record_artifact_manifests,
+)
 from .models import (
     CapabilityExecutionStatus,
     HttpRequestCapabilityInput,
@@ -104,26 +108,13 @@ class HttpBaselineAdapter:
     async def execute(self, request: HttpRequestCapabilityInput) -> HttpRequestCapabilityOutput:
         """Send 1..3 benign baseline requests and evaluate target stability."""
 
-        if self._scope is not None:
-            decision = in_scope(request.target_url, self._scope)
-            if not decision.allowed:
-                return HttpRequestCapabilityOutput(
-                    execution_status=CapabilityExecutionStatus.FAILED,
-                    http_status=None,
-                    reachable=False,
-                    auth_failure_detected=None,
-                    rate_limited=None,
-                    waf_or_filter_detected=None,
-                    target_stable=None,
-                    baseline_ready=False,
-                    artifact_refs=[],
-                    error_code="E_SCOPE",
-                )
-
-        if (
-            self._policy is not None
-            and CapabilityType.HTTP_REQUEST in self._policy.blocked_capabilities
-        ):
+        policy_err = check_scope_and_policy(
+            request.target_url,
+            authorized_scope=self._scope,
+            policy=self._policy,
+            capability_type=CapabilityType.HTTP_REQUEST,
+        )
+        if policy_err is not None:
             return HttpRequestCapabilityOutput(
                 execution_status=CapabilityExecutionStatus.FAILED,
                 http_status=None,
@@ -134,7 +125,7 @@ class HttpBaselineAdapter:
                 target_stable=None,
                 baseline_ready=False,
                 artifact_refs=[],
-                error_code="E_SCOPE",
+                error_code=policy_err,
             )
 
         materialized = self._materializer.resolve_request(
@@ -161,13 +152,8 @@ class HttpBaselineAdapter:
                     body=materialized.body,
                 )
             except ToolError as exc:
-                status = (
-                    CapabilityExecutionStatus.TIMEOUT
-                    if exc.code == "E_TIMEOUT"
-                    else CapabilityExecutionStatus.FAILED
-                )
                 return HttpRequestCapabilityOutput(
-                    execution_status=status,
+                    execution_status=execution_status_for_tool_error(exc),
                     http_status=None,
                     reachable=False,
                     auth_failure_detected=None,
@@ -181,10 +167,11 @@ class HttpBaselineAdapter:
             latencies_ms.append((time.monotonic() - start) * 1000.0)
             data = envelope_res.get("data") or {}
             samples.append(data)
-            for manifest in data.get("artifact_manifests") or []:
-                ref = self._materializer.record_artifact(manifest)
-                if ref not in artifact_refs:
-                    artifact_refs.append(ref)
+            artifact_refs = record_artifact_manifests(
+                self._materializer,
+                data.get("artifact_manifests"),
+                existing_refs=artifact_refs,
+            )
 
         last = samples[-1]
         http_status = int(last["status"])

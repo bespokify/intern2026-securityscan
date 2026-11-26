@@ -22,6 +22,7 @@ from .js_ts_ast_utils import (
     _JsDefEntry,
 )
 from .models import (
+    _HTML_SANITIZER_FUNCS,
     _NUMERIC_COERCION_FUNCS,
     _STRING_PROPAGATOR_METHODS,
     AstTaintTraceResult,
@@ -229,6 +230,7 @@ def _js_resolve_expr(
     route_params: list[str],
     visited: frozenset[str],
     trail: tuple[str, ...],
+    sink_kind: SinkKind | None = None,
 ) -> tuple[list[ResolvedTaintInput], bool]:
     """Recursively trace an expression backward along def-use edges."""
     if node is None:
@@ -270,6 +272,7 @@ def _js_resolve_expr(
                     route_params=route_params,
                     visited=visited,
                     trail=trail,
+                    sink_kind=sink_kind,
                 )
                 all_found.extend(res)
                 any_sanitized = any_sanitized or san
@@ -286,6 +289,7 @@ def _js_resolve_expr(
             route_params=route_params,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         res_r, san_r = _js_resolve_expr(
             unwrapped.child_by_field_name("right"),
@@ -297,6 +301,7 @@ def _js_resolve_expr(
             route_params=route_params,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         combined = [*res_l, *res_r]
         return combined, (san_l or san_r) and not combined
@@ -312,6 +317,7 @@ def _js_resolve_expr(
             route_params=route_params,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         res_a, _ = _js_resolve_expr(
             unwrapped.child_by_field_name("alternative"),
@@ -323,6 +329,7 @@ def _js_resolve_expr(
             route_params=route_params,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         return [*res_c, *res_a], False
 
@@ -331,6 +338,8 @@ def _js_resolve_expr(
         args = unwrapped.child_by_field_name("arguments")
         fn_txt = _js_text(fn, content_bytes) if fn else ""
         if fn_txt in _NUMERIC_COERCION_FUNCS:
+            return [], True
+        if sink_kind == SinkKind.HTML_OUTPUT and fn_txt.split(".")[-1] in _HTML_SANITIZER_FUNCS:
             return [], True
         if fn and fn.type == "member_expression":
             prop = fn.child_by_field_name("property")
@@ -573,6 +582,7 @@ def _analyze_js_ts_sink(
             route_params=route_params,
             visited=frozenset(),
             trail=(sink_step,),
+            sink_kind=sink_kind,
         )
         all_resolved.extend(found)
         any_guard_sanitized = any_guard_sanitized or san

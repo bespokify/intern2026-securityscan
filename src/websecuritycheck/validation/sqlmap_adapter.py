@@ -10,8 +10,13 @@ from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import sqlmap as l6_sqlmap
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
-from websecuritycheck.policy.scope_guard import in_scope
 
+from ._policy import (
+    check_scope_and_policy,
+    effective_timeout_seconds,
+    execution_status_for_tool_error,
+    record_artifact_manifests,
+)
 from .models import (
     SUPPORTED_SQLI_LOCATIONS,
     CapabilityExecutionStatus,
@@ -61,25 +66,15 @@ class SqlmapDetectionAdapter:
         return self._materializer
 
     def _check_policy_and_scope(self, request: SqliDetectionCapabilityInput) -> str | None:
-        if self._scope is not None:
-            decision = in_scope(request.target_url, self._scope)
-            if not decision.allowed:
-                return "E_SCOPE"
-
-        if self._policy is not None:
-            if request.method not in {m.upper() for m in self._policy.http_policy.allowed_methods}:
-                return "E_INVALID_ARGUMENT"
-            if (
-                self._policy.allowed_tool_ids
-                and "sqlmap" not in self._policy.allowed_tool_ids
-                and "detect_sqli" not in self._policy.allowed_tool_ids
-            ):
-                return "E_SCOPE"
-            if (
-                "sqlmap" in self._policy.blocked_tool_ids
-                or "detect_sqli" in self._policy.blocked_tool_ids
-            ):
-                return "E_SCOPE"
+        policy_err = check_scope_and_policy(
+            request.target_url,
+            method=request.method,
+            authorized_scope=self._scope,
+            policy=self._policy,
+            tool_ids=("sqlmap", "detect_sqli"),
+        )
+        if policy_err is not None:
+            return policy_err
 
         if request.risk_profile != RiskProfile.LOW:
             return "E_INVALID_ARGUMENT"
@@ -110,9 +105,7 @@ class SqlmapDetectionAdapter:
             auth_ref=request.auth_ref,
         )
 
-        effective_timeout = float(request.timeout_seconds)
-        if self._policy is not None:
-            effective_timeout = min(effective_timeout, float(self._policy.max_execution_seconds))
+        effective_timeout = effective_timeout_seconds(request.timeout_seconds, self._policy)
 
         common_kwargs: dict[str, Any] = {
             "parameter_location": request.parameter_location.value,
@@ -135,23 +128,16 @@ class SqlmapDetectionAdapter:
                 **common_kwargs,
             )
         except ToolError as exc:
-            exec_status = (
-                CapabilityExecutionStatus.TIMEOUT
-                if exc.code == "E_TIMEOUT"
-                else CapabilityExecutionStatus.FAILED
-            )
             return SqliDetectionCapabilityOutput(
-                execution_status=exec_status,
+                execution_status=execution_status_for_tool_error(exc),
                 detection_status=DetectionStatus.INCONCLUSIVE,
                 error_code=exc.code,
             )
 
         data = envelope_res.get("data") or {}
-        artifact_refs: list[str] = []
-        for manifest in data.get("artifact_manifests") or []:
-            ref = self._materializer.record_artifact(manifest)
-            if ref not in artifact_refs:
-                artifact_refs.append(ref)
+        artifact_refs = record_artifact_manifests(
+            self._materializer, data.get("artifact_manifests")
+        )
 
         pass1_heuristic = bool(data.get("heuristic_signal_detected", False))
         pass1_server_error = bool(data.get("server_error_detected", False))

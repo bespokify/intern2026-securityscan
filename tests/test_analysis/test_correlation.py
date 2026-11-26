@@ -36,6 +36,7 @@ from websecuritycheck.analysis.correlation import (
 )
 from websecuritycheck.analysis.cve import (
     InjectionScopePolicy,
+    InjectionScopeStatus,
     InjectionSubtype,
     extract_cve_candidates,
 )
@@ -381,12 +382,12 @@ def test_same_subtype_sink_and_cve_not_paired_without_registry():
 
 
 def test_non_injection_sinks_and_cves_excluded():
-    """Non-injection sinks (HTML_OUTPUT, PATH_ACCESS, excluded CWEs) are excluded fail-closed."""
+    """Unsupported sinks (PATH_ACCESS) and excluded CWEs remain excluded fail-closed."""
     req = _make_correlation_request()
-    # HTML_OUTPUT sink (XSS)
+    # PATH_ACCESS sink (Path Traversal) remains excluded
     finding = make_opengrep_finding(
-        rule_id="javascript.browser.security.xss.dangerouslysetinnerhtml",
-        cwe="CWE-79: Cross-site Scripting",
+        rule_id="python.lang.security.audit.path-traversal",
+        cwe="CWE-22: Improper Limitation of a Pathname",
     )
     env = make_opengrep_envelope([finding], path="C:/repo")
     sink_res = extract_sink_candidates(req, env)
@@ -394,6 +395,25 @@ def test_non_injection_sinks_and_cves_excluded():
     result = correlate_evidence(req, sink_result=sink_res)
     assert len(result.records) == 0
     assert any(d.code == "SINK_KIND" and d.outcome == "EXCLUDED" for d in result.diagnostics)
+
+
+def test_html_output_xss_sink_is_allowed_and_maps_to_xss_category():
+    """HTML_OUTPUT (CWE-79) sinks are unlocked and classified under VulnerabilityCategory.XSS."""
+    req = _make_correlation_request()
+    finding = make_opengrep_finding(
+        rule_id="javascript.browser.security.xss.dangerouslysetinnerhtml",
+        cwe="CWE-79: Cross-site Scripting",
+    )
+    env = make_opengrep_envelope([finding], path="C:/repo")
+    sink_res = extract_sink_candidates(req, env)
+    assert len(sink_res.sink_candidates) == 1
+    assert sink_res.sink_candidates[0].sink_kind == SinkKind.HTML_OUTPUT
+
+    result = correlate_evidence(req, sink_result=sink_res)
+    assert not any(d.code == "SINK_KIND" and d.outcome == "EXCLUDED" for d in result.diagnostics)
+    assert len(result.sink_scopes) == 1
+    assert result.sink_scopes[0].scope_status == InjectionScopeStatus.ALLOWED
+    assert result.sink_scopes[0].subtype == InjectionSubtype.XSS
 
 
 def test_dangling_references_fail_closed():

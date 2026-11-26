@@ -12,6 +12,8 @@ from .js_ts_tracer import _analyze_js_ts_sink
 from .models import (
     _CMDI_SINK_METHODS,
     _EVAL_SINK_FUNCS,
+    _HTML_SANITIZER_FUNCS,
+    _HTML_SINK_METHODS,
     _JS_SUFFIXES,
     _NUMERIC_COERCION_FUNCS,
     _SQL_SINK_METHODS,
@@ -189,6 +191,7 @@ def _py_resolve_expr(
     use_line: int,
     visited: frozenset[str],
     trail: tuple[str, ...],
+    sink_kind: SinkKind | None = None,
 ) -> tuple[list[ResolvedTaintInput], bool]:
     if node is None or _py_is_static_expr(node):
         return [], False
@@ -218,6 +221,7 @@ def _py_resolve_expr(
                     use_line=use_line,
                     visited=visited,
                     trail=trail,
+                    sink_kind=sink_kind,
                 )
                 all_found.extend(res)
                 any_san = any_san or san
@@ -232,6 +236,7 @@ def _py_resolve_expr(
             use_line=use_line,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         res_r, san_r = _py_resolve_expr(
             node.right,
@@ -241,6 +246,7 @@ def _py_resolve_expr(
             use_line=use_line,
             visited=visited,
             trail=trail,
+            sink_kind=sink_kind,
         )
         combined = [*res_l, *res_r]
         return combined, (san_l or san_r) and not combined
@@ -248,6 +254,11 @@ def _py_resolve_expr(
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name) and node.func.id in _NUMERIC_COERCION_FUNCS:
             return [], True
+        if sink_kind == SinkKind.HTML_OUTPUT:
+            if isinstance(node.func, ast.Name) and node.func.id in _HTML_SANITIZER_FUNCS:
+                return [], True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in _HTML_SANITIZER_FUNCS:
+                return [], True
         if isinstance(node.func, ast.Attribute) and node.func.attr in _STRING_PROPAGATOR_METHODS:
             if node.func.attr == "format":
                 out: list[ResolvedTaintInput] = []
@@ -404,8 +415,13 @@ def _analyze_python_sink(
                 return 10
             if sink_kind == SinkKind.OS_COMMAND and c.func.attr in _CMDI_SINK_METHODS:
                 return 10
-        elif isinstance(c.func, ast.Name) and c.func.id in _EVAL_SINK_FUNCS:
-            return 10
+            if sink_kind == SinkKind.HTML_OUTPUT and c.func.attr in _HTML_SINK_METHODS:
+                return 10
+        elif isinstance(c.func, ast.Name):
+            if c.func.id in _EVAL_SINK_FUNCS:
+                return 10
+            if sink_kind == SinkKind.HTML_OUTPUT and c.func.id in _HTML_SINK_METHODS:
+                return 10
         return 1
 
     sink_call = max(call_cands, key=_py_call_prio)
@@ -466,6 +482,7 @@ def _analyze_python_sink(
             use_line=sink_line,
             visited=frozenset(),
             trail=(sink_step,),
+            sink_kind=sink_kind,
         )
         all_resolved.extend(found)
         any_sanitized = any_sanitized or san

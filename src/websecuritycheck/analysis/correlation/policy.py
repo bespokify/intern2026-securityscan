@@ -100,6 +100,7 @@ SUBTYPE_TO_CATEGORY: dict[InjectionSubtype, VulnerabilityCategory | None] = {
     InjectionSubtype.ORM_QUERY_INJECTION: VulnerabilityCategory.LDAP_XPATH_ORM_INJECTION,
     InjectionSubtype.SSTI: VulnerabilityCategory.SSTI,
     InjectionSubtype.CODE_INJECTION: None,
+    InjectionSubtype.XSS: VulnerabilityCategory.XSS,
 }
 
 SINK_KIND_INJECTION_CWES: dict[SinkKind, frozenset[str]] = {
@@ -110,7 +111,7 @@ SINK_KIND_INJECTION_CWES: dict[SinkKind, frozenset[str]] = {
     SinkKind.LDAP_OR_XPATH: frozenset({"CWE-90", "CWE-91", "CWE-643"}),
     SinkKind.TEMPLATE_RENDER: frozenset({"CWE-1336"}),
     SinkKind.CODE_EVAL: frozenset({"CWE-94", "CWE-95", "CWE-917"}),
-    SinkKind.HTML_OUTPUT: frozenset(),
+    SinkKind.HTML_OUTPUT: frozenset({"CWE-79", "CWE-80"}),
     SinkKind.PATH_ACCESS: frozenset(),
 }
 
