@@ -1,0 +1,42 @@
+services:
+  express-lab:
+    build:
+      context: ./express-lab
+      dockerfile: Dockerfile
+    container_name: websec-a05-express-lab
+    ports:
+      - "${WEBSEC_LAB_BIND_HOST:-0.0.0.0}:4101:4101"
+    environment:
+      - PORT=4101
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4101/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  python-lab:
+    build:
+      context: ./python-lab
+      dockerfile: Dockerfile
+    container_name: websec-a05-python-lab
+    ports:
+      - "${WEBSEC_LAB_BIND_HOST:-0.0.0.0}:4102:4102"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4102/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
