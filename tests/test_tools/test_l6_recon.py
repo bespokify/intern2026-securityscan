@@ -153,6 +153,68 @@ def test_openapi_parser_supports_json_yaml_and_rejects_external_refs():
     assert error.value.code == "E_UNSUPPORTED_INPUT"
 
 
+def test_openapi_body_fields_resolve_component_refs_and_recursive_models():
+    # FastAPI/Pydantic always emit request bodies as `$ref` to components.schemas.
+    document = {
+        "openapi": "3.1.0",
+        "info": {"title": "FastAPI"},
+        "paths": {
+            "/v1/vuln/nosqli": {
+                "post": {
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/UserFilter"}
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+            "/v1/tree": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/Node"}
+                            }
+                        }
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                }
+            },
+        },
+        "components": {
+            "schemas": {
+                "UserFilter": {
+                    "type": "object",
+                    "properties": {
+                        "username": {"title": "Username"},
+                        "profile": {"allOf": [{"$ref": "#/components/schemas/Profile"}]},
+                    },
+                },
+                "Profile": {"type": "object", "properties": {"email": {"type": "string"}}},
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "children": {
+                            "type": "array",
+                            "items": {"$ref": "#/components/schemas/Node"},
+                        },
+                    },
+                },
+            }
+        },
+    }
+    result = openapi.parse_api_document(document, source_url="https://example.com/openapi.json")
+    by_path = {op.path: op for op in result.operations}
+    assert by_path["/v1/vuln/nosqli"].body_fields == ["profile", "profile.email", "username"]
+    # Recursive models terminate instead of looping or raising a ref-cycle error.
+    assert by_path["/v1/tree"].body_fields == ["children", "name"]
+
+
 @async_test
 async def test_zap_crawl_and_passive_are_stateless_and_safe():
     calls = []

@@ -159,9 +159,28 @@ def _schema_type(parameter: Mapping[str, Any]) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _schema_fields(schema: Any, prefix: str = "") -> list[str]:
+def _schema_fields(
+    schema: Any,
+    prefix: str = "",
+    document: Any = None,
+    seen_refs: frozenset[str] = frozenset(),
+) -> list[str]:
     if not isinstance(schema, Mapping):
         return []
+    reference = schema.get("$ref")
+    if isinstance(reference, str) and document is not None:
+        # Local component refs (e.g. FastAPI/Pydantic body models). Recursive models
+        # are legal in schemas, so stop expanding a ref already on this path.
+        if reference in seen_refs:
+            return []
+        seen_refs = seen_refs | {reference}
+        schema = _resolve({"$ref": reference}, document)
+        if not isinstance(schema, Mapping):
+            return []
+
+    def _child(value: Any, path: str) -> list[str]:
+        return _schema_fields(value, path, document, seen_refs)
+
     fields: list[str] = []
     properties = schema.get("properties")
     if isinstance(properties, Mapping):
@@ -170,10 +189,15 @@ def _schema_fields(schema: Any, prefix: str = "") -> list[str]:
                 continue
             path = f"{prefix}.{name}" if prefix else name
             fields.append(path)
-            fields.extend(_schema_fields(child, path))
+            fields.extend(_child(child, path))
     items = schema.get("items")
     if isinstance(items, Mapping):
-        fields.extend(_schema_fields(items, f"{prefix}[]" if prefix else "[]"))
+        fields.extend(_child(items, f"{prefix}[]" if prefix else "[]"))
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        variants = schema.get(keyword)
+        if isinstance(variants, list):
+            for variant in variants:
+                fields.extend(_child(variant, prefix))
     return sorted(set(fields))
 
 
@@ -371,13 +395,17 @@ def parse_api_document(document: Any, *, source_url: str) -> ApiSpecResult:
                     request_types = _content_types(body.get("content"))
                     for _, media in (body.get("content") or {}).items():
                         if isinstance(media, Mapping):
-                            body_fields.extend(_schema_fields(media.get("schema")))
+                            body_fields.extend(
+                                _schema_fields(media.get("schema"), document=document)
+                            )
             else:
                 request_types = _strings(operation.get("consumes", document.get("consumes", [])))
                 for raw_parameter in [*path_parameters, *operation_parameters]:
                     parameter = _resolve(raw_parameter, document)
                     if isinstance(parameter, Mapping) and parameter.get("in") == "body":
-                        body_fields.extend(_schema_fields(parameter.get("schema")))
+                        body_fields.extend(
+                            _schema_fields(parameter.get("schema"), document=document)
+                        )
             response_types = (
                 _strings(operation.get("produces", document.get("produces", [])))
                 if family == "swagger"
