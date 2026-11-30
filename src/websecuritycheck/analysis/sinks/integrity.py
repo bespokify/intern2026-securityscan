@@ -237,7 +237,7 @@ def _infer_route_path_for_sink(
     ast_res: AstTaintTraceResult,
     endpoint_paths: list[str],
 ) -> str | None:
-    """Match an AST-inferred Cloudflare regex guard near handler_start to a known endpoint path."""
+    """Match an AST-inferred route header near handler_start to a known endpoint path."""
     if not endpoint_paths or not ast_res.handler_start_line:
         return None
     try:
@@ -249,14 +249,35 @@ def _infer_route_path_for_sink(
     lo = max(1, ast_res.handler_start_line - 5)
     hi = min(len(lines), ast_res.handler_start_line + 1)
     header_window = "\n".join(lines[lo - 1 : hi])
+
+    candidate_tpls: list[str] = []
+    # 1. Cloudflare Workers anchored regex route guard
     m = re.search(r"/\^([^$]+)\$/", header_window)
-    if not m:
+    if m:
+        candidate_tpls.append(re.sub(r"\([^)]+\)", "{}", m.group(1).replace(r"\/", "/")).strip("/"))
+
+    # 2. Express/Hono router call or Flask/FastAPI route decorator string literal
+    for rm in re.finditer(
+        r"""(?:route|get|post|put|delete|patch|options|head)\(\s*['"](/[^'"]*)['"]""",
+        header_window,
+        re.IGNORECASE,
+    ):
+        raw_tpl = rm.group(1)
+        norm_tpl = re.sub(
+            r"\{[^}]+\}|:[A-Za-z0-9_-]+|<(?:[A-Za-z0-9_-]+:)?[A-Za-z0-9_-]+>",
+            "{}",
+            raw_tpl.strip().strip("/"),
+        )
+        candidate_tpls.append(norm_tpl)
+
+    if not candidate_tpls:
         return None
-    regex_tpl = re.sub(r"\([^)]+\)", "{}", m.group(1).replace(r"\/", "/")).strip("/")
-    for ep_path in endpoint_paths:
-        norm_ep = re.sub(r"\{[^}]+\}", "{}", ep_path.strip().strip("/"))
-        if norm_ep == regex_tpl:
-            return ep_path
+
+    for tpl in candidate_tpls:
+        for ep_path in endpoint_paths:
+            norm_ep = re.sub(r"\{[^}]+\}", "{}", ep_path.strip().strip("/"))
+            if norm_ep == tpl or (tpl and norm_ep.endswith(f"/{tpl}")):
+                return ep_path
     return None
 
 

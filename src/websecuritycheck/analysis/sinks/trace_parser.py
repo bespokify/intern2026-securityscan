@@ -35,7 +35,10 @@ _UNRESOLVED_SECRET_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 _WHOLE_BODY_READER_RE = re.compile(
-    r"\b(?:await\s+)?(?:request|req)\.(?:json|text|formData)\(\)|\brequest\.get_json\(\)"
+    r"\b(?:await\s+)?(?:request|req)\.(?:json|text|formData)\(\)"
+    r"|\brequest\.get_json\([^)]*\)"
+    # Bare Flask/Starlette `request.json` attribute (no member access or call following).
+    r"|\b(?:request|req)\.json\b(?!\s*[.\[(])"
 )
 _BODY_MEMBER_EXPR_RE = re.compile(
     r"""\b([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*|\[\s*['"][A-Za-z0-9_.-]+['"]\s*\])+"""

@@ -331,6 +331,7 @@ async def _default_runner(argv: list[str], cwd: Path, output_path: Path, stderr_
             *argv,
             cwd=str(cwd),
             env=child_env,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=stderr_handle,
         )

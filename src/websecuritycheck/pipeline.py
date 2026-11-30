@@ -17,9 +17,10 @@ tools, and it does so with a lazy import so importing this module stays cheap.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from enum import StrEnum
+from typing import Any, Literal
 
 from .analysis.correlation import (
     CorrelationTrustPolicy,
@@ -51,6 +52,99 @@ from .recon.evidence import RecordIdAllocator
 OPENAPI_PATHS = ("/openapi.json", "/openapi.yaml", "/swagger.json", "/v3/api-docs")
 
 
+class ReconProfile(StrEnum):
+    """Composable multi-source Module 1 recon profiles."""
+
+    STANDARD = "standard"
+    SPA = "spa"
+    API = "api"
+    FULL = "full"
+
+
+def _validate_http_token(value: str, label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or any(
+        ch.isspace() or ch in {":", ";", "="} or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned
+    ):
+        raise ValueError(f"invalid {label}")
+    return cleaned
+
+
+def _validate_http_value(value: str, label: str) -> str:
+    if any(ch in {"\r", "\n", "\x00"} for ch in value):
+        raise ValueError(f"invalid {label}")
+    return value
+
+
+@dataclass(frozen=True)
+class ReconAuthConfig:
+    """In-memory auth headers/cookies for authenticated M1 recon.
+
+    Values are validated against header injection (CR/LF/NUL) and forwarded
+    ONLY to in-memory HTTP/Playwright clients (never to CLI subprocess argv).
+    """
+
+    headers: Mapping[str, str] = field(default_factory=dict)
+    cookies: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        validated_headers: dict[str, str] = {}
+        for k, v in self.headers.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("auth headers must be string key-value pairs")
+            name = k.strip()
+            if not name or any(
+                ch.isspace() or ch == ":" or ord(ch) < 32 or ord(ch) == 127 for ch in name
+            ):
+                raise ValueError("invalid auth header name")
+            _validate_http_value(v, "auth header value")
+            validated_headers[name] = v
+
+        validated_cookies: dict[str, str] = {}
+        for k, v in self.cookies.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("auth cookies must be string key-value pairs")
+            cname = _validate_http_token(k, "auth cookie name")
+            if ";" in v:
+                raise ValueError("invalid auth cookie value")
+            _validate_http_value(v, "auth cookie value")
+            validated_cookies[cname] = v
+
+        object.__setattr__(self, "headers", validated_headers)
+        object.__setattr__(self, "cookies", validated_cookies)
+
+    def to_http_headers(self) -> dict[str, str]:
+        """Materialize combined HTTP headers including serialized Cookie header."""
+        merged = dict(self.headers)
+        if self.cookies:
+            cookie_pairs = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+            existing_key = next((k for k in merged if k.casefold() == "cookie"), None)
+            if existing_key is not None and merged[existing_key].strip():
+                merged[existing_key] = f"{merged[existing_key].rstrip('; ')}; {cookie_pairs}"
+            else:
+                merged[existing_key or "Cookie"] = cookie_pairs
+        return merged
+
+
+@dataclass(frozen=True)
+class ReconStepDiagnostic:
+    """Structured execution outcome for one recon step."""
+
+    tool_id: str
+    target: str
+    status: Literal["completed", "skipped_optional"]
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class M1CollectionResult:
+    """Canonical Module 1 request plus step-level recon diagnostics."""
+
+    request: Module2AnalysisRequest
+    step_diagnostics: tuple[ReconStepDiagnostic, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class ReconStep:
     """One recon tool call the driver canonicalizes into the TargetModel.
@@ -76,37 +170,42 @@ def _extract_manifests(envelope: Mapping[str, Any]) -> list[ArtifactManifest]:
     return [ArtifactManifest.model_validate(item) for item in raw if isinstance(item, dict)]
 
 
-async def collect_m1(
+async def collect_m1_with_diagnostics(
     assessment: AssessmentConfig,
     steps: Sequence[ReconStep],
     *,
     target_id: str = "TGT-001",
     source_repo_path: str | None = None,
     allocator: RecordIdAllocator | None = None,
-) -> Module2AnalysisRequest:
-    """Run recon `steps` and fold each result into one `Module2AnalysisRequest`.
-
-    Each step's envelope is wrapped in a `ToolExecutionResult` and handed to
-    `process_tool_result`, which canonicalizes it into the single growing
-    `TargetModel` plus its observation and evidence records - the three things
-    Module 2 consumes. The shared `RecordIdAllocator` keeps IDs unique across
-    steps so one site stays one model.
-
-    A non-optional step whose tool raises aborts the collection (the exception
-    propagates); an optional step that raises is skipped. Raises if no step
-    produced a model.
-    """
+) -> M1CollectionResult:
+    """Run recon `steps`, folding results into one `Module2AnalysisRequest` with diagnostics."""
     allocator = allocator or RecordIdAllocator()
     target_model = None
     observations: list[Any] = []
     evidence: list[Any] = []
+    diagnostics: list[ReconStepDiagnostic] = []
+    warnings: list[str] = []
+    seen_warnings: set[str] = set()
     exec_seq = 1
 
     for step in steps:
         try:
             envelope = await step.call()
-        except Exception:
+        except Exception as exc:
             if step.optional:
+                reason = f"{type(exc).__name__}"
+                diagnostics.append(
+                    ReconStepDiagnostic(
+                        tool_id=step.tool_id,
+                        target=step.target,
+                        status="skipped_optional",
+                        reason=reason,
+                    )
+                )
+                warn = f"SKIPPED_OPTIONAL_RECON:{step.tool_id}:{reason}"
+                if warn not in seen_warnings:
+                    seen_warnings.add(warn)
+                    warnings.append(warn)
                 continue
             raise
 
@@ -136,16 +235,62 @@ async def collect_m1(
         target_model = processed.updated_target_model
         observations.extend(processed.observation_records)
         evidence.extend(processed.evidence_records)
+        diagnostics.append(
+            ReconStepDiagnostic(
+                tool_id=step.tool_id,
+                target=step.target,
+                status="completed",
+            )
+        )
+        for item in processed.warnings:
+            if item not in seen_warnings:
+                seen_warnings.add(item)
+                warnings.append(item)
 
     if target_model is None:
         raise RuntimeError("no recon step produced a target model")
 
-    return Module2AnalysisRequest(
+    request = Module2AnalysisRequest(
         target_model=target_model,
         observations=observations,
         evidence_records=evidence,
         source_repo_path=source_repo_path,
     )
+    return M1CollectionResult(
+        request=request,
+        step_diagnostics=tuple(diagnostics),
+        warnings=tuple(warnings),
+    )
+
+
+async def collect_m1(
+    assessment: AssessmentConfig,
+    steps: Sequence[ReconStep],
+    *,
+    target_id: str = "TGT-001",
+    source_repo_path: str | None = None,
+    allocator: RecordIdAllocator | None = None,
+) -> Module2AnalysisRequest:
+    """Run recon `steps` and fold each result into one `Module2AnalysisRequest`.
+
+    Each step's envelope is wrapped in a `ToolExecutionResult` and handed to
+    `process_tool_result`, which canonicalizes it into the single growing
+    `TargetModel` plus its observation and evidence records - the three things
+    Module 2 consumes. The shared `RecordIdAllocator` keeps IDs unique across
+    steps so one site stays one model.
+
+    A non-optional step whose tool raises aborts the collection (the exception
+    propagates); an optional step that raises is skipped. Raises if no step
+    produced a model.
+    """
+    collected = await collect_m1_with_diagnostics(
+        assessment,
+        steps,
+        target_id=target_id,
+        source_repo_path=source_repo_path,
+        allocator=allocator,
+    )
+    return collected.request
 
 
 async def run_module2(
@@ -308,4 +453,109 @@ def build_default_recon_steps(url: str, *, specialized_tool: str) -> list[ReconS
             )
     else:
         raise ValueError(f"unknown specialized tool: {specialized_tool!r}")
+    return steps
+
+
+_PROFILE_DEFAULTS: dict[ReconProfile, tuple[bool, bool, bool]] = {
+    # (include_openapi, include_browser, include_zap_crawl)
+    ReconProfile.STANDARD: (True, True, False),
+    ReconProfile.SPA: (False, True, False),
+    ReconProfile.API: (True, False, False),
+    ReconProfile.FULL: (True, True, True),
+}
+
+
+def build_multi_source_recon_steps(
+    url: str,
+    *,
+    profile: ReconProfile | str = ReconProfile.STANDARD,
+    include_whatweb: bool = True,
+    include_openapi: bool | None = None,
+    include_browser: bool | None = None,
+    include_zap_crawl: bool | None = None,
+    auth: ReconAuthConfig | None = None,
+    openapi_paths: Sequence[str] = OPENAPI_PATHS,
+    browser_max_pages: int = 10,
+    browser_max_depth: int = 2,
+) -> list[ReconStep]:
+    """Build composable multi-source Module 1 recon steps.
+
+    Combines passive HTTP probing, optional WhatWeb technology fingerprinting
+    (populates `TargetModel.technologies` without ever passing credentials on
+    CLI argv), optional OpenAPI discovery, optional/required Playwright browser
+    exploration, and optional ZAP crawling.
+    """
+    from mcp_servers.websec_tools import probes
+    from mcp_servers.websec_tools.recon import browser, openapi, whatweb, zap
+
+    resolved_profile = ReconProfile(profile) if isinstance(profile, str) else profile
+    def_openapi, def_browser, def_zap = _PROFILE_DEFAULTS[resolved_profile]
+    use_openapi = def_openapi if include_openapi is None else include_openapi
+    use_browser = def_browser if include_browser is None else include_browser
+    use_zap = def_zap if include_zap_crawl is None else include_zap_crawl
+
+    http_headers = auth.to_http_headers() if auth is not None else None
+    steps: list[ReconStep] = [
+        ReconStep(
+            "probe_http",
+            "HTTPProbeResult",
+            url,
+            lambda h=http_headers: probes.probe_http(url, headers=h),
+            optional=False,
+        )
+    ]
+
+    if include_whatweb:
+        # Never forward credentials to WhatWeb CLI argv (avoids process-list exposure).
+        steps.append(
+            ReconStep(
+                "fingerprint_web",
+                "WHATWEB_FINGERPRINT",
+                url,
+                lambda: whatweb.fingerprint_web(url),
+                optional=True,
+            )
+        )
+
+    if use_openapi:
+        for suffix in openapi_paths:
+            candidate = url.rstrip("/") + suffix
+            steps.append(
+                ReconStep(
+                    "parse_api_spec",
+                    "OPENAPI_SPEC",
+                    candidate,
+                    lambda c=candidate, h=http_headers: openapi.parse_api_spec(c, headers=h),
+                    optional=True,
+                )
+            )
+
+    if use_browser:
+        steps.append(
+            ReconStep(
+                "explore_browser",
+                "BROWSER_FLOW",
+                url,
+                lambda h=http_headers: browser.explore_browser(
+                    url,
+                    actions=[],
+                    max_pages=browser_max_pages,
+                    max_depth=browser_max_depth,
+                    extra_headers=h,
+                ),
+                optional=(resolved_profile != ReconProfile.SPA),
+            )
+        )
+
+    if use_zap:
+        steps.append(
+            ReconStep(
+                "crawl_web",
+                "ZAP_CRAWL",
+                url,
+                lambda: zap.crawl_web(url),
+                optional=True,
+            )
+        )
+
     return steps

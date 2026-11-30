@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, replace
 from typing import Any
 
 from websecuritycheck.domain.analysis_models import SinkKind
@@ -10,6 +11,8 @@ from websecuritycheck.domain.enums import InputLocation
 
 from .js_ts_ast_utils import (
     _js_collect_active_defs_and_guards,
+    _js_extract_fn_name_and_params,
+    _js_find_helper_call_sites,
     _js_find_scopes,
     _js_find_sink_call,
     _js_is_static_expr,
@@ -22,9 +25,9 @@ from .js_ts_ast_utils import (
     _JsDefEntry,
 )
 from .models import (
-    _HTML_SANITIZER_FUNCS,
     _NUMERIC_COERCION_FUNCS,
     _STRING_PROPAGATOR_METHODS,
+    SINK_TAINT_SPECS,
     AstTaintTraceResult,
     ResolvedTaintInput,
     _route_path_params,
@@ -93,7 +96,7 @@ def _js_match_direct_source(
             first_arg = _js_string_literal(args.named_children[0], content_bytes)
 
             if prop_name == "get" and first_arg:
-                if "searchParams" in obj_text:
+                if "searchParams" in obj_text or "URLSearchParams" in obj_text:
                     return ResolvedTaintInput(
                         location=InputLocation.QUERY,
                         parameter_name=first_arg,
@@ -152,6 +155,31 @@ def _js_match_direct_source(
                         source_file="",
                         source_line=line,
                     )
+
+            # Browser DOM XSS sources: location.*, window.location.*, document.URL
+            if (root_txt == "location" and str_chain in (["search"], ["hash"], ["href"])) or (
+                root_txt == "window"
+                and len(str_chain) == 2
+                and str_chain[0] == "location"
+                and str_chain[1] in {"search", "hash", "href"}
+            ):
+                dom_prop = str_chain[-1]
+                return ResolvedTaintInput(
+                    location=InputLocation.DOM,
+                    parameter_name=dom_prop,
+                    accessor_snippet=f"location.{dom_prop}",
+                    source_file="",
+                    source_line=line,
+                )
+            if root_txt == "document" and str_chain in (["URL"], ["documentURI"], ["referrer"]):
+                dom_prop = str_chain[0]
+                return ResolvedTaintInput(
+                    location=InputLocation.DOM,
+                    parameter_name=dom_prop,
+                    accessor_snippet=f"document.{dom_prop}",
+                    source_file="",
+                    source_line=line,
+                )
 
             if root_n.type == "call_expression" and re.search(r"\.(?:json)\(\)\s*$", root_txt):
                 param = ".".join(str_chain)
@@ -219,18 +247,43 @@ def _js_match_direct_source(
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class _JsTraceContext:
+    """Immutable per-sink tracing context for JS/TS backward slicing."""
+
+    file_path: str
+    content_bytes: bytes
+    defs: list[_JsDefEntry]
+    guards: dict[str, int]
+    route_params: list[str]
+    sink_kind: SinkKind | None = None
+    root_node: Any | None = None
+    scope_node: Any | None = None
+    helper_name: str | None = None
+    helper_params: tuple[str, ...] = ()
+    helper_depth: int = 0
+
+
+def _js_is_sink_sanitizer(fn_txt: str, sink_kind: SinkKind | None, *, in_where: bool) -> bool:
+    if sink_kind is None:
+        return False
+    spec = SINK_TAINT_SPECS.get(sink_kind)
+    if spec is None or not spec.sanitizers:
+        return False
+    short = fn_txt.split(".")[-1]
+    if short not in spec.sanitizers:
+        return False
+    return not (sink_kind == SinkKind.NOSQL_QUERY and short == "String" and in_where)
+
+
 def _js_resolve_expr(
     node: Any,
+    ctx: _JsTraceContext,
     *,
-    file_path: str,
-    content_bytes: bytes,
-    defs: list[_JsDefEntry],
-    guards: dict[str, int],
     use_line: int,
-    route_params: list[str],
     visited: frozenset[str],
     trail: tuple[str, ...],
-    sink_kind: SinkKind | None = None,
+    in_where: bool = False,
 ) -> tuple[list[ResolvedTaintInput], bool]:
     """Recursively trace an expression backward along def-use edges."""
     if node is None:
@@ -239,99 +292,95 @@ def _js_resolve_expr(
     if unwrapped is None or _js_is_static_expr(unwrapped):
         return [], False
 
+    content_bytes = ctx.content_bytes
     expr_txt = _js_text(unwrapped, content_bytes).strip()
-    if expr_txt in guards and guards[expr_txt] < use_line:
+    if expr_txt in ctx.guards and ctx.guards[expr_txt] < use_line:
         return [], True
 
     direct = _js_match_direct_source(
-        unwrapped, content_bytes, defs, use_line, route_params, visited
+        unwrapped, content_bytes, ctx.defs, use_line, ctx.route_params, visited
     )
     if direct is not None:
-        src_step = f"{file_path}:{direct.source_line} (source: {direct.accessor_snippet})"
+        src_step = f"{ctx.file_path}:{direct.source_line} (source: {direct.accessor_snippet})"
         return [
             direct.model_copy(
                 update={
-                    "source_file": file_path,
+                    "source_file": ctx.file_path,
                     "propagation_steps": (src_step, *trail),
                 }
             )
         ], False
+
+    def _rec(target: Any, *, next_where: bool = in_where) -> tuple[list[ResolvedTaintInput], bool]:
+        return _js_resolve_expr(
+            target, ctx, use_line=use_line, visited=visited, trail=trail, in_where=next_where
+        )
 
     if unwrapped.type == "template_string":
         all_found: list[ResolvedTaintInput] = []
         any_sanitized = False
         for ch in unwrapped.named_children:
             if ch.type == "template_substitution" and ch.named_children:
-                res, san = _js_resolve_expr(
-                    ch.named_children[0],
-                    file_path=file_path,
-                    content_bytes=content_bytes,
-                    defs=defs,
-                    guards=guards,
-                    use_line=use_line,
-                    route_params=route_params,
-                    visited=visited,
-                    trail=trail,
-                    sink_kind=sink_kind,
-                )
+                res, san = _rec(ch.named_children[0])
                 all_found.extend(res)
                 any_sanitized = any_sanitized or san
         return all_found, any_sanitized and not all_found
 
     if unwrapped.type == "binary_expression":
-        res_l, san_l = _js_resolve_expr(
-            unwrapped.child_by_field_name("left"),
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            route_params=route_params,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
-        res_r, san_r = _js_resolve_expr(
-            unwrapped.child_by_field_name("right"),
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            route_params=route_params,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
+        res_l, san_l = _rec(unwrapped.child_by_field_name("left"))
+        res_r, san_r = _rec(unwrapped.child_by_field_name("right"))
         combined = [*res_l, *res_r]
         return combined, (san_l or san_r) and not combined
 
     if unwrapped.type == "ternary_expression":
-        res_c, _ = _js_resolve_expr(
-            unwrapped.child_by_field_name("consequence"),
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            route_params=route_params,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
-        res_a, _ = _js_resolve_expr(
-            unwrapped.child_by_field_name("alternative"),
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            route_params=route_params,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
+        res_c, _ = _rec(unwrapped.child_by_field_name("consequence"))
+        res_a, _ = _rec(unwrapped.child_by_field_name("alternative"))
         return [*res_c, *res_a], False
+
+    if unwrapped.type == "object":
+        all_found = []
+        any_sanitized = False
+        for ch in unwrapped.named_children:
+            if ch.type == "pair":
+                key_n = ch.child_by_field_name("key")
+                val_n = ch.child_by_field_name("value")
+                key_txt = (
+                    (_js_string_literal(key_n, content_bytes) or _js_text(key_n, content_bytes))
+                    if key_n
+                    else ""
+                )
+                res, san = _rec(val_n, next_where=(in_where or key_txt == "$where"))
+                all_found.extend(res)
+                any_sanitized = any_sanitized or san
+            elif ch.type == "shorthand_property_identifier":
+                res, san = _rec(ch)
+                all_found.extend(res)
+                any_sanitized = any_sanitized or san
+            elif ch.type == "spread_element" and ch.named_children:
+                res, san = _rec(ch.named_children[0])
+                all_found.extend(res)
+                any_sanitized = any_sanitized or san
+        return all_found, any_sanitized and not all_found
+
+    if unwrapped.type == "array":
+        all_found = []
+        any_sanitized = False
+        for ch in unwrapped.named_children:
+            target_ch = (
+                ch.named_children[0]
+                if ch.type == "spread_element" and ch.named_children
+                else ch
+            )
+            res, san = _rec(target_ch)
+            all_found.extend(res)
+            any_sanitized = any_sanitized or san
+        return all_found, any_sanitized and not all_found
+
+    if unwrapped.type == "new_expression":
+        ctor = unwrapped.child_by_field_name("constructor")
+        ctor_txt = _js_text(ctor, content_bytes) if ctor else ""
+        if _js_is_sink_sanitizer(ctor_txt, ctx.sink_kind, in_where=in_where):
+            return [], True
 
     if unwrapped.type == "call_expression":
         fn = unwrapped.child_by_field_name("function")
@@ -339,44 +388,67 @@ def _js_resolve_expr(
         fn_txt = _js_text(fn, content_bytes) if fn else ""
         if fn_txt in _NUMERIC_COERCION_FUNCS:
             return [], True
-        if sink_kind == SinkKind.HTML_OUTPUT and fn_txt.split(".")[-1] in _HTML_SANITIZER_FUNCS:
+        if _js_is_sink_sanitizer(fn_txt, ctx.sink_kind, in_where=in_where):
             return [], True
         if fn and fn.type == "member_expression":
             prop = fn.child_by_field_name("property")
             obj = fn.child_by_field_name("object")
             if prop and _js_text(prop, content_bytes) in _STRING_PROPAGATOR_METHODS:
-                return _js_resolve_expr(
-                    obj,
-                    file_path=file_path,
-                    content_bytes=content_bytes,
-                    defs=defs,
-                    guards=guards,
-                    use_line=use_line,
-                    route_params=route_params,
-                    visited=visited,
-                    trail=trail,
-                )
+                return _rec(obj)
         if fn_txt == "String" and args and args.named_children:
-            return _js_resolve_expr(
-                args.named_children[0],
-                file_path=file_path,
-                content_bytes=content_bytes,
-                defs=defs,
-                guards=guards,
-                use_line=use_line,
-                route_params=route_params,
-                visited=visited,
-                trail=trail,
-            )
+            return _rec(args.named_children[0])
 
-    if unwrapped.type == "identifier":
+    if unwrapped.type in {"identifier", "shorthand_property_identifier"}:
         if expr_txt in visited:
             return [], False
-        d = _js_latest_def(expr_txt, defs, use_line)
+        d = _js_latest_def(expr_txt, ctx.defs, use_line)
         if d is None:
+            # Bounded 1-hop intra-file helper parameter tracing.
+            if (
+                ctx.helper_depth == 0
+                and ctx.root_node is not None
+                and ctx.scope_node is not None
+                and ctx.helper_name
+                and expr_txt in ctx.helper_params
+            ):
+                param_idx = ctx.helper_params.index(expr_txt)
+                exclude_span = _js_lines(ctx.scope_node, content_bytes)
+                sites = _js_find_helper_call_sites(
+                    ctx.root_node, ctx.helper_name, exclude_span, content_bytes
+                )
+                hop_found: list[ResolvedTaintInput] = []
+                hop_san = False
+                for _c_node, c_line, c_args in sites:
+                    if param_idx >= len(c_args):
+                        continue
+                    caller_scope, _ = _js_find_scopes(ctx.root_node, content_bytes, c_line, None)
+                    c_defs, c_guards = _js_collect_active_defs_and_guards(
+                        caller_scope, content_bytes, c_line
+                    )
+                    hop_step = f"{ctx.file_path}:{c_line} (call_arg: {ctx.helper_name}({expr_txt}))"
+                    caller_ctx = replace(
+                        ctx,
+                        defs=c_defs,
+                        guards=c_guards,
+                        scope_node=caller_scope,
+                        helper_name=None,
+                        helper_params=(),
+                        helper_depth=1,
+                    )
+                    res, san = _js_resolve_expr(
+                        c_args[param_idx],
+                        caller_ctx,
+                        use_line=c_line,
+                        visited=frozenset(),
+                        trail=(hop_step, *trail),
+                        in_where=in_where,
+                    )
+                    hop_found.extend(res)
+                    hop_san = hop_san or san
+                return hop_found, hop_san and not hop_found
             return [], False
 
-        if expr_txt in guards and guards[expr_txt] < use_line:
+        if expr_txt in ctx.guards and ctx.guards[expr_txt] < use_line:
             return [], True
 
         if d.prop_path:
@@ -384,33 +456,33 @@ def _js_resolve_expr(
             json_line = _js_is_json_body_expr(d.expr_node, content_bytes)
             if json_line is not None:
                 snippet = f"body.{prop_joined}"
-                src_step = f"{file_path}:{d.line} (source: {snippet})"
+                src_step = f"{ctx.file_path}:{d.line} (source: {snippet})"
                 return [
                     ResolvedTaintInput(
                         location=InputLocation.JSON_BODY,
                         parameter_name=prop_joined,
                         accessor_snippet=snippet,
-                        source_file=file_path,
+                        source_file=ctx.file_path,
                         source_line=d.line,
                         propagation_steps=(src_step, *trail),
                     )
                 ], False
             base_expr = _js_unwrap_parens(d.expr_node)
             if base_expr and base_expr.type == "identifier":
-                base_def = _js_latest_def(_js_text(base_expr, content_bytes), defs, d.line)
+                base_def = _js_latest_def(_js_text(base_expr, content_bytes), ctx.defs, d.line)
                 if (
                     base_def
                     and _js_is_json_body_expr(base_def.expr_node, content_bytes) is not None
                 ):
                     full_p = ".".join([*base_def.prop_path, *d.prop_path])
                     snippet = f"body.{full_p}"
-                    src_step = f"{file_path}:{d.line} (source: {snippet})"
+                    src_step = f"{ctx.file_path}:{d.line} (source: {snippet})"
                     return [
                         ResolvedTaintInput(
                             location=InputLocation.JSON_BODY,
                             parameter_name=full_p,
                             accessor_snippet=snippet,
-                            source_file=file_path,
+                            source_file=ctx.file_path,
                             source_line=d.line,
                             propagation_steps=(src_step, *trail),
                         )
@@ -422,12 +494,12 @@ def _js_resolve_expr(
                 base_expr
                 and base_expr.type == "identifier"
                 and _js_is_path_match_var(
-                    _js_text(base_expr, content_bytes), defs, d.line, content_bytes
+                    _js_text(base_expr, content_bytes), ctx.defs, d.line, content_bytes
                 )
             ):
                 p_name = (
-                    route_params[d.array_index - 1]
-                    if d.array_index - 1 < len(route_params)
+                    ctx.route_params[d.array_index - 1]
+                    if d.array_index - 1 < len(ctx.route_params)
                     else f"match_{d.array_index}"
                 )
                 snippet = f"route.params.{p_name}"
@@ -436,23 +508,20 @@ def _js_resolve_expr(
                         location=InputLocation.PATH,
                         parameter_name=p_name,
                         accessor_snippet=snippet,
-                        source_file=file_path,
+                        source_file=ctx.file_path,
                         source_line=d.line,
-                        propagation_steps=(f"{file_path}:{d.line} (source: {snippet})", *trail),
+                        propagation_steps=(f"{ctx.file_path}:{d.line} (source: {snippet})", *trail),
                     )
                 ], False
 
-        prop_step = f"{file_path}:{d.line} (propagator: {expr_txt})"
+        prop_step = f"{ctx.file_path}:{d.line} (propagator: {expr_txt})"
         return _js_resolve_expr(
             d.expr_node,
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
+            ctx,
             use_line=d.line,
-            route_params=route_params,
             visited=visited | {expr_txt},
             trail=(prop_step, *trail),
+            in_where=in_where,
         )
 
     return [], False
@@ -568,21 +637,30 @@ def _analyze_js_ts_sink(
 
     sink_call_txt = _js_text(call_node, content_bytes)[:120]
     sink_step = f"{file_path}:{sink_line} (sink: {sink_call_txt})"
+    helper_name, helper_params_list = _js_extract_fn_name_and_params(scope_node, content_bytes)
+    ctx = _JsTraceContext(
+        file_path=file_path,
+        content_bytes=content_bytes,
+        defs=defs,
+        guards=guards,
+        route_params=route_params,
+        sink_kind=sink_kind,
+        root_node=tree.root_node,
+        scope_node=scope_node,
+        helper_name=helper_name,
+        helper_params=tuple(helper_params_list),
+        helper_depth=0,
+    )
     all_resolved: list[ResolvedTaintInput] = []
     any_guard_sanitized = False
 
     for arg in args:
         found, san = _js_resolve_expr(
             arg,
-            file_path=file_path,
-            content_bytes=content_bytes,
-            defs=defs,
-            guards=guards,
+            ctx,
             use_line=sink_line,
-            route_params=route_params,
             visited=frozenset(),
             trail=(sink_step,),
-            sink_kind=sink_kind,
         )
         all_resolved.extend(found)
         any_guard_sanitized = any_guard_sanitized or san

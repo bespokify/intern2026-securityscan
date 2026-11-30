@@ -8,13 +8,14 @@ import json
 import os
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._headers import validate_http_headers
 from .._params import body_parameter_names, query_parameter_names
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope
@@ -867,6 +868,7 @@ async def explore_browser(
     max_depth: int = MAX_DEPTH,
     max_pages: int = MAX_PAGES,
     request_budget: int = MAX_EVENTS,
+    extra_headers: Mapping[str, str] | None = None,
     playwright_factory: Callable[[], Awaitable[Any]] | None = None,
     timeout_seconds: float = 30.0,
 ) -> dict[str, Any]:
@@ -876,7 +878,10 @@ async def explore_browser(
     _validate_explore_args(
         target, requested_actions, auth_ref, excluded, max_depth, max_pages, request_budget
     )
+    validated_headers = validate_http_headers(extra_headers, label="extra_headers")
 
+    owns_playwright = False
+    playwright: Any = None
     try:
         if playwright_factory:
             playwright = await playwright_factory()
@@ -888,13 +893,30 @@ async def explore_browser(
                 raise ToolError("E_TOOL_UNAVAILABLE", "Playwright is not installed") from exc
             playwright = await async_playwright().start()
             owns_playwright = True
-        browser = await playwright.chromium.launch(headless=True)
+        launch_timeout = min(timeout_seconds, 20.0)
+        browser = await asyncio.wait_for(
+            playwright.chromium.launch(headless=True),
+            timeout=launch_timeout,
+        )
         proxy = _trusted_proxy()
-        context = await browser.new_context(**({"proxy": proxy} if proxy else {}))
+        context_kwargs: dict[str, Any] = {}
+        if proxy:
+            context_kwargs["proxy"] = proxy
+        if validated_headers:
+            context_kwargs["extra_http_headers"] = validated_headers
+        context = await browser.new_context(**context_kwargs)
         page = await context.new_page()
+    except TimeoutError as exc:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
+        raise ToolError("E_TIMEOUT", "browser launch timed out") from exc
     except ToolError:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
         raise
     except Exception as exc:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
         raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
 
     recorder = _NetworkRecorder(target, excluded, request_budget)

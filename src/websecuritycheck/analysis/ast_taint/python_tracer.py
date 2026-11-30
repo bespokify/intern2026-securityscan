@@ -1,8 +1,9 @@
-"""Python AST intra-procedural backward taint slicer and dispatcher entrypoint."""
+"""Python AST intra-procedural & 1-hop helper backward taint slicer and dispatcher entrypoint."""
 
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from websecuritycheck.domain.analysis_models import SinkKind
@@ -10,21 +11,39 @@ from websecuritycheck.domain.enums import InputLocation
 
 from .js_ts_tracer import _analyze_js_ts_sink
 from .models import (
-    _CMDI_SINK_METHODS,
-    _EVAL_SINK_FUNCS,
-    _HTML_SANITIZER_FUNCS,
-    _HTML_SINK_METHODS,
     _JS_SUFFIXES,
     _NUMERIC_COERCION_FUNCS,
-    _SQL_SINK_METHODS,
     _STRING_PROPAGATOR_METHODS,
     _TS_SUFFIXES,
+    SINK_TAINT_SPECS,
     AstTaintTraceResult,
     ResolvedTaintInput,
     _regex_guard_is_strict,
     _resolve_repo_file,
+    _route_path_params,
     deduplicate_resolved_inputs,
 )
+
+_PY_ROUTE_DECORATOR_METHODS = frozenset(
+    {"route", "get", "post", "put", "delete", "patch", "options", "head"}
+)
+_PY_FASTAPI_HTTP_METHODS = frozenset({"get", "post", "put", "delete", "patch", "options", "head"})
+_PY_NON_INPUT_PARAMS = frozenset(
+    {"self", "cls", "request", "req", "response", "res", "db", "session", "conn", "cursor"}
+)
+_PY_NON_INPUT_ANNOTATIONS = frozenset(
+    {
+        "Request",
+        "Response",
+        "WebSocket",
+        "BackgroundTasks",
+        "Session",
+        "AsyncSession",
+        "Connection",
+        "Engine",
+    }
+)
+_PY_SUBPROCESS_FUNCS = frozenset({"run", "Popen", "call", "check_output", "check_call"})
 
 
 def _py_is_static_expr(node: ast.AST | None) -> bool:
@@ -105,11 +124,13 @@ def _py_classify_request_container(
     if (
         isinstance(obj, ast.Attribute)
         and isinstance(obj.value, ast.Name)
-        and obj.value.id == "request"
+        and obj.value.id in {"request", "req"}
     ):
         attr = obj.attr
         mapping = {
             "args": (InputLocation.QUERY, f"request.args.get('{param_path}')"),
+            "query_params": (InputLocation.QUERY, f"request.query_params.get('{param_path}')"),
+            "path_params": (InputLocation.PATH, f"request.path_params['{param_path}']"),
             "form": (InputLocation.FORM, f"request.form.get('{param_path}')"),
             "headers": (InputLocation.HEADER, f"request.headers.get('{param_path}')"),
             "cookies": (InputLocation.COOKIE, f"request.cookies.get('{param_path}')"),
@@ -118,6 +139,7 @@ def _py_classify_request_container(
             "GET": (InputLocation.QUERY, f"request.GET.get('{param_path}')"),
             "POST": (InputLocation.FORM, f"request.POST.get('{param_path}')"),
             "COOKIES": (InputLocation.COOKIE, f"request.COOKIES.get('{param_path}')"),
+            "META": (InputLocation.HEADER, f"request.META['{param_path}']"),
         }
         if attr in mapping:
             loc, snip = mapping[attr]
@@ -182,166 +204,119 @@ def _py_match_direct_source(
     return None
 
 
-def _py_resolve_expr(
-    node: ast.AST | None,
-    *,
-    file_path: str,
-    defs: dict[str, list[tuple[int, ast.AST]]],
-    guards: dict[str, int],
-    use_line: int,
-    visited: frozenset[str],
-    trail: tuple[str, ...],
-    sink_kind: SinkKind | None = None,
-) -> tuple[list[ResolvedTaintInput], bool]:
-    if node is None or _py_is_static_expr(node):
-        return [], False
-
-    if isinstance(node, ast.Name) and node.id in guards and guards[node.id] < use_line:
-        return [], True
-
-    direct = _py_match_direct_source(node, defs, use_line, visited)
-    if direct is not None:
-        src_step = f"{file_path}:{direct.source_line} (source: {direct.accessor_snippet})"
-        return [
-            direct.model_copy(
-                update={"source_file": file_path, "propagation_steps": (src_step, *trail)}
-            )
-        ], False
-
-    if isinstance(node, ast.JoinedStr):
-        all_found: list[ResolvedTaintInput] = []
-        any_san = False
-        for v in node.values:
-            if isinstance(v, ast.FormattedValue):
-                res, san = _py_resolve_expr(
-                    v.value,
-                    file_path=file_path,
-                    defs=defs,
-                    guards=guards,
-                    use_line=use_line,
-                    visited=visited,
-                    trail=trail,
-                    sink_kind=sink_kind,
+def _py_route_decorator_info(
+    fn_node: ast.AST,
+) -> tuple[str | None, bool]:
+    """Return (decorator_route_path, is_fastapi_style_http_decorator) for `fn_node`."""
+    if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None, False
+    for dec in fn_node.decorator_list:
+        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute):
+            attr = dec.func.attr.lower()
+            if attr in _PY_ROUTE_DECORATOR_METHODS:
+                path_val = (
+                    dec.args[0].value
+                    if dec.args
+                    and isinstance(dec.args[0], ast.Constant)
+                    and isinstance(dec.args[0].value, str)
+                    else None
                 )
-                all_found.extend(res)
-                any_san = any_san or san
-        return all_found, any_san and not all_found
+                return path_val, attr in _PY_FASTAPI_HTTP_METHODS
+    return None, False
 
-    if isinstance(node, ast.BinOp):
-        res_l, san_l = _py_resolve_expr(
-            node.left,
-            file_path=file_path,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
-        res_r, san_r = _py_resolve_expr(
-            node.right,
-            file_path=file_path,
-            defs=defs,
-            guards=guards,
-            use_line=use_line,
-            visited=visited,
-            trail=trail,
-            sink_kind=sink_kind,
-        )
-        combined = [*res_l, *res_r]
-        return combined, (san_l or san_r) and not combined
 
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name) and node.func.id in _NUMERIC_COERCION_FUNCS:
-            return [], True
-        if sink_kind == SinkKind.HTML_OUTPUT:
-            if isinstance(node.func, ast.Name) and node.func.id in _HTML_SANITIZER_FUNCS:
-                return [], True
-            if isinstance(node.func, ast.Attribute) and node.func.attr in _HTML_SANITIZER_FUNCS:
-                return [], True
-        if isinstance(node.func, ast.Attribute) and node.func.attr in _STRING_PROPAGATOR_METHODS:
-            if node.func.attr == "format":
-                out: list[ResolvedTaintInput] = []
-                for arg in [*node.args, *(k.value for k in node.keywords)]:
-                    res, _ = _py_resolve_expr(
-                        arg,
-                        file_path=file_path,
-                        defs=defs,
-                        guards=guards,
-                        use_line=use_line,
-                        visited=visited,
-                        trail=trail,
-                    )
-                    out.extend(res)
-                return out, False
-            return _py_resolve_expr(
-                node.func.value,
-                file_path=file_path,
-                defs=defs,
-                guards=guards,
-                use_line=use_line,
-                visited=visited,
-                trail=trail,
+def _py_default_call_name(default_node: ast.AST | None) -> str | None:
+    if isinstance(default_node, ast.Call):
+        if isinstance(default_node.func, ast.Name):
+            return default_node.func.id
+        if isinstance(default_node.func, ast.Attribute):
+            return default_node.func.attr
+    return None
+
+
+def _py_annotation_is_non_input(annotation: ast.AST | None) -> bool:
+    """Return True when a FastAPI parameter type annotation denotes a framework/DI object."""
+    if annotation is None:
+        return False
+    for node in ast.walk(annotation):
+        if isinstance(node, ast.Name) and node.id in _PY_NON_INPUT_ANNOTATIONS:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in _PY_NON_INPUT_ANNOTATIONS:
+            return True
+    return False
+
+
+def _py_extract_handler_param_sources(
+    fn_node: ast.AST,
+    route_path: str | None,
+) -> dict[str, ResolvedTaintInput]:
+    """Infer HTTP input sources for FastAPI/Flask route handler function parameters."""
+    if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return {}
+    dec_path, is_fastapi_http = _py_route_decorator_info(fn_node)
+    if dec_path is None and not route_path:
+        return {}
+
+    path_params = set(_route_path_params(route_path)) | set(_route_path_params(dec_path))
+    pos_args = list(fn_node.args.args)
+    defaults = list(fn_node.args.defaults)
+    pad = len(pos_args) - len(defaults)
+    param_defaults: list[tuple[ast.arg, ast.AST | None]] = [
+        (arg, defaults[idx - pad] if idx >= pad else None) for idx, arg in enumerate(pos_args)
+    ]
+    for kw_arg, kw_def in zip(fn_node.args.kwonlyargs, fn_node.args.kw_defaults, strict=False):
+        param_defaults.append((kw_arg, kw_def))
+
+    marker_map: dict[str, tuple[InputLocation, str]] = {
+        "Query": (InputLocation.QUERY, "request.args.get('{name}')"),
+        "Path": (InputLocation.PATH, "route.params.{name}"),
+        "Header": (InputLocation.HEADER, "request.headers.get('{name}')"),
+        "Cookie": (InputLocation.COOKIE, "request.cookies.get('{name}')"),
+        "Form": (InputLocation.FORM, "request.form.get('{name}')"),
+        "Body": (InputLocation.JSON_BODY, "body.{name}"),
+    }
+
+    sources: dict[str, ResolvedTaintInput] = {}
+    for arg, default_node in param_defaults:
+        name = arg.arg
+        if name in _PY_NON_INPUT_PARAMS or _py_annotation_is_non_input(arg.annotation):
+            continue
+        def_call = _py_default_call_name(default_node)
+        if def_call == "Depends":
+            continue
+        src_line = int(getattr(arg, "lineno", fn_node.lineno))
+        if name in path_params:
+            sources[name] = ResolvedTaintInput(
+                location=InputLocation.PATH,
+                parameter_name=name,
+                accessor_snippet=f"route.params.{name}",
+                source_file="",
+                source_line=src_line,
             )
-
-    if isinstance(node, ast.Name):
-        if node.id in visited:
-            return [], False
-        assigns = [pair for pair in defs.get(node.id, ()) if pair[0] <= use_line]
-        if not assigns:
-            return [], False
-        def_line, def_expr = max(assigns, key=lambda p: p[0])
-        if node.id in guards and guards[node.id] < use_line:
-            return [], True
-        prop_step = f"{file_path}:{def_line} (propagator: {node.id})"
-        return _py_resolve_expr(
-            def_expr,
-            file_path=file_path,
-            defs=defs,
-            guards=guards,
-            use_line=def_line,
-            visited=visited | {node.id},
-            trail=(prop_step, *trail),
-        )
-
-    return [], False
+        elif def_call in marker_map:
+            loc, tpl = marker_map[def_call]
+            sources[name] = ResolvedTaintInput(
+                location=loc,
+                parameter_name=name,
+                accessor_snippet=tpl.format(name=name),
+                source_file="",
+                source_line=src_line,
+            )
+        elif is_fastapi_http:
+            sources[name] = ResolvedTaintInput(
+                location=InputLocation.QUERY,
+                parameter_name=name,
+                accessor_snippet=f"request.args.get('{name}')",
+                source_file="",
+                source_line=src_line,
+            )
+    return sources
 
 
-def _analyze_python_sink(
-    content_str: str,
-    *,
-    file_path: str,
+def _py_collect_active_defs_and_guards(
+    enclosing_fn: ast.AST,
     sink_line: int,
-    sink_kind: SinkKind,
-    handler_span: tuple[int, int] | None,
-) -> AstTaintTraceResult:
-    lines = content_str.splitlines()
-    raw_line = lines[sink_line - 1].strip() if 1 <= sink_line <= len(lines) else None
-    try:
-        mod = ast.parse(content_str, filename=file_path)
-    except SyntaxError:
-        return AstTaintTraceResult(
-            file_path=file_path,
-            sink_line=sink_line,
-            sink_kind=sink_kind,
-            sink_code_line=raw_line,
-        )
-
-    enclosing_fn: ast.AST = mod
-    best_span_len = 10**9
-    for node in ast.walk(mod):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            s_l = node.lineno
-            e_l = getattr(node, "end_lineno", s_l)
-            if s_l <= sink_line <= e_l and (e_l - s_l) < best_span_len:
-                enclosing_fn = node
-                best_span_len = e_l - s_l
-
-    eff_start = handler_span[0] if handler_span else getattr(enclosing_fn, "lineno", 1)
-    eff_end = (
-        handler_span[1] if handler_span else getattr(enclosing_fn, "end_lineno", len(lines) or 1)
-    )
-
+) -> tuple[dict[str, list[tuple[int, ast.AST]]], dict[str, int]]:
     defs: dict[str, list[tuple[int, ast.AST]]] = {}
     guards: dict[str, int] = {}
 
@@ -379,10 +354,295 @@ def _analyze_python_sink(
                     if h.lineno <= sink_line <= getattr(h, "end_lineno", sink_line):
                         walk_active(h.body)
 
-    body_stmts = getattr(enclosing_fn, "body", [])
-    walk_active(body_stmts)
+    walk_active(getattr(enclosing_fn, "body", []))
+    return defs, guards
 
-    candidate_names: set[str] = set()
+
+def _py_find_enclosing_fn(mod: ast.Module, target_line: int) -> ast.AST:
+    enclosing_fn: ast.AST = mod
+    best_span_len = 10**9
+    for node in ast.walk(mod):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            s_l = node.lineno
+            e_l = getattr(node, "end_lineno", s_l)
+            if s_l <= target_line <= e_l and (e_l - s_l) < best_span_len:
+                enclosing_fn = node
+                best_span_len = e_l - s_l
+    return enclosing_fn
+
+
+def _py_is_sink_sanitizer(
+    call_node: ast.Call, sink_kind: SinkKind | None, *, in_where: bool
+) -> bool:
+    if sink_kind is None:
+        return False
+    spec = SINK_TAINT_SPECS.get(sink_kind)
+    if spec is None or not spec.sanitizers:
+        return False
+    callee = (
+        call_node.func.id
+        if isinstance(call_node.func, ast.Name)
+        else (call_node.func.attr if isinstance(call_node.func, ast.Attribute) else "")
+    )
+    if callee not in spec.sanitizers:
+        return False
+    return not (sink_kind == SinkKind.NOSQL_QUERY and callee == "str" and in_where)
+
+
+@dataclass(frozen=True, slots=True)
+class _PyTraceContext:
+    """Immutable per-sink tracing context for Python backward slicing."""
+
+    file_path: str
+    defs: dict[str, list[tuple[int, ast.AST]]]
+    guards: dict[str, int]
+    sink_kind: SinkKind | None = None
+    handler_param_sources: dict[str, ResolvedTaintInput] | None = None
+    mod: ast.Module | None = None
+    enclosing_fn: ast.AST | None = None
+    route_path: str | None = None
+    helper_depth: int = 0
+
+
+def _py_resolve_expr(
+    node: ast.AST | None,
+    ctx: _PyTraceContext,
+    *,
+    use_line: int,
+    visited: frozenset[str],
+    trail: tuple[str, ...],
+    in_where: bool = False,
+) -> tuple[list[ResolvedTaintInput], bool]:
+    if node is None or _py_is_static_expr(node):
+        return [], False
+
+    if isinstance(node, ast.Name) and node.id in ctx.guards and ctx.guards[node.id] < use_line:
+        return [], True
+
+    direct = _py_match_direct_source(node, ctx.defs, use_line, visited)
+    if direct is not None:
+        src_step = f"{ctx.file_path}:{direct.source_line} (source: {direct.accessor_snippet})"
+        return [
+            direct.model_copy(
+                update={"source_file": ctx.file_path, "propagation_steps": (src_step, *trail)}
+            )
+        ], False
+
+    def _rec(
+        target: ast.AST | None, *, next_where: bool = in_where
+    ) -> tuple[list[ResolvedTaintInput], bool]:
+        return _py_resolve_expr(
+            target, ctx, use_line=use_line, visited=visited, trail=trail, in_where=next_where
+        )
+
+    if isinstance(node, ast.JoinedStr):
+        all_found: list[ResolvedTaintInput] = []
+        any_san = False
+        for v in node.values:
+            if isinstance(v, ast.FormattedValue):
+                res, san = _rec(v.value)
+                all_found.extend(res)
+                any_san = any_san or san
+        return all_found, any_san and not all_found
+
+    if isinstance(node, ast.BinOp):
+        res_l, san_l = _rec(node.left)
+        res_r, san_r = _rec(node.right)
+        combined = [*res_l, *res_r]
+        return combined, (san_l or san_r) and not combined
+
+    if isinstance(node, ast.IfExp):
+        res_b, san_b = _rec(node.body)
+        res_o, san_o = _rec(node.orelse)
+        combined = [*res_b, *res_o]
+        return combined, (san_b or san_o) and not combined
+
+    if isinstance(node, ast.Dict):
+        all_found = []
+        any_san = False
+        for k_node, v_node in zip(node.keys, node.values, strict=False):
+            key_is_where = isinstance(k_node, ast.Constant) and k_node.value == "$where"
+            if k_node is not None:
+                res_k, san_k = _rec(k_node)
+                all_found.extend(res_k)
+                any_san = any_san or san_k
+            res_v, san_v = _rec(v_node, next_where=(in_where or key_is_where))
+            all_found.extend(res_v)
+            any_san = any_san or san_v
+        return all_found, any_san and not all_found
+
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        all_found = []
+        any_san = False
+        for elt in node.elts:
+            res, san = _rec(elt)
+            all_found.extend(res)
+            any_san = any_san or san
+        return all_found, any_san and not all_found
+
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in _NUMERIC_COERCION_FUNCS:
+            return [], True
+        if _py_is_sink_sanitizer(node, ctx.sink_kind, in_where=in_where):
+            return [], True
+        if isinstance(node.func, ast.Name) and node.func.id == "str" and node.args:
+            return _rec(node.args[0])
+        if isinstance(node.func, ast.Attribute) and node.func.attr in _STRING_PROPAGATOR_METHODS:
+            if node.func.attr == "format":
+                out: list[ResolvedTaintInput] = []
+                any_san = False
+                for arg in [*node.args, *(k.value for k in node.keywords)]:
+                    res, san = _rec(arg)
+                    out.extend(res)
+                    any_san = any_san or san
+                return out, any_san and not out
+            return _rec(node.func.value)
+
+    if isinstance(node, ast.Name):
+        if node.id in visited:
+            return [], False
+        assigns = [pair for pair in ctx.defs.get(node.id, ()) if pair[0] <= use_line]
+        if assigns:
+            def_line, def_expr = max(assigns, key=lambda p: p[0])
+            if node.id in ctx.guards and ctx.guards[node.id] < use_line:
+                return [], True
+            prop_step = f"{ctx.file_path}:{def_line} (propagator: {node.id})"
+            return _py_resolve_expr(
+                def_expr,
+                ctx,
+                use_line=def_line,
+                visited=visited | {node.id},
+                trail=(prop_step, *trail),
+                in_where=in_where,
+            )
+
+        # Direct FastAPI/Flask route handler parameter source.
+        if ctx.handler_param_sources and node.id in ctx.handler_param_sources:
+            src = ctx.handler_param_sources[node.id]
+            src_step = f"{ctx.file_path}:{src.source_line} (source: {src.accessor_snippet})"
+            return [
+                src.model_copy(
+                    update={"source_file": ctx.file_path, "propagation_steps": (src_step, *trail)}
+                )
+            ], False
+
+        # Bounded 1-hop intra-file helper parameter tracing.
+        if (
+            ctx.helper_depth == 0
+            and ctx.mod is not None
+            and isinstance(ctx.enclosing_fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ):
+            fn_params = [a.arg for a in ctx.enclosing_fn.args.args]
+            kw_params = [a.arg for a in ctx.enclosing_fn.args.kwonlyargs]
+            if node.id in fn_params or node.id in kw_params:
+                param_idx = fn_params.index(node.id) if node.id in fn_params else None
+                helper_name = ctx.enclosing_fn.name
+                h_start = ctx.enclosing_fn.lineno
+                h_end = getattr(ctx.enclosing_fn, "end_lineno", h_start)
+                hop_found: list[ResolvedTaintInput] = []
+                hop_san = False
+                for candidate in ast.walk(ctx.mod):
+                    if not isinstance(candidate, ast.Call):
+                        continue
+                    c_line = getattr(candidate, "lineno", 0)
+                    if h_start <= c_line <= h_end:
+                        continue
+                    if not (
+                        isinstance(candidate.func, ast.Name) and candidate.func.id == helper_name
+                    ):
+                        continue
+                    arg_expr: ast.AST | None = None
+                    for kw in candidate.keywords:
+                        if kw.arg == node.id:
+                            arg_expr = kw.value
+                            break
+                    if (
+                        arg_expr is None
+                        and param_idx is not None
+                        and param_idx < len(candidate.args)
+                    ):
+                        arg_expr = candidate.args[param_idx]
+                    if arg_expr is None:
+                        continue
+                    caller_fn = _py_find_enclosing_fn(ctx.mod, c_line)
+                    c_defs, c_guards = _py_collect_active_defs_and_guards(caller_fn, c_line)
+                    caller_param_srcs = _py_extract_handler_param_sources(caller_fn, ctx.route_path)
+                    hop_step = f"{ctx.file_path}:{c_line} (call_arg: {helper_name}({node.id}))"
+                    caller_ctx = replace(
+                        ctx,
+                        defs=c_defs,
+                        guards=c_guards,
+                        handler_param_sources=caller_param_srcs,
+                        enclosing_fn=caller_fn,
+                        helper_depth=1,
+                    )
+                    res, san = _py_resolve_expr(
+                        arg_expr,
+                        caller_ctx,
+                        use_line=c_line,
+                        visited=frozenset(),
+                        trail=(hop_step, *trail),
+                        in_where=in_where,
+                    )
+                    hop_found.extend(res)
+                    hop_san = hop_san or san
+                return hop_found, hop_san and not hop_found
+
+    return [], False
+
+
+def _py_is_safe_subprocess_call(sink_call: ast.Call) -> bool:
+    callee = (
+        sink_call.func.attr
+        if isinstance(sink_call.func, ast.Attribute)
+        else (sink_call.func.id if isinstance(sink_call.func, ast.Name) else "")
+    )
+    if callee not in _PY_SUBPROCESS_FUNCS or not sink_call.args:
+        return False
+    shell_true = False
+    for kw in sink_call.keywords:
+        if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+            shell_true = True
+            break
+    if shell_true:
+        return False
+    first = sink_call.args[0]
+    return isinstance(first, (ast.List, ast.Tuple)) and bool(first.elts) and _py_is_static_expr(
+        first.elts[0]
+    )
+
+
+def _analyze_python_sink(
+    content_str: str,
+    *,
+    file_path: str,
+    sink_line: int,
+    sink_kind: SinkKind,
+    handler_span: tuple[int, int] | None,
+    route_path: str | None = None,
+) -> AstTaintTraceResult:
+    lines = content_str.splitlines()
+    raw_line = lines[sink_line - 1].strip() if 1 <= sink_line <= len(lines) else None
+    try:
+        mod = ast.parse(content_str, filename=file_path)
+    except SyntaxError:
+        return AstTaintTraceResult(
+            file_path=file_path,
+            sink_line=sink_line,
+            sink_kind=sink_kind,
+            sink_code_line=raw_line,
+        )
+
+    enclosing_fn = _py_find_enclosing_fn(mod, sink_line)
+    eff_start = handler_span[0] if handler_span else getattr(enclosing_fn, "lineno", 1)
+    eff_end = (
+        handler_span[1] if handler_span else getattr(enclosing_fn, "end_lineno", len(lines) or 1)
+    )
+
+    defs, guards = _py_collect_active_defs_and_guards(enclosing_fn, sink_line)
+    handler_param_sources = _py_extract_handler_param_sources(enclosing_fn, route_path)
+
+    candidate_names: set[str] = set(handler_param_sources.keys())
     for node in ast.walk(enclosing_fn):
         nl = getattr(node, "lineno", 0)
         if eff_start <= nl <= sink_line and isinstance(node, (ast.Call, ast.Subscript)):
@@ -406,27 +666,22 @@ def _analyze_python_sink(
             candidate_input_names_in_handler=tuple(sorted(candidate_names)),
         )
 
+    spec = SINK_TAINT_SPECS.get(sink_kind)
+
     def _py_call_prio(c: ast.Call) -> int:
-        if isinstance(c.func, ast.Attribute):
-            if (
-                sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY}
-                and c.func.attr in _SQL_SINK_METHODS
-            ):
-                return 10
-            if sink_kind == SinkKind.OS_COMMAND and c.func.attr in _CMDI_SINK_METHODS:
-                return 10
-            if sink_kind == SinkKind.HTML_OUTPUT and c.func.attr in _HTML_SINK_METHODS:
-                return 10
-        elif isinstance(c.func, ast.Name):
-            if c.func.id in _EVAL_SINK_FUNCS:
-                return 10
-            if sink_kind == SinkKind.HTML_OUTPUT and c.func.id in _HTML_SINK_METHODS:
-                return 10
+        if spec is None:
+            return 1
+        if isinstance(c.func, ast.Attribute) and c.func.attr in spec.sink_methods:
+            return 10
+        if isinstance(c.func, ast.Name) and c.func.id in spec.sink_methods:
+            return 10
         return 1
 
     sink_call = max(call_cands, key=_py_call_prio)
     args = list(sink_call.args)
-    if not args:
+    kw_values = [kw.value for kw in sink_call.keywords]
+    all_arg_nodes = [*args, *kw_values]
+    if not all_arg_nodes:
         return AstTaintTraceResult(
             file_path=file_path,
             sink_line=sink_line,
@@ -437,12 +692,40 @@ def _analyze_python_sink(
             candidate_input_names_in_handler=tuple(sorted(candidate_names)),
         )
 
-    if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY} and _py_is_static_expr(args[0]):
-        reason = (
-            "Parameterized SQL query with constant template"
-            if len(args) > 1 or sink_call.keywords
-            else "Static SQL query constant passed to sink"
-        )
+    if spec is not None and spec.static_first_arg_safe and args and _py_is_static_expr(args[0]):
+        if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY}:
+            reason = (
+                "Parameterized SQL query with constant template"
+                if len(args) > 1 or sink_call.keywords
+                else "Static SQL query constant passed to sink"
+            )
+            return AstTaintTraceResult(
+                file_path=file_path,
+                sink_line=sink_line,
+                sink_kind=sink_kind,
+                handler_start_line=eff_start,
+                handler_end_line=eff_end,
+                sink_code_line=raw_line,
+                has_taint_flow=False,
+                is_sanitized_or_parameterized=True,
+                sanitization_reason=reason,
+                candidate_input_names_in_handler=tuple(sorted(candidate_names)),
+            )
+        if sink_kind == SinkKind.TEMPLATE_RENDER:
+            return AstTaintTraceResult(
+                file_path=file_path,
+                sink_line=sink_line,
+                sink_kind=sink_kind,
+                handler_start_line=eff_start,
+                handler_end_line=eff_end,
+                sink_code_line=raw_line,
+                has_taint_flow=False,
+                is_sanitized_or_parameterized=True,
+                sanitization_reason="Static template literal passed to template render sink",
+                candidate_input_names_in_handler=tuple(sorted(candidate_names)),
+            )
+
+    if sink_kind == SinkKind.OS_COMMAND and _py_is_safe_subprocess_call(sink_call):
         return AstTaintTraceResult(
             file_path=file_path,
             sink_line=sink_line,
@@ -452,11 +735,11 @@ def _analyze_python_sink(
             sink_code_line=raw_line,
             has_taint_flow=False,
             is_sanitized_or_parameterized=True,
-            sanitization_reason=reason,
+            sanitization_reason="Parameterized subprocess argv list without shell=True",
             candidate_input_names_in_handler=tuple(sorted(candidate_names)),
         )
 
-    if all(_py_is_static_expr(a) for a in args):
+    if all(_py_is_static_expr(a) for a in all_arg_nodes):
         return AstTaintTraceResult(
             file_path=file_path,
             sink_line=sink_line,
@@ -471,18 +754,26 @@ def _analyze_python_sink(
         )
 
     sink_step = f"{file_path}:{sink_line} (sink: {raw_line or 'sink_call'})"
+    ctx = _PyTraceContext(
+        file_path=file_path,
+        defs=defs,
+        guards=guards,
+        sink_kind=sink_kind,
+        handler_param_sources=handler_param_sources,
+        mod=mod,
+        enclosing_fn=enclosing_fn,
+        route_path=route_path,
+        helper_depth=0,
+    )
     all_resolved: list[ResolvedTaintInput] = []
     any_sanitized = False
-    for arg in args:
+    for arg in all_arg_nodes:
         found, san = _py_resolve_expr(
             arg,
-            file_path=file_path,
-            defs=defs,
-            guards=guards,
+            ctx,
             use_line=sink_line,
             visited=frozenset(),
             trail=(sink_step,),
-            sink_kind=sink_kind,
         )
         all_resolved.extend(found)
         any_sanitized = any_sanitized or san
@@ -499,7 +790,7 @@ def _analyze_python_sink(
             sink_code_line=raw_line,
             has_taint_flow=False,
             is_sanitized_or_parameterized=True,
-            sanitization_reason="Pre-sink numeric coercion or strict regex guard",
+            sanitization_reason="Pre-sink sanitizer, numeric coercion, or strict regex guard",
             candidate_input_names_in_handler=tuple(sorted(candidate_names)),
         )
 
@@ -527,7 +818,7 @@ def trace_intraprocedural_sink_taint(
     handler_span: tuple[int, int] | None = None,
     route_path: str | None = None,
 ) -> AstTaintTraceResult:
-    """Run intra-procedural AST backward slicing for a sink in a JS/TS or Python file."""
+    """Run intra-procedural (+ 1-hop helper) AST backward slicing for a JS/TS or Python sink."""
     resolved = _resolve_repo_file(repo_root, file_path)
     if resolved is None:
         return AstTaintTraceResult(
@@ -571,6 +862,7 @@ def trace_intraprocedural_sink_taint(
             sink_line=sink_line,
             sink_kind=sink_kind,
             handler_span=handler_span,
+            route_path=route_path,
         )
 
     return AstTaintTraceResult(
@@ -581,4 +873,3 @@ def trace_intraprocedural_sink_taint(
 
 
 __all__ = ["trace_intraprocedural_sink_taint"]
-

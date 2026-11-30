@@ -133,6 +133,7 @@ async def _default_runner(argv: list[str], output_path: Path, timeout: float) ->
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -641,3 +641,289 @@ def safe_view(request):
     )
     assert res_py_safe.has_taint_flow is False
     assert res_py_safe.is_sanitized_or_parameterized is True
+
+
+# ---------------------------------------------------------------------------
+# Phase 3B: NoSQLi, SSTI, LDAP/XPath, Indirect Sanitization, FastAPI, DOM, 1-Hop Helpers
+# ---------------------------------------------------------------------------
+
+
+def test_ast_taint_js_nosql_ssti_dom_indirect_sanitizer_and_1hop_helper(tmp_path: Path) -> None:
+    js_file = tmp_path / "a05_js.js"
+    js_file.write_text(
+        """function runQuery(term) {
+  return db.query(`SELECT * FROM items WHERE name = '${term}'`);
+}
+
+app.get("/helper", (req, res) => {
+  const q = req.query.q;
+  runQuery(q);
+});
+
+app.post("/nosql-vuln", (req, res) => {
+  const username = req.body.username;
+  users.findOne({ username });
+});
+
+app.post("/nosql-safe", (req, res) => {
+  const username = String(req.body.username);
+  users.findOne({ username });
+});
+
+app.post("/nosql-where-vuln", (req, res) => {
+  const u = req.body.user;
+  users.find({ $where: "this.name == '" + String(u) + "'" });
+});
+
+app.post("/ssti-vuln", (req, res) => {
+  const tpl = req.body.tpl;
+  ejs.render(tpl, { user: "guest" });
+});
+
+app.post("/ssti-safe", (req, res) => {
+  const q = req.body.q;
+  ejs.render("<h1><%= q %></h1>", { q });
+});
+
+app.get("/xss-indirect-safe", (req, res) => {
+  const safe = escapeHtml(req.query.q);
+  res.send(`<div>${safe}</div>`);
+});
+
+function renderDom() {
+  const hashVal = window.location.hash;
+  el.innerHTML = hashVal;
+}
+""",
+        encoding="utf-8",
+    )
+
+    # 1-hop intra-file helper tracing
+    res_helper = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_helper.has_taint_flow is True
+    assert res_helper.resolved_sources[0].parameter_name == "q"
+    assert res_helper.resolved_sources[0].location == InputLocation.QUERY
+    assert any("call_arg: runQuery(term)" in step for step in res_helper.dataflow_steps)
+
+    # NoSQLi vulnerable (object shorthand) vs safe (String coercion) vs $where (still vulnerable)
+    res_nosql = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=12, sink_kind=SinkKind.NOSQL_QUERY
+    )
+    assert res_nosql.has_taint_flow is True
+    assert res_nosql.resolved_sources[0].parameter_name == "username"
+
+    res_nosql_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=17, sink_kind=SinkKind.NOSQL_QUERY
+    )
+    assert res_nosql_safe.has_taint_flow is False
+    assert res_nosql_safe.is_sanitized_or_parameterized is True
+
+    res_nosql_where = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=22, sink_kind=SinkKind.NOSQL_QUERY
+    )
+    assert res_nosql_where.has_taint_flow is True
+    assert res_nosql_where.resolved_sources[0].parameter_name == "user"
+
+    # SSTI vulnerable vs static template safe
+    res_ssti = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=27, sink_kind=SinkKind.TEMPLATE_RENDER
+    )
+    assert res_ssti.has_taint_flow is True
+    assert res_ssti.resolved_sources[0].parameter_name == "tpl"
+
+    res_ssti_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=32, sink_kind=SinkKind.TEMPLATE_RENDER
+    )
+    assert res_ssti_safe.has_taint_flow is False
+    assert res_ssti_safe.is_sanitized_or_parameterized is True
+
+    # Indirect sanitizer propagation bugfix (variable holds sanitized value)
+    res_xss_indirect = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=37, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_xss_indirect.has_taint_flow is False
+    assert res_xss_indirect.is_sanitized_or_parameterized is True
+
+    # Browser DOM XSS source
+    res_dom = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_js.js", sink_line=42, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_dom.has_taint_flow is True
+    assert res_dom.resolved_sources[0].location == InputLocation.DOM
+    assert res_dom.resolved_sources[0].parameter_name == "hash"
+
+
+def test_ast_taint_python_nosql_ssti_ldap_subprocess_fastapi_and_1hop_helper(
+    tmp_path: Path,
+) -> None:
+    py_file = tmp_path / "a05_py.py"
+    py_file.write_text(
+        """import html
+import subprocess
+
+def run_sql_helper(term):
+    cursor.execute(f"SELECT * FROM t WHERE name = '{term}'")
+
+@app.route("/helper")
+def helper_route():
+    q = request.args.get("q")
+    run_sql_helper(term=q)
+
+@app.route("/nosql-vuln")
+def nosql_vuln():
+    u = request.args.get("user")
+    col.find({"$where": f"this.name == '{u}'"})
+
+@app.route("/nosql-safe")
+def nosql_safe():
+    uid = ObjectId(request.args.get("id"))
+    col.find_one({"_id": uid})
+
+@app.route("/ssti-vuln")
+def ssti_vuln():
+    tpl = request.args.get("tpl")
+    return render_template_string(f"<h1>{tpl}</h1>")
+
+@app.route("/ssti-safe")
+def ssti_safe():
+    name = request.args.get("name")
+    return render_template("index.html", name=name)
+
+@app.route("/ldap-vuln")
+def ldap_vuln():
+    uid = request.args.get("uid")
+    conn.search(search_base="dc=lab", search_filter=f"(uid={uid})")
+
+@app.route("/ldap-safe")
+def ldap_safe():
+    uid = escape_filter_chars(request.args.get("uid"))
+    conn.search(search_base="dc=lab", search_filter=f"(uid={uid})")
+
+@app.route("/cmd-safe")
+def cmd_safe():
+    host = request.args.get("host")
+    subprocess.run(["ping", "-c", "1", host], shell=False)
+
+@app.route("/xss-indirect-safe")
+def xss_indirect_safe():
+    safe = html.escape(request.args.get("name"))
+    return Markup(f"<p>{safe}</p>")
+
+@router.get("/items/{item_id}")
+def get_item(item_id: str, q: str = Query(...)):
+    cursor.execute(f"SELECT * FROM items WHERE id = '{item_id}' AND q = '{q}'")
+""",
+        encoding="utf-8",
+    )
+
+    # 1-hop Python helper with keyword argument
+    res_helper = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=5, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_helper.has_taint_flow is True
+    assert res_helper.resolved_sources[0].parameter_name == "q"
+    assert any("call_arg: run_sql_helper(term)" in step for step in res_helper.dataflow_steps)
+
+    # NoSQLi vuln vs safe
+    res_nosql = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=15, sink_kind=SinkKind.NOSQL_QUERY
+    )
+    assert res_nosql.has_taint_flow is True
+    assert res_nosql.resolved_sources[0].parameter_name == "user"
+
+    res_nosql_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=20, sink_kind=SinkKind.NOSQL_QUERY
+    )
+    assert res_nosql_safe.has_taint_flow is False
+    assert res_nosql_safe.is_sanitized_or_parameterized is True
+
+    # SSTI vuln vs static render_template safe
+    res_ssti = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=25, sink_kind=SinkKind.TEMPLATE_RENDER
+    )
+    assert res_ssti.has_taint_flow is True
+    assert res_ssti.resolved_sources[0].parameter_name == "tpl"
+
+    res_ssti_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=30, sink_kind=SinkKind.TEMPLATE_RENDER
+    )
+    assert res_ssti_safe.has_taint_flow is False
+    assert res_ssti_safe.is_sanitized_or_parameterized is True
+
+    # LDAP kwarg vuln vs escape_filter_chars safe
+    res_ldap = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=35, sink_kind=SinkKind.LDAP_OR_XPATH
+    )
+    assert res_ldap.has_taint_flow is True
+    assert res_ldap.resolved_sources[0].parameter_name == "uid"
+
+    res_ldap_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=40, sink_kind=SinkKind.LDAP_OR_XPATH
+    )
+    assert res_ldap_safe.has_taint_flow is False
+    assert res_ldap_safe.is_sanitized_or_parameterized is True
+
+    # Safe subprocess argv list without shell=True
+    res_cmd_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=45, sink_kind=SinkKind.OS_COMMAND
+    )
+    assert res_cmd_safe.has_taint_flow is False
+    assert res_cmd_safe.is_sanitized_or_parameterized is True
+
+    # Indirect Python HTML sanitization bugfix
+    res_xss_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=50, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_xss_safe.has_taint_flow is False
+    assert res_xss_safe.is_sanitized_or_parameterized is True
+
+    # FastAPI route parameters (PATH + Query)
+    res_fastapi = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="a05_py.py", sink_line=54, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_fastapi.has_taint_flow is True
+    by_name = {s.parameter_name: s for s in res_fastapi.resolved_sources}
+    assert by_name["item_id"].location == InputLocation.PATH
+    assert by_name["q"].location == InputLocation.QUERY
+
+    # FastAPI DI annotations (BackgroundTasks, AsyncSession) are NOT treated as HTTP inputs.
+    di_file = tmp_path / "fastapi_di.py"
+    di_file.write_text(
+        """@router.post("/jobs")
+async def create_job(bg: BackgroundTasks, db_sess: AsyncSession):
+    cursor.execute(f"SELECT * FROM jobs WHERE owner = '{bg}'")
+""",
+        encoding="utf-8",
+    )
+    res_di = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="fastapi_di.py", sink_line=3, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_di.has_taint_flow is False
+    assert "bg" not in res_di.candidate_input_names_in_handler
+    assert "db_sess" not in res_di.candidate_input_names_in_handler
+
+
+def test_accessor_grammar_supports_fastapi_request_alias_and_dom() -> None:
+    from websecuritycheck.analysis import AccessorResolution, parse_taint_source_accessor
+
+    acc_req = parse_taint_source_accessor("request.query.q")
+    assert acc_req.resolution == AccessorResolution.RESOLVED
+    assert acc_req.parameter_name == "q"
+    assert InputLocation.QUERY in acc_req.locations
+
+    acc_qp = parse_taint_source_accessor("request.query_params.get('search')")
+    assert acc_qp.resolution == AccessorResolution.RESOLVED
+    assert acc_qp.parameter_name == "search"
+    assert InputLocation.QUERY in acc_qp.locations
+
+    acc_pp = parse_taint_source_accessor("request.path_params['item_id']")
+    assert acc_pp.resolution == AccessorResolution.RESOLVED
+    assert acc_pp.parameter_name == "item_id"
+    assert InputLocation.PATH in acc_pp.locations
+
+    acc_dom = parse_taint_source_accessor("window.location.hash")
+    assert acc_dom.resolution == AccessorResolution.RESOLVED
+    assert acc_dom.parameter_name == "hash"
+    assert InputLocation.DOM in acc_dom.locations

@@ -310,30 +310,61 @@ async def run_subprocess(
     timeout: float,
     *,
     tool_label: str,
+    use_pty_stdin: bool = False,
 ) -> tuple[int, bytes, bytes]:
-    """Execute a bounded subprocess without shell interpolation."""
+    """Execute a bounded subprocess without shell interpolation.
+
+    Always isolates child stdin from the parent process (defaulting to ``DEVNULL``)
+    so subprocesses never inherit pipe/heredoc/MCP-stdio descriptors. When
+    ``use_pty_stdin=True`` on POSIX hosts, attaches a temporary PTY slave to child
+    stdin so CLI tools that inspect ``isatty()`` (such as SQLMap) do not exit early.
+    """
+    master_fd: int | None = None
+    slave_fd: int | None = None
+    stdin_arg: int = asyncio.subprocess.DEVNULL
+    if use_pty_stdin and hasattr(os, "openpty"):
+        master_fd, slave_fd = os.openpty()
+        stdin_arg = slave_fd
+
     try:
-        process = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError as exc:
-        raise ToolError("E_TOOL_UNAVAILABLE", f"{tool_label} executable is not available") from exc
-    except OSError as exc:
-        raise ToolError(
-            "E_TOOL_UNAVAILABLE", f"{tool_label} executable could not be started"
-        ) from exc
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError as exc:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.communicate()
-        raise ToolError("E_TIMEOUT", f"{tool_label} execution timed out") from exc
-    except asyncio.CancelledError:
-        with contextlib.suppress(ProcessLookupError):
-            process.kill()
-        await process.communicate()
-        raise
-    return process.returncode or 0, stdout, stderr
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=stdin_arg,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise ToolError(
+                "E_TOOL_UNAVAILABLE", f"{tool_label} executable is not available"
+            ) from exc
+        except OSError as exc:
+            raise ToolError(
+                "E_TOOL_UNAVAILABLE", f"{tool_label} executable could not be started"
+            ) from exc
+        finally:
+            if slave_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(slave_fd)
+                slave_fd = None
+
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except TimeoutError as exc:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise ToolError("E_TIMEOUT", f"{tool_label} execution timed out") from exc
+        except asyncio.CancelledError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise
+        return process.returncode or 0, stdout, stderr
+    finally:
+        if slave_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(slave_fd)
+        if master_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(master_fd)

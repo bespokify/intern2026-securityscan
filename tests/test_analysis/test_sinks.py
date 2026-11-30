@@ -976,6 +976,97 @@ def test_requires_login_stripped_and_request_json_trace_refined():
 
 
 
+_FASTAPI_NOSQLI_HANDLER = '''from fastapi import APIRouter, Request
+
+router = APIRouter()
+
+
+@router.post("/nosqli")
+async def nosqli(request: Request):
+    payload = await request.json()
+    username = payload["username"]
+    docs = COLLECTION.find({"username": username})
+    return {"users": docs}
+'''
+
+
+@pytest.mark.parametrize(
+    ("opengrep_source", "expected_snippet", "expected_origin"),
+    [
+        # Coarse whole-body reads are refined to the concrete AST-resolved member.
+        ("request.json", "body.username", "opengrep_ast_refined"),
+        ("await request.json()", "body.username", "opengrep_ast_refined"),
+        ("request.get_json(silent=True)", "body.username", "opengrep_ast_refined"),
+        # Fine-grained accessors are already precise and must be kept as reported.
+        ("request.json.get('username')", "request.json.get('username')", "opengrep"),
+    ],
+)
+def test_python_coarse_request_json_source_is_refined_by_ast_taint(
+    tmp_path: Path, opengrep_source: str, expected_snippet: str, expected_origin: str
+):
+    import subprocess
+
+    from test_analysis.fixtures import make_taint_opengrep_finding
+    from websecuritycheck.analysis import PINNED_COMBINED_A05_RULESET_SHA256
+    from websecuritycheck.analysis.opengrep_adapter import resolve_source_snapshot
+
+    repo = tmp_path / "lab"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "vuln.py").write_text(_FASTAPI_NOSQLI_HANDLER, encoding="utf-8")
+    for cmd in (
+        ["git", "init", "-q"],
+        ["git", "add", "."],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "i"],
+    ):
+        subprocess.run(cmd, cwd=repo, check=True)
+    snapshot = resolve_source_snapshot(repo)
+
+    finding = make_taint_opengrep_finding(
+        rule_id="websec.py.a05.nosql-injection",
+        file="app/vuln.py",
+        start_line=10,
+        source_file="app/vuln.py",
+        source_line=8,
+        source_snippet=opengrep_source,
+        sink_snippet='{"username": username}',
+        cwe=["CWE-943: Improper Neutralization of Special Elements in Data Query Logic"],
+    )
+    # Opengrep intermediate_vars carry only variable names, never `payload["username"]`.
+    finding["dataflow_trace"]["intermediate_vars"] = [
+        {
+            "location": {"path": "app/vuln.py", "start": {"line": 8, "col": 5}},
+            "content": "payload",
+        },
+        {
+            "location": {"path": "app/vuln.py", "start": {"line": 9, "col": 5}},
+            "content": "username",
+        },
+    ]
+    envelope = make_opengrep_envelope([finding])
+    envelope["data"].update(
+        {
+            "ruleset_sha256": PINNED_COMBINED_A05_RULESET_SHA256,
+            "execution_ref": "EXEC-001",
+            "source_revision": snapshot.source_revision,
+            "source_repository_ref": str(repo),
+            "source_repo_path": str(repo),
+            "source_tree_sha256": snapshot.tree_sha256,
+        }
+    )
+    req = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+
+    res = extract_sink_candidates(req, opengrep_payload=envelope, enable_ast_taint=True)
+
+    assert len(res.sink_candidates) == 1
+    meta = res.sink_metadata[res.sink_candidates[0].sink_id]
+    assert meta.taint_source_snippet == expected_snippet
+    assert meta.taint_origin == expected_origin
+
+
 def test_read_sink_code_window_shows_query_build_and_marks_sink(tmp_path: Path):
     from websecuritycheck.analysis.sinks.extractor import read_sink_code_window
 

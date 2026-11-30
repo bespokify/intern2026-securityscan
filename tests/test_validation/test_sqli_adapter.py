@@ -446,3 +446,274 @@ async def test_sqlmap_adapter_auto_escalates_boundary_level_on_http_500_when_bud
     )
     assert calls == [None]
     assert low_budget.detection_status == DetectionStatus.NOT_DETECTED
+
+
+def test_sqli_input_model_validates_injection_context_hints():
+    # Default is None (backward-compatible)
+    default_in = SqliDetectionCapabilityInput(
+        target_url="http://127.0.0.1:3000/rest/products/search?q=apple",
+        parameter_name="q",
+        parameter_location=InputLocation.QUERY,
+        baseline_artifact_refs=["http-exchange-base-1"],
+    )
+    assert default_in.injection_prefix is None
+    assert default_in.injection_suffix is None
+    assert default_in.union_columns is None
+
+    # Valid hints preserve exact whitespace and SQL comment suffix `-- -`
+    with_hints = SqliDetectionCapabilityInput(
+        target_url="http://127.0.0.1:3000/rest/products/search?q=apple",
+        parameter_name="q",
+        parameter_location=InputLocation.QUERY,
+        baseline_artifact_refs=["http-exchange-base-1"],
+        injection_prefix="')) ",
+        injection_suffix="-- -",
+        union_columns=9,
+    )
+    assert with_hints.injection_prefix == "')) "
+    assert with_hints.injection_suffix == "-- -"
+    assert with_hints.union_columns == 9
+
+    for bad_kwargs in [
+        {"injection_prefix": "'))\n--"},
+        {"injection_suffix": "test\r\n"},
+        {"injection_suffix": "test\x00"},
+        {"injection_prefix": "x" * 65},
+        {"injection_prefix": "--dump"},
+        {"injection_suffix": " -r"},
+        {"union_columns": 0},
+        {"union_columns": 21},
+        {"union_columns": True},
+        {"union_columns": False},
+    ]:
+        with pytest.raises(ValidationError):
+            SqliDetectionCapabilityInput(
+                target_url="http://127.0.0.1:3000/rest/products/search?q=apple",
+                parameter_name="q",
+                parameter_location=InputLocation.QUERY,
+                baseline_artifact_refs=["http-exchange-base-1"],
+                **bad_kwargs,
+            )
+
+
+@async_test
+async def test_sqli_adapter_forwards_injection_hints_on_pass1_and_pass2():
+    seen_calls: list[dict] = []
+
+    async def two_pass_detect(target, parameter_name, **kwargs):
+        seen_calls.append(
+            {
+                "boundary_level": kwargs.get("boundary_level"),
+                "injection_prefix": kwargs.get("injection_prefix"),
+                "injection_suffix": kwargs.get("injection_suffix"),
+                "union_columns": kwargs.get("union_columns"),
+            }
+        )
+        if kwargs.get("boundary_level") is None:
+            return envelope(
+                "pass1",
+                {
+                    "tool": "sqlmap",
+                    "target": target,
+                    "method": "GET",
+                    "parameter_name": parameter_name,
+                    "parameter_location": "QUERY",
+                    "requested_techniques": ["UNION"],
+                    "findings": [],
+                    "dbms_identified": None,
+                    "heuristic_signal_detected": False,
+                    "server_error_detected": True,
+                    "level_used": 1,
+                    "target_stable": True,
+                    "auth_failure_detected": False,
+                    "rate_limited": False,
+                    "waf_or_filter_detected": False,
+                    "warnings": [],
+                    "artifact_manifests": [],
+                },
+                False,
+            )
+        return envelope(
+            "pass2",
+            {
+                "tool": "sqlmap",
+                "target": target,
+                "method": "GET",
+                "parameter_name": parameter_name,
+                "parameter_location": "QUERY",
+                "requested_techniques": ["UNION"],
+                "findings": [],
+                "dbms_identified": None,
+                "heuristic_signal_detected": False,
+                "server_error_detected": False,
+                "level_used": 3,
+                "target_stable": True,
+                "auth_failure_detected": False,
+                "rate_limited": False,
+                "waf_or_filter_detected": False,
+                "warnings": [],
+                "artifact_manifests": [],
+            },
+            False,
+        )
+
+    adapter = SqlmapDetectionAdapter(
+        authorized_scope=["http://127.0.0.1:3000"],
+        policy=ExecutionPolicy(),
+        detect_fn=two_pass_detect,
+    )
+    await adapter.execute(
+        SqliDetectionCapabilityInput(
+            target_url="http://127.0.0.1:3000/rest/products/search?q=apple",
+            method="GET",
+            parameter_name="q",
+            parameter_location=InputLocation.QUERY,
+            baseline_artifact_refs=["http-exchange-base-1"],
+            techniques=[SQLiTechnique.UNION],
+            injection_prefix="')) ",
+            injection_suffix="-- -",
+            union_columns=9,
+            max_requests=120,
+            timeout_seconds=120,
+        )
+    )
+    assert seen_calls == [
+        {
+            "boundary_level": None,
+            "injection_prefix": "')) ",
+            "injection_suffix": "-- -",
+            "union_columns": 9,
+        },
+        {
+            "boundary_level": 3,
+            "injection_prefix": "')) ",
+            "injection_suffix": "-- -",
+            "union_columns": 9,
+        },
+    ]
+
+
+@async_test
+async def test_executor_forwards_injection_context_hints_from_cap_args():
+    from websecuritycheck.validation import ValidationPlanExecutor
+
+    captured_inputs: list[SqliDetectionCapabilityInput] = []
+
+    async def fake_probe(url, method="GET", headers=None, body=None):
+        return envelope(
+            "GET 200",
+            {
+                "target": url,
+                "method": method,
+                "final_url": url,
+                "status": 200,
+                "http_version": "HTTP/1.1",
+                "redirects": [],
+                "request_headers": {},
+                "response_headers": {"content-type": "application/json"},
+                "request_content_type": None,
+                "response_content_type": "application/json",
+                "request_parameter_names": [],
+                "response_body_size": 12,
+                "response_body_text": '{"data":[]}',
+                "body_truncated": False,
+                "redacted_headers": [],
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "http-exchange-base-001",
+                        "artifact_type": "HTTP_RAW_EXCHANGE",
+                        "content": "{}",
+                        "media_type": "application/json",
+                        "redaction_applied": True,
+                    }
+                ],
+            },
+            False,
+        )
+
+    class _CapturingSqlmapAdapter(SqlmapDetectionAdapter):
+        async def execute(self, request, *, baseline=None):
+            captured_inputs.append(request)
+            return await super().execute(request, baseline=baseline)
+
+    async def fake_detect(target, parameter_name, **kwargs):
+        return envelope(
+            "sqlmap",
+            {
+                "tool": "sqlmap",
+                "target": target,
+                "method": "GET",
+                "parameter_name": parameter_name,
+                "parameter_location": "QUERY",
+                "requested_techniques": ["UNION"],
+                "findings": [],
+                "dbms_identified": None,
+                "heuristic_signal_detected": False,
+                "server_error_detected": False,
+                "level_used": 1,
+                "target_stable": True,
+                "auth_failure_detected": False,
+                "rate_limited": False,
+                "waf_or_filter_detected": False,
+                "warnings": [],
+                "artifact_manifests": [],
+            },
+            False,
+        )
+
+    materializer = InMemoryRequestMaterializer()
+    origin = "http://127.0.0.1:3000"
+    executor = ValidationPlanExecutor(
+        authorized_scope=[origin],
+        materializer=materializer,
+        http_adapter=HttpBaselineAdapter(
+            authorized_scope=[origin], materializer=materializer, probe_fn=fake_probe
+        ),
+        sqli_adapter=_CapturingSqlmapAdapter(
+            authorized_scope=[origin], materializer=materializer, detect_fn=fake_detect
+        ),
+    )
+    handoff = {
+        "schema_version": "0.1.0",
+        "plan": {
+            "plan_id": "PLAN-HINTS-001",
+            "hypothesis_ref": "HYP-HINTS-001",
+            "execution_limits": {"aggregate_max_requests": 100},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "baseline",
+                    "capability_id": "HTTP_REQUEST",
+                    "dependencies": [],
+                    "stop_conditions": ["BASELINE_NOT_READY"],
+                    "max_requests": 2,
+                    "capability_arguments": {"sample_count": 2, "timeout_seconds": 15},
+                },
+                {
+                    "test_case_id": "TC-002",
+                    "tactic_step_ref": "sqli_union",
+                    "capability_id": "SQLI_DETECTION",
+                    "dependencies": ["TC-001"],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND"],
+                    "max_requests": 60,
+                    "capability_arguments": {
+                        "techniques": ["UNION"],
+                        "dbms_hint": "sqlite",
+                        "injection_prefix": "')) ",
+                        "injection_suffix": "-- -",
+                        "union_columns": 9,
+                    },
+                },
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": f"{origin}/rest/products/search?q=apple", "method": "GET"},
+            "input": {"parameter": "q", "location": "QUERY"},
+        },
+    }
+    await executor.execute_handoff(handoff)
+    assert len(captured_inputs) == 1
+    assert captured_inputs[0].injection_prefix == "')) "
+    assert captured_inputs[0].injection_suffix == "-- -"
+    assert captured_inputs[0].union_columns == 9
+    assert captured_inputs[0].dbms_hint == "sqlite"

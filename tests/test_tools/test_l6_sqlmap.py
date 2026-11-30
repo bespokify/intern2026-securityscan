@@ -290,3 +290,168 @@ async def test_detect_sqli_supports_bounded_boundary_level_and_detects_http_500(
             runner=fake_runner,
         )
     assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+@async_test
+async def test_detect_sqli_injection_context_hints_argv_and_safety():
+    captured: list[list[str]] = []
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured.append(list(argv))
+        return 0, b"[INFO] target URL content is stable\n", b""
+
+    # 1. With all 3 hints: exact values (including trailing/internal spaces and SQL comment `-- -`)
+    await sqlmap.detect_sqli(
+        "http://127.0.0.1:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        techniques=["UNION"],
+        injection_prefix="')) ",
+        injection_suffix="-- -",
+        union_columns=9,
+        runner=fake_runner,
+    )
+    argv_with_hints = captured[-1]
+    assert "--prefix=')) " in argv_with_hints
+    assert "--suffix=-- -" in argv_with_hints
+    assert "--union-cols=9" in argv_with_hints
+    assert "--batch" in argv_with_hints
+    assert "--risk=1" in argv_with_hints
+    assert "--flush-session" in argv_with_hints
+
+    # 2. Without hints: none of the hint flags appear in argv
+    await sqlmap.detect_sqli(
+        "http://127.0.0.1:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        runner=fake_runner,
+    )
+    argv_default = captured[-1]
+    assert not any(arg.startswith("--prefix=") for arg in argv_default)
+    assert not any(arg.startswith("--suffix=") for arg in argv_default)
+    assert not any(arg.startswith("--union-cols=") for arg in argv_default)
+
+    # 3. Direct _assert_safe_argv checks: passes with valid hints, blocks forbidden flags
+    sqlmap._assert_safe_argv(argv_with_hints)
+    for bad_extra in ("--dump", "--risk=2", "--os-shell", "--prefix=--dump", "--union-cols=25"):
+        with pytest.raises(ToolError) as exc_info:
+            sqlmap._assert_safe_argv([*argv_with_hints, bad_extra])
+        assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+    # 4. L6 validation rejects control chars, >64 len, CLI-flag-like values, bad union_columns
+    invalid_cases = [
+        {"injection_prefix": "'))\n--"},
+        {"injection_suffix": "abc\x00def"},
+        {"injection_prefix": "a" * 65},
+        {"injection_prefix": "--dump"},
+        {"injection_suffix": " -r"},
+        {"union_columns": 0},
+        {"union_columns": 21},
+        {"union_columns": True},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ToolError) as exc_info:
+            await sqlmap.detect_sqli(
+                "http://127.0.0.1:3000/rest/products/search?q=apple",
+                "q",
+                runner=fake_runner,
+                **kwargs,
+            )
+        assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+@async_test
+async def test_run_subprocess_defaults_to_devnull_stdin(monkeypatch):
+    from mcp_servers.websec_tools.validation import _common
+
+    captured_kwargs: dict = {}
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"ok", b""
+
+        def kill(self) -> None:
+            pass
+
+    async def fake_exec(*argv, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    code, out, err = await _common.run_subprocess(["echo", "hi"], 5.0, tool_label="TestTool")
+    assert code == 0
+    assert out == b"ok"
+    assert err == b""
+    assert captured_kwargs["stdin"] == asyncio.subprocess.DEVNULL
+    assert captured_kwargs["stdout"] == asyncio.subprocess.PIPE
+    assert captured_kwargs["stderr"] == asyncio.subprocess.PIPE
+
+
+@async_test
+async def test_run_subprocess_use_pty_stdin_opens_and_closes_fds(monkeypatch):
+    import os
+
+    from mcp_servers.websec_tools.validation import _common
+
+    closed_fds: list[int] = []
+    captured_stdin: list[int] = []
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            # slave_fd must already be closed in parent before communicate; master stays open
+            assert 102 in closed_fds
+            assert 101 not in closed_fds
+            return b"pty-ok", b""
+
+        def kill(self) -> None:
+            pass
+
+    async def fake_exec(*argv, **kwargs):
+        captured_stdin.append(kwargs["stdin"])
+        return _FakeProc()
+
+    monkeypatch.setattr(os, "openpty", lambda: (101, 102), raising=False)
+    monkeypatch.setattr(os, "close", lambda fd: closed_fds.append(fd))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    code, out, _err = await _common.run_subprocess(
+        ["sqlmap", "--batch"], 5.0, tool_label="SQLMap", use_pty_stdin=True
+    )
+    assert code == 0
+    assert out == b"pty-ok"
+    assert captured_stdin == [102]
+    assert closed_fds == [102, 101]
+
+    # Verify both fds are also closed on FileNotFoundError
+    closed_fds.clear()
+
+    async def failing_exec(*argv, **kwargs):
+        raise FileNotFoundError("no such binary")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+    with pytest.raises(ToolError) as exc_info:
+        await _common.run_subprocess(
+            ["missing-sqlmap"], 5.0, tool_label="SQLMap", use_pty_stdin=True
+        )
+    assert exc_info.value.code == "E_TOOL_UNAVAILABLE"
+    assert closed_fds == [102, 101]
+
+
+@async_test
+async def test_sqlmap_default_runner_enables_pty_stdin(monkeypatch):
+    captured: dict = {}
+
+    async def fake_run_subprocess(argv, timeout, *, tool_label, use_pty_stdin=False):
+        captured["tool_label"] = tool_label
+        captured["use_pty_stdin"] = use_pty_stdin
+        return 0, b"", b""
+
+    monkeypatch.setattr(sqlmap, "run_subprocess", fake_run_subprocess)
+    await sqlmap._default_runner(["sqlmap", "--batch"], 10.0)
+    assert captured == {"tool_label": "SQLMap", "use_pty_stdin": True}
