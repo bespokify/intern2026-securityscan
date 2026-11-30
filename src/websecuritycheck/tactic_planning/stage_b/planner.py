@@ -52,7 +52,12 @@ def _sink_context_lines(sink: SinkCandidate | None) -> list[str]:
     if sink.has_static_taint_flow and sink.dataflow_steps:
         out.append("  taint flow:")
         out.extend(f"    {step}" for step in sink.dataflow_steps)
-    if sink.snippet:
+    # Prefer the code window - it carries the line that builds the query, which
+    # the single-line snippet (the sink call) usually misses.
+    if sink.code_window:
+        out.append("  code (window ending at the sink, '>' marks it):")
+        out.extend(f"    {line}" for line in sink.code_window.splitlines())
+    elif sink.snippet:
         out.append("  code:")
         out.extend(f"    {line}" for line in sink.snippet.splitlines())
     out.append(

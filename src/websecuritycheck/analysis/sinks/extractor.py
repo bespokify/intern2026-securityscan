@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Mapping, Set
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
@@ -509,6 +509,55 @@ def extract_sink_candidates(
     return result
 
 
+def read_sink_code_window(
+    source_root: str, file_path: str, start_line: int, end_line: int | None, *, before: int = 4
+) -> str | None:
+    """Read a few redacted source lines ending at the sink, line-numbered.
+
+    The sink's own line is often just the execution call; the line that builds
+    the query string sits a few lines above. A small backward window catches it
+    so a planner reads the real query context, not the `.prepare()` call alone.
+
+    Fail-closed: any read error, out-of-range line, or a line redaction refuses
+    returns None rather than a partial or unsafe window. Runs only at scan time,
+    where ``source_root`` is a real path on disk.
+    """
+    try:
+        text = (Path(source_root) / file_path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    lines = text.splitlines()
+    sink_last = end_line or start_line
+    first = max(1, start_line - before)
+    last = min(len(lines), sink_last)
+    if first > len(lines) or last < first:
+        return None
+
+    out: list[str] = []
+    for num in range(first, last + 1):
+        clean, _ = sanitize_sink_text(lines[num - 1], file_path, max_chars=200)
+        if clean is None:
+            # A redaction refusal on any window line: drop the whole window
+            # rather than emit a hole that could mislead the planner.
+            return None
+        marker = ">" if start_line <= num <= sink_last else " "
+        out.append(f"{marker} {num:>4} {clean}")
+    return "\n".join(out) if out else None
+
+
+def _enrich_sink_windows(
+    result: SinkExtractionResult, source_root: str
+) -> SinkExtractionResult:
+    """Attach a redacted code window to each sink from the on-disk source."""
+    enriched = []
+    for sink in result.sink_candidates:
+        window = read_sink_code_window(
+            source_root, sink.file_path, sink.start_line, sink.end_line
+        )
+        enriched.append(sink.model_copy(update={"code_window": window}) if window else sink)
+    return result.model_copy(update={"sink_candidates": enriched})
+
+
 async def aextract_sink_candidates(
     request: Module2AnalysisRequest,
     *,
@@ -558,7 +607,7 @@ async def aextract_sink_candidates(
             limitations=[f"Opengrep static analysis failed ({exc.code}): {exc.message}"]
         )
 
-    return extract_sink_candidates(
+    result = extract_sink_candidates(
         request,
         opengrep_payload=payload,
         sink_allocator=sink_allocator,
@@ -567,7 +616,12 @@ async def aextract_sink_candidates(
         captured_at=captured_at,
         enable_ast_taint=enable_ast_taint,
     )
+    # Source is on disk for a live scan: enrich each sink with a redacted window
+    # so the planner reads the query-building line, not just the sink call.
+    if authorized_path:
+        result = _enrich_sink_windows(result, authorized_path)
+    return result
 
 
-__all__ = ["aextract_sink_candidates", "extract_sink_candidates"]
+__all__ = ["aextract_sink_candidates", "extract_sink_candidates", "read_sink_code_window"]
 

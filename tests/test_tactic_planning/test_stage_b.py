@@ -388,3 +388,24 @@ def test_planner_prompt_omits_sink_block_when_absent():
     # the rest of the prompt still renders
     assert "Resolved target" in prompt
     assert "Safety ceilings" in prompt
+
+
+def test_planner_prompt_prefers_code_window_over_single_line_snippet():
+    # The whole point of the code window: the planner must see the line that
+    # builds the query (the LIKE clause), not just the sink's .prepare() call.
+    from websecuritycheck.tactic_planning.stage_b.planner import prompt_for
+
+    context = planning_context()
+    window = (
+        "    12 const searchSql = `SELECT * FROM t WHERE name LIKE '%' + kw`;\n"
+        ">   13 await db.prepare(searchSql).all();"
+    )
+    sink = context.sink.model_copy(
+        update={"snippet": "await db.prepare(searchSql).all();", "code_window": window}
+    )
+    prompt = prompt_for(context.model_copy(update={"sink": sink}))
+
+    assert "code (window ending at the sink" in prompt
+    assert "LIKE" in prompt  # the query-building line reached the prompt
+    # the single-line snippet block is not used when a window is present
+    assert "  code:\n" not in prompt
