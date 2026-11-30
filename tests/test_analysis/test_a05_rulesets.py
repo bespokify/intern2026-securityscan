@@ -283,10 +283,22 @@ def py_items():
 def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
     adapter = LocalOpengrepAdapter(ruleset_path=str(DEFAULT_A05_RULESETS_DIR))
 
-    pos_env = asyncio.run(adapter.analyze(str(SAMPLE_A05_ROOT), subpath="positive"))
-    pos_findings = pos_env.get("data", {}).get("findings", [])
-    pos_rule_ids = {f.get("rule_id", "").split(".")[-1] for f in pos_findings}
-    assert {
+    def _scan(subpath: str) -> list[dict]:
+        # Scan one explicit file per call: the sample tree lives under `tests/`, which
+        # Opengrep's default semgrepignore skips when a *directory* target is given,
+        # silently yielding zero scanned files and zero findings.
+        env = asyncio.run(adapter.analyze(str(SAMPLE_A05_ROOT), subpath=subpath))
+        data = env.get("data", {})
+        assert data.get("status") == "completed", data
+        assert data.get("errors") == [], data.get("errors")
+        assert data.get("files_scanned") == 1, (
+            f"{subpath}: expected exactly 1 scanned file, got "
+            f"{data.get('files_scanned')!r} ({data.get('scanned_files')!r})"
+        )
+        assert data.get("scanned_files") == [subpath]
+        return data.get("findings", [])
+
+    expected = {
         "sql-injection",
         "orm-injection",
         "nosql-injection",
@@ -296,8 +308,14 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
         "xpath-injection",
         "code-injection",
         "xss-html-output",
-    }.issubset(pos_rule_ids)
+    }
+    pos_findings = [*_scan("positive/app.py"), *_scan("positive/app.js")]
+    pos_rule_ids = {f.get("rule_id", "").split(".")[-1] for f in pos_findings}
+    assert expected.issubset(pos_rule_ids), (
+        f"missing rule ids: {sorted(expected - pos_rule_ids)}"
+    )
 
-    neg_env = asyncio.run(adapter.analyze(str(SAMPLE_A05_ROOT), subpath="negative"))
-    neg_findings = neg_env.get("data", {}).get("findings", [])
-    assert neg_findings == []
+    neg_findings = [*_scan("negative/safe.py"), *_scan("negative/safe.js")]
+    assert neg_findings == [], [
+        (f.get("rule_id"), f.get("file"), f.get("start_line")) for f in neg_findings
+    ]
