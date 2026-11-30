@@ -633,7 +633,7 @@ def parse_sqlmap_output(
 
 
 async def _default_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
-    return await run_subprocess(argv, timeout, tool_label="SQLMap")
+    return await run_subprocess(argv, timeout, tool_label="SQLMap", use_pty_stdin=True)
 
 
 def _read_session_logs(output_dir: Path) -> str:

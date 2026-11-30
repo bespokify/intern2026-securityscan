@@ -224,6 +224,7 @@ async def _default_runner(argv: list[str], timeout: float) -> tuple[int, bytes, 
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -59,6 +59,10 @@ def _live_target_config() -> dict[str, str | InputLocation | None]:
     location_raw = os.getenv("M3_LIVE_LOCATION", "QUERY").strip().upper() or "QUERY"
     location = InputLocation(location_raw)
     dbms_hint = os.getenv("M3_LIVE_DBMS", "").strip() or None
+    injection_prefix = os.getenv("M3_LIVE_PREFIX") or None
+    injection_suffix = os.getenv("M3_LIVE_SUFFIX") or None
+    raw_union_cols = os.getenv("M3_LIVE_UNION_COLS", "").strip()
+    union_columns = int(raw_union_cols) if raw_union_cols else None
     body = os.getenv("M3_LIVE_BODY")
 
     return {
@@ -68,6 +72,9 @@ def _live_target_config() -> dict[str, str | InputLocation | None]:
         "method": method,
         "parameter_location": location,
         "dbms_hint": dbms_hint,
+        "injection_prefix": injection_prefix,
+        "injection_suffix": injection_suffix,
+        "union_columns": union_columns,
         "body": body,
     }
 
@@ -147,6 +154,9 @@ async def test_live_m3_sqlmap_standalone_on_api_target():
             baseline_artifact_refs=baseline.artifact_refs,
             techniques=[SQLiTechnique.ERROR, SQLiTechnique.BOOLEAN, SQLiTechnique.UNION],
             dbms_hint=cfg["dbms_hint"],  # type: ignore[arg-type]
+            injection_prefix=cfg["injection_prefix"],  # type: ignore[arg-type]
+            injection_suffix=cfg["injection_suffix"],  # type: ignore[arg-type]
+            union_columns=cfg["union_columns"],  # type: ignore[arg-type]
             timeout_seconds=120,
         ),
         baseline=baseline,
@@ -198,6 +208,9 @@ async def test_live_e2e_stage_b_to_m3_executor_on_api_target():
                         "max_requests": 150,
                         "timeout_seconds": 120,
                         "dbms_hint": cfg["dbms_hint"],
+                        "injection_prefix": cfg["injection_prefix"],
+                        "injection_suffix": cfg["injection_suffix"],
+                        "union_columns": cfg["union_columns"],
                     },
                     "stop_conditions": ["VERIFIED_PROOF_FOUND", "TARGET_UNSTABLE", "RATE_LIMITED"],
                     "max_requests": 150,
