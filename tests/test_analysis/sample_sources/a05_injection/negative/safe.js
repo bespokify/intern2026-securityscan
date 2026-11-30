@@ -32,3 +32,9 @@ app.post("/ejs-escaped-safe", (req, res) => {
   const name = String(req.body.name || "guest");
   res.send(ejs.render("<h1><%= name %></h1>", { name }));
 });
+
+app.post("/sequelize-orm-safe", async (req, res) => {
+  const user = await UserModel.findOne({ where: { email: req.body.email } });
+  const items = await ItemModel.find({ where: { category: req.query.cat } });
+  res.json({ user, items });
+});

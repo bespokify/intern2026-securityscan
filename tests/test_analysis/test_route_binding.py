@@ -578,3 +578,144 @@ app.use("/api/v3/orders", ordersRouter);
         assert result.route_binding_artifacts[0].manifest.metadata["file_path"] == (
             "src/routes/orders.js"
         )
+
+
+def test_ts_namespace_import_middleware_factory_and_default_cjs_exports() -> None:
+    import subprocess
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        repo = Path(tmpdir)
+        (repo / "routes").mkdir(parents=True)
+
+        # 1. Namespace import + exported factory function + helper function in same file
+        (repo / "routes" / "search.ts").write_text(
+            """import { type Request, type Response } from "express";
+
+function helperFormat(v: string) {
+  return v.trim();
+}
+
+export function searchProducts() {
+  return (req: Request, res: Response) => {
+    const q = helperFormat(String(req.query.q ?? ""));
+    models.sequelize.query(`SELECT * FROM Products WHERE name LIKE '%${q}%'`);
+    res.json([]);
+  };
+}
+""",
+            encoding="utf-8",
+        )
+
+        # 2. Named import + factory call + helper function
+        (repo / "routes" / "login.ts").write_text(
+            """import { type Request, type Response } from "express";
+
+function afterLogin() {
+  return true;
+}
+
+export function login() {
+  return (req: Request, res: Response) => {
+    const email = req.body.email || "";
+    models.sequelize.query(`SELECT * FROM Users WHERE email = '${email}'`);
+    afterLogin();
+    res.json({ ok: true });
+  };
+}
+""",
+            encoding="utf-8",
+        )
+
+        # 3. Default export anonymous factory function + helper
+        (repo / "routes" / "trackOrder.ts").write_text(
+            """import { type Request, type Response } from "express";
+
+function sanitizeId(id: string) {
+  return id;
+}
+
+export default function () {
+  return (req: Request, res: Response) => {
+    const id = sanitizeId(req.params.id);
+    res.json({ id });
+  };
+}
+""",
+            encoding="utf-8",
+        )
+
+        # 4. CommonJS module.exports factory function + direct member handler (no factory call)
+        (repo / "routes" / "legacy.js").write_text(
+            """module.exports = function () {
+  return (req, res) => {
+    res.json({ legacy: true });
+  };
+};
+""",
+            encoding="utf-8",
+        )
+        (repo / "routes" / "catalog.ts").write_text(
+            """import { type Request, type Response } from "express";
+
+export const listCatalog = (req: Request, res: Response) => {
+  res.json({ items: [] });
+};
+""",
+            encoding="utf-8",
+        )
+
+        (repo / "server.ts").write_text(
+            """import express from "express";
+import * as search from "./routes/search";
+import { login } from "./routes/login";
+import trackOrder from "./routes/trackOrder";
+import * as catalog from "./routes/catalog";
+const legacyHandler = require("./routes/legacy");
+
+const app = express();
+app.get("/rest/products/search", search.searchProducts());
+app.post("/rest/user/login", authMiddleware(), login());
+app.all("/rest/track-order/:id", trackOrder());
+app.get("/rest/catalog", catalog.listCatalog);
+app.get("/rest/legacy", legacyHandler());
+""",
+            encoding="utf-8",
+        )
+
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo, check=True)
+
+        ep_search = make_endpoint(method="GET", path="/rest/products/search")
+        ep_login = make_endpoint(method="POST", path="/rest/user/login")
+        ep_track = make_endpoint(method="GET", path="/rest/track-order/{id}")
+        ep_catalog = make_endpoint(method="GET", path="/rest/catalog")
+        ep_legacy = make_endpoint(method="GET", path="/rest/legacy")
+
+        request = make_shop_analysis_request_with_scope(
+            source_repo_path=str(repo),
+            source_repository_ref=str(repo),
+            testing_mode=TestingMode.WHITEBOX,
+        )
+        request.target_model.endpoints = [ep_search, ep_login, ep_track, ep_catalog, ep_legacy]
+        result = extract_route_bindings(request)
+        assert not result.limitations
+        assert not result.warnings
+        assert len(result.route_binding_artifacts) == 5
+
+        by_ep = {
+            art.manifest.metadata["endpoint_id"]: art.manifest.metadata
+            for art in result.route_binding_artifacts
+        }
+        for ep, expected_file, sink_line in [
+            (ep_search, "routes/search.ts", 10),
+            (ep_login, "routes/login.ts", 10),
+            (ep_track, "routes/trackOrder.ts", 9),
+            (ep_catalog, "routes/catalog.ts", 4),
+            (ep_legacy, "routes/legacy.js", 3),
+        ]:
+            meta = by_ep[ep.endpoint_id]
+            assert meta["file_path"] == expected_file
+            assert meta["start_line"] <= sink_line <= meta["end_line"]

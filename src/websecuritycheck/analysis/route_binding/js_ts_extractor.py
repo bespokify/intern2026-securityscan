@@ -19,6 +19,7 @@ from .models import (
 )
 
 _HTTP_METHODS = frozenset({b"get", b"post", b"put", b"delete", b"patch", b"options", b"head"})
+_ROUTER_METHODS = _HTTP_METHODS | frozenset({b"all"})
 _IGNORE_OBJS = frozenset(
     {
         "url",
@@ -30,6 +31,7 @@ _IGNORE_OBJS = frozenset(
         "map",
         "params",
         "data",
+        "promise",
     }
 )
 
@@ -91,12 +93,63 @@ def _extract_js_ts_module(
     fn_spans: dict[str, tuple[int, int]] = {}
     imports: dict[str, tuple[str, str | None]] = {}
     local_prefixes: dict[str, str] = {}
+    export_aliases: list[tuple[str, str]] = []
 
     for node in all_nodes:
         if node.type == "function_declaration":
             name_node = node.child_by_field_name("name")
             if name_node is not None:
                 fn_spans[_node_text(name_node)] = _node_lines(node)
+        elif node.type == "export_statement":
+            is_default = any(c.type == "default" for c in node.children)
+            if is_default:
+                for child in node.named_children:
+                    if child.type in {
+                        "function_declaration",
+                        "function_expression",
+                        "arrow_function",
+                    }:
+                        span = _node_lines(child)
+                        fn_spans["default"] = span
+                        fn_name = child.child_by_field_name("name")
+                        if fn_name is not None:
+                            fn_spans[_node_text(fn_name)] = span
+                        break
+                    if child.type == "identifier":
+                        export_aliases.append(("default", _node_text(child)))
+                        break
+            else:
+                for child in node.named_children:
+                    if child.type == "export_clause":
+                        for spec_node in child.named_children:
+                            if spec_node.type == "export_specifier":
+                                orig = spec_node.child_by_field_name("name")
+                                alias = spec_node.child_by_field_name("alias")
+                                if orig is not None and alias is not None:
+                                    export_aliases.append((_node_text(alias), _node_text(orig)))
+        elif node.type == "assignment_expression":
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is not None and right is not None and left.type == "member_expression":
+                l_obj = left.child_by_field_name("object")
+                l_prop = left.child_by_field_name("property")
+                export_key: str | None = None
+                if l_obj is not None and l_prop is not None:
+                    l_obj_b = _node_bytes(l_obj)
+                    l_prop_s = _node_text(l_prop)
+                    if l_obj_b == b"module" and l_prop_s == "exports":
+                        export_key = "default"
+                    elif l_obj_b in {b"exports", b"module.exports"}:
+                        export_key = l_prop_s
+                if export_key is not None:
+                    if right.type in {"arrow_function", "function_expression"}:
+                        span = _node_lines(right)
+                        fn_spans[export_key] = span
+                        fn_name = right.child_by_field_name("name")
+                        if fn_name is not None:
+                            fn_spans[_node_text(fn_name)] = span
+                    elif right.type == "identifier":
+                        export_aliases.append((export_key, _node_text(right)))
         elif node.type == "variable_declarator":
             name_node = node.child_by_field_name("name")
             val_node = node.child_by_field_name("value")
@@ -152,6 +205,10 @@ def _extract_js_ts_module(
                 for ic in child.named_children:
                     if ic.type == "identifier":
                         imports[_node_text(ic)] = (spec, None)
+                    elif ic.type == "namespace_import":
+                        for ns_child in ic.named_children:
+                            if ns_child.type == "identifier":
+                                imports[_node_text(ns_child)] = (spec, None)
                     elif ic.type == "named_imports":
                         for spec_node in ic.named_children:
                             if spec_node.type == "import_specifier":
@@ -164,6 +221,10 @@ def _extract_js_ts_module(
                                         else _node_text(orig)
                                     )
                                     imports[local] = (spec, _node_text(orig))
+
+    for export_key, target_name in export_aliases:
+        if target_name in fn_spans and export_key not in fn_spans:
+            fn_spans[export_key] = fn_spans[target_name]
 
     # 1. Map regex variable declarations: const userMatch = path.match(/^\/api\/users\/([^/]+)$/)
     regex_vars: dict[str, str] = {}
@@ -323,28 +384,55 @@ def _extract_js_ts_module(
                         )
                         return r_var, p_lit
                 return None
-            if c_prop_b in _HTTP_METHODS:
+            if c_prop_b in _ROUTER_METHODS:
                 curr = c_obj
                 continue
             return None
         return None
 
-    def _resolve_handler_span(
-        call_node: Any, handler_arg: Any | None
-    ) -> tuple[int, int, str | None, str | None]:
-        if handler_arg is not None and handler_arg.type == "identifier":
-            h_name = _node_text(handler_arg)
+    def _resolve_handler_ref(
+        call_node: Any, ref_node: Any | None
+    ) -> tuple[int, int, str | None, str | None] | None:
+        if ref_node is None:
+            return None
+        if ref_node.type == "identifier":
+            h_name = _node_text(ref_node)
             if h_name in fn_spans:
                 sl, el = fn_spans[h_name]
                 return sl, el, None, None
             if h_name in imports:
                 spec, sym = imports[h_name]
                 sl, el = _node_lines(call_node)
-                return sl, el, spec, sym or h_name
-        if handler_arg is not None and handler_arg.type in {
-            "arrow_function",
-            "function_expression",
-        }:
+                return sl, el, spec, sym or "default"
+            return None
+        if ref_node.type == "member_expression":
+            m_obj = ref_node.child_by_field_name("object")
+            m_prop = ref_node.child_by_field_name("property")
+            if m_obj is not None and m_obj.type == "identifier" and m_prop is not None:
+                obj_name = _node_text(m_obj)
+                prop_name = _node_text(m_prop)
+                if obj_name in imports:
+                    spec, _sym = imports[obj_name]
+                    sl, el = _node_lines(call_node)
+                    return sl, el, spec, prop_name
+            return None
+        return None
+
+    def _resolve_handler_span(
+        call_node: Any, handler_arg: Any | None
+    ) -> tuple[int, int, str | None, str | None]:
+        if handler_arg is None:
+            return (*_node_lines(call_node), None, None)
+        if handler_arg.type in {"identifier", "member_expression"}:
+            resolved = _resolve_handler_ref(call_node, handler_arg)
+            if resolved is not None:
+                return resolved
+        elif handler_arg.type == "call_expression":
+            callee = handler_arg.child_by_field_name("function")
+            resolved = _resolve_handler_ref(call_node, callee)
+            if resolved is not None:
+                return resolved
+        elif handler_arg.type in {"arrow_function", "function_expression"}:
             return (*_node_lines(handler_arg), None, None)
         return (*_node_lines(call_node), None, None)
 
@@ -396,10 +484,12 @@ def _extract_js_ts_module(
                             )
             continue
 
-        if prop_b not in _HTTP_METHODS:
+        if prop_b not in _ROUTER_METHODS:
             continue
 
-        method_str = prop_b.decode("utf-8").upper()
+        methods_tuple: tuple[str, ...] = (
+            () if prop_b == b"all" else (prop_b.decode("utf-8").upper(),)
+        )
 
         # 3b. Chained router.route("/items").get(fn1).post(fn2)
         chained = _unwrap_route_chain(obj)
@@ -415,7 +505,7 @@ def _extract_js_ts_module(
             routes.append(
                 ExtractedRawRoute(
                     path_template=full_path,
-                    methods=(method_str,),
+                    methods=methods_tuple,
                     file_path=rel_path_str,
                     start_line=start_l,
                     end_line=end_l,
@@ -442,7 +532,11 @@ def _extract_js_ts_module(
                 else p_lit
             )
             handler_arg = args.named_children[-1] if len(args.named_children) >= 2 else None
-            if handler_arg is not None and handler_arg.type == "identifier":
+            if handler_arg is not None and handler_arg.type in {
+                "identifier",
+                "member_expression",
+                "call_expression",
+            }:
                 start_l, end_l, v_mod, v_sym = _resolve_handler_span(node, handler_arg)
             else:
                 start_l, end_l = _node_lines(node)
@@ -450,7 +544,7 @@ def _extract_js_ts_module(
             routes.append(
                 ExtractedRawRoute(
                     path_template=full_path,
-                    methods=(method_str,),
+                    methods=methods_tuple,
                     file_path=rel_path_str,
                     start_line=start_l,
                     end_line=end_l,

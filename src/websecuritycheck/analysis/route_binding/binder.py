@@ -120,21 +120,26 @@ def _resolve_cross_file_views_and_mounts(
         for r in ext.routes:
             if r.view_module_spec and r.view_symbol:
                 target_file = _resolve_target_file(fpath, r.view_module_spec, lang, known_files)
-                if target_file and r.view_symbol in fn_spans_by_file.get(target_file, {}):
-                    sl, el = fn_spans_by_file[target_file][r.view_symbol]
-                    resolved_list.append(
-                        ExtractedRawRoute(
-                            path_template=r.path_template,
-                            file_path=target_file,
-                            start_line=sl,
-                            end_line=el,
-                            extraction_method=r.extraction_method,
-                            extraction_method_digest=r.extraction_method_digest,
-                            methods=r.methods,
-                            router_var=r.router_var,
+                if target_file:
+                    file_fns = fn_spans_by_file.get(target_file, {})
+                    span = file_fns.get(r.view_symbol)
+                    if span is None and len(file_fns) == 1:
+                        span = next(iter(file_fns.values()))
+                    if span is not None:
+                        sl, el = span
+                        resolved_list.append(
+                            ExtractedRawRoute(
+                                path_template=r.path_template,
+                                file_path=target_file,
+                                start_line=sl,
+                                end_line=el,
+                                extraction_method=r.extraction_method,
+                                extraction_method_digest=r.extraction_method_digest,
+                                methods=r.methods,
+                                router_var=r.router_var,
+                            )
                         )
-                    )
-                    continue
+                        continue
             resolved_list.append(r)
         routes_by_file[fpath] = resolved_list
 

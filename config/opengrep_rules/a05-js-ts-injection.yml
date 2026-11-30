@@ -103,9 +103,11 @@ rules:
     pattern-sinks:
       - patterns:
           - pattern: $COL.find($FILTER, ...)
+          - pattern-not: "$COL.find({ where: $W, ... }, ...)"
           - focus-metavariable: $FILTER
       - patterns:
           - pattern: $COL.findOne($FILTER, ...)
+          - pattern-not: "$COL.findOne({ where: $W, ... }, ...)"
           - focus-metavariable: $FILTER
       - patterns:
           - pattern: $COL.aggregate($PIPELINE, ...)
