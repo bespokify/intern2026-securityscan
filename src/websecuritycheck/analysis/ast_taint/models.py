@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -115,7 +116,102 @@ _CMDI_SINK_METHODS = frozenset(
     }
 )
 _EVAL_SINK_FUNCS = frozenset({"eval", "Function", "exec", "compile"})
+_NOSQL_SINK_METHODS = frozenset(
+    {
+        "find",
+        "findOne",
+        "find_one",
+        "findMany",
+        "find_many",
+        "aggregate",
+        "updateOne",
+        "update_one",
+        "updateMany",
+        "update_many",
+        "deleteOne",
+        "delete_one",
+        "deleteMany",
+        "delete_many",
+        "countDocuments",
+        "count_documents",
+        "findOneAndUpdate",
+        "find_one_and_update",
+    }
+)
+_NOSQL_SANITIZER_FUNCS = frozenset(
+    {"ObjectId", "Boolean", "mongoSanitize", "sanitize", "String", "str"}
+)
+_TEMPLATE_SINK_METHODS = frozenset(
+    {
+        "render_template_string",
+        "render_template",
+        "Template",
+        "from_string",
+        "renderString",
+        "render",
+        "compile",
+    }
+)
+_LDAP_XPATH_SINK_METHODS = frozenset(
+    {
+        "search",
+        "search_s",
+        "search_ext",
+        "search_ext_s",
+        "xpath",
+        "eval_xpath",
+        "select",
+    }
+)
+_LDAP_XPATH_SANITIZER_FUNCS = frozenset(
+    {"escape_filter_chars", "escape_dn_chars", "escape_rdn", "escape_bytes"}
+)
+_CMDI_SANITIZER_FUNCS = frozenset({"quote"})
 _SAFE_FILE_LIMIT_BYTES = 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class SinkTaintSpec:
+    """Data-driven sink methods, property sinks, sanitizers, and safety rules per SinkKind."""
+
+    sink_methods: frozenset[str] = frozenset()
+    sink_props: frozenset[str] = frozenset()
+    sanitizers: frozenset[str] = frozenset()
+    static_first_arg_safe: bool = False
+
+
+SINK_TAINT_SPECS: dict[SinkKind, SinkTaintSpec] = {
+    SinkKind.SQL_QUERY: SinkTaintSpec(
+        sink_methods=_SQL_SINK_METHODS,
+        static_first_arg_safe=True,
+    ),
+    SinkKind.ORM_QUERY: SinkTaintSpec(
+        sink_methods=_SQL_SINK_METHODS | frozenset({"extra", "RawSQL"}),
+        static_first_arg_safe=True,
+    ),
+    SinkKind.OS_COMMAND: SinkTaintSpec(
+        sink_methods=_CMDI_SINK_METHODS,
+        sanitizers=_CMDI_SANITIZER_FUNCS,
+    ),
+    SinkKind.CODE_EVAL: SinkTaintSpec(sink_methods=_EVAL_SINK_FUNCS),
+    SinkKind.HTML_OUTPUT: SinkTaintSpec(
+        sink_methods=_HTML_SINK_METHODS,
+        sink_props=_HTML_SINK_PROPS,
+        sanitizers=_HTML_SANITIZER_FUNCS,
+    ),
+    SinkKind.NOSQL_QUERY: SinkTaintSpec(
+        sink_methods=_NOSQL_SINK_METHODS,
+        sanitizers=_NOSQL_SANITIZER_FUNCS,
+    ),
+    SinkKind.TEMPLATE_RENDER: SinkTaintSpec(
+        sink_methods=_TEMPLATE_SINK_METHODS,
+        static_first_arg_safe=True,
+    ),
+    SinkKind.LDAP_OR_XPATH: SinkTaintSpec(
+        sink_methods=_LDAP_XPATH_SINK_METHODS,
+        sanitizers=_LDAP_XPATH_SANITIZER_FUNCS,
+    ),
+}
 
 
 class ResolvedTaintInput(StrictModel):
@@ -240,15 +336,26 @@ __all__ = [
     "METHOD_AST_TAINT_V1",
     "METHOD_DIGEST_AST_TAINT_V1",
     "REVIEWED_AST_TAINT_PRODUCER",
+    "SINK_TAINT_SPECS",
+    "_CMDI_SANITIZER_FUNCS",
     "_CMDI_SINK_METHODS",
     "_EVAL_SINK_FUNCS",
+    "_HTML_SANITIZER_FUNCS",
+    "_HTML_SINK_METHODS",
+    "_HTML_SINK_PROPS",
     "_JS_SUFFIXES",
+    "_LDAP_XPATH_SANITIZER_FUNCS",
+    "_LDAP_XPATH_SINK_METHODS",
+    "_NOSQL_SANITIZER_FUNCS",
+    "_NOSQL_SINK_METHODS",
     "_NUMERIC_COERCION_FUNCS",
     "_SQL_SINK_METHODS",
     "_STRING_PROPAGATOR_METHODS",
+    "_TEMPLATE_SINK_METHODS",
     "_TS_SUFFIXES",
     "AstTaintTraceResult",
     "ResolvedTaintInput",
+    "SinkTaintSpec",
     "TrustedTaintProducer",
     "_regex_guard_is_strict",
     "_resolve_repo_file",

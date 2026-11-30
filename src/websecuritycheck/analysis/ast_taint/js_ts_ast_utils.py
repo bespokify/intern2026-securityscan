@@ -9,11 +9,7 @@ from typing import Any
 from websecuritycheck.domain.analysis_models import SinkKind
 
 from .models import (
-    _CMDI_SINK_METHODS,
-    _EVAL_SINK_FUNCS,
-    _HTML_SINK_METHODS,
-    _HTML_SINK_PROPS,
-    _SQL_SINK_METHODS,
+    SINK_TAINT_SPECS,
     _regex_guard_is_strict,
 )
 
@@ -370,15 +366,75 @@ def _js_collect_active_defs_and_guards(
 
 def _js_sink_method_priority(call_name: str, sink_kind: SinkKind) -> int:
     low = call_name.split(".")[-1]
-    if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY} and low in _SQL_SINK_METHODS:
-        return 10
-    if sink_kind == SinkKind.OS_COMMAND and low in _CMDI_SINK_METHODS:
-        return 10
-    if sink_kind == SinkKind.CODE_EVAL and low in _EVAL_SINK_FUNCS:
-        return 10
-    if sink_kind == SinkKind.HTML_OUTPUT and low in _HTML_SINK_METHODS:
+    spec = SINK_TAINT_SPECS.get(sink_kind)
+    if spec is not None and low in spec.sink_methods:
         return 10
     return 1
+
+
+def _js_extract_fn_name_and_params(
+    fn_node: Any, content_bytes: bytes
+) -> tuple[str | None, list[str]]:
+    """Extract the function's declared name (if any) and ordered formal parameter names."""
+    fn_name: str | None = None
+    name_node = fn_node.child_by_field_name("name")
+    if name_node is not None:
+        fn_name = _js_text(name_node, content_bytes)
+    else:
+        parent = getattr(fn_node, "parent", None)
+        if parent is not None and parent.type == "variable_declarator":
+            p_name = parent.child_by_field_name("name")
+            if p_name is not None and p_name.type == "identifier":
+                fn_name = _js_text(p_name, content_bytes)
+
+    params: list[str] = []
+    params_node = fn_node.child_by_field_name("parameters")
+    if params_node is not None:
+        for ch in params_node.named_children:
+            if ch.type == "identifier":
+                params.append(_js_text(ch, content_bytes))
+            elif ch.type in {"required_parameter", "optional_parameter"}:
+                pat = ch.child_by_field_name("pattern")
+                if pat is not None and pat.type == "identifier":
+                    params.append(_js_text(pat, content_bytes))
+            elif ch.type == "assignment_pattern":
+                left = ch.child_by_field_name("left")
+                if left is not None and left.type == "identifier":
+                    params.append(_js_text(left, content_bytes))
+    else:
+        single = fn_node.child_by_field_name("parameter")
+        if single is not None and single.type == "identifier":
+            params.append(_js_text(single, content_bytes))
+
+    return fn_name, params
+
+
+def _js_find_helper_call_sites(
+    root_node: Any,
+    helper_name: str,
+    exclude_span: tuple[int, int],
+    content_bytes: bytes,
+) -> list[tuple[Any, int, list[Any]]]:
+    """Locate same-file call sites `helper_name(arg0, ...)` outside `exclude_span`."""
+    sites: list[tuple[Any, int, list[Any]]] = []
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            if (
+                fn is not None
+                and fn.type == "identifier"
+                and _js_text(fn, content_bytes) == helper_name
+            ):
+                call_line = _js_lines(node, content_bytes)[0]
+                if not (exclude_span[0] <= call_line <= exclude_span[1]):
+                    args_n = node.child_by_field_name("arguments")
+                    args = list(args_n.named_children) if args_n is not None else []
+                    sites.append((node, call_line, args))
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return sites
 
 
 def _js_find_sink_call(
@@ -388,6 +444,7 @@ def _js_find_sink_call(
     sink_kind: SinkKind,
 ) -> tuple[Any | None, list[Any], bool, str | None]:
     """Return (call_node, arg_nodes, is_parameterized, sanitization_reason) at `sink_line`."""
+    spec = SINK_TAINT_SPECS.get(sink_kind)
     candidates: list[tuple[int, int, Any, str, list[Any] | None]] = []
     stack = [root_node]
     while stack:
@@ -402,13 +459,13 @@ def _js_find_sink_call(
             prio = _js_sink_method_priority(fn_name, sink_kind)
             if s_line == sink_line or prio > 1:
                 candidates.append((prio, node.end_byte - node.start_byte, node, fn_name, None))
-        elif sink_kind == SinkKind.HTML_OUTPUT and node.type == "assignment_expression":
+        elif spec is not None and spec.sink_props and node.type == "assignment_expression":
             left_n = node.child_by_field_name("left")
             right_n = node.child_by_field_name("right")
             if left_n and right_n and left_n.type == "member_expression":
                 prop_n = left_n.child_by_field_name("property")
                 prop_name = _js_text(prop_n, content_bytes) if prop_n else ""
-                if prop_name in _HTML_SINK_PROPS:
+                if prop_name in spec.sink_props:
                     candidates.append(
                         (
                             10,
@@ -438,22 +495,30 @@ def _js_find_sink_call(
         args_node = call_node.child_by_field_name("arguments")
         args = list(args_node.named_children) if args_node else []
 
-    if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY} and args:
-        sql_arg = args[0]
-        if _js_is_static_expr(sql_arg):
-            parent = call_node.parent
-            has_bind = False
-            while parent is not None and _js_lines(parent, content_bytes)[0] <= sink_line + 1:
-                if ".bind(" in _js_text(parent, content_bytes):
-                    has_bind = True
-                    break
-                parent = parent.parent
-            reason = (
-                "Parameterized SQL query via static .prepare(...).bind(...)"
-                if has_bind
-                else "Static SQL query string literal passed to sink"
-            )
-            return call_node, args, True, reason
+    if spec is not None and spec.static_first_arg_safe and args:
+        first_arg = args[0]
+        if _js_is_static_expr(first_arg):
+            if sink_kind in {SinkKind.SQL_QUERY, SinkKind.ORM_QUERY}:
+                parent = call_node.parent
+                has_bind = False
+                while parent is not None and _js_lines(parent, content_bytes)[0] <= sink_line + 1:
+                    if ".bind(" in _js_text(parent, content_bytes):
+                        has_bind = True
+                        break
+                    parent = parent.parent
+                reason = (
+                    "Parameterized SQL query via static .prepare(...).bind(...)"
+                    if has_bind
+                    else "Static SQL query string literal passed to sink"
+                )
+                return call_node, args, True, reason
+            if sink_kind == SinkKind.TEMPLATE_RENDER:
+                return (
+                    call_node,
+                    args,
+                    True,
+                    "Static template literal passed to template render sink",
+                )
 
     if args and all(_js_is_static_expr(a) for a in args):
         return call_node, args, True, f"Constant literal argument passed to {fn_name}"
@@ -464,6 +529,8 @@ def _js_find_sink_call(
 __all__ = [
     "_JsDefEntry",
     "_js_collect_active_defs_and_guards",
+    "_js_extract_fn_name_and_params",
+    "_js_find_helper_call_sites",
     "_js_find_scopes",
     "_js_find_sink_call",
     "_js_is_static_expr",

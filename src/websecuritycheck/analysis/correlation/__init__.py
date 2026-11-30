@@ -56,6 +56,16 @@ from .policy import (
     TrustedRouteProducer,
     TrustedTaintProducer,
 )
+from .rulesets import (
+    DEFAULT_A05_RULESETS_DIR,
+    PINNED_COMBINED_A05_RULESET_SHA256,
+    PINNED_JS_TS_A05_RULESET_SHA256,
+    PINNED_PYTHON_A05_RULESET_SHA256,
+    REVIEWED_COMBINED_A05_RULESET_ENTRY,
+    REVIEWED_JS_TS_A05_RULESET_ENTRY,
+    REVIEWED_PYTHON_A05_RULESET_ENTRY,
+    build_reviewed_a05_trust_policy,
+)
 from .stage_cves import run_correlation_pipeline
 from .stage_grounding import correlation_identity_key, evaluate_correlation_confidence
 from .verifiers import (
@@ -200,9 +210,16 @@ def build_correlation_envelope(
 
 
 __all__ = [
+    "DEFAULT_A05_RULESETS_DIR",
     "DEFAULT_CORRELATION_TRUST_POLICY",
     "PINNED_CLOUDFLARE_RULESET_SHA256",
+    "PINNED_COMBINED_A05_RULESET_SHA256",
+    "PINNED_JS_TS_A05_RULESET_SHA256",
+    "PINNED_PYTHON_A05_RULESET_SHA256",
     "REVIEWED_CLOUDFLARE_RULESET_ENTRY",
+    "REVIEWED_COMBINED_A05_RULESET_ENTRY",
+    "REVIEWED_JS_TS_A05_RULESET_ENTRY",
+    "REVIEWED_PYTHON_A05_RULESET_ENTRY",
     "SINK_KIND_INJECTION_CWES",
     "SUBTYPE_TO_CATEGORY",
     "AccessorResolution",
@@ -235,6 +252,7 @@ __all__ = [
     "acorrelate_evidence",
     "assess_independence",
     "build_correlation_envelope",
+    "build_reviewed_a05_trust_policy",
     "classify_injection_sink",
     "correlate_evidence",
     "correlation_identity_key",

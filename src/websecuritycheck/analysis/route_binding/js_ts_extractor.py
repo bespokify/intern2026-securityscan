@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 from .models import (
     METHOD_CLOUDFLARE_WORKER,
@@ -11,19 +12,45 @@ from .models import (
     METHOD_DIGEST_JS_ROUTER,
     METHOD_JS_ROUTER,
     ExtractedRawRoute,
+    FileRouteExtraction,
+    RouterMount,
+    apply_local_router_mounts,
+    join_route_prefix,
+)
+
+_HTTP_METHODS = frozenset({b"get", b"post", b"put", b"delete", b"patch", b"options", b"head"})
+_IGNORE_OBJS = frozenset(
+    {
+        "url",
+        "searchparams",
+        "formdata",
+        "headers",
+        "request",
+        "req",
+        "map",
+        "params",
+        "data",
+    }
 )
 
 
-def _extract_js_ts_routes(
+def _strip_js_string(raw: bytes) -> str:
+    text = raw.decode("utf-8", errors="replace").strip()
+    if len(text) >= 2 and text[0] in {"'", '"', "`"} and text[-1] == text[0]:
+        return text[1:-1]
+    return text.strip("\"'`")
+
+
+def _extract_js_ts_module(
     file_path: Path, rel_path_str: str, content_bytes: bytes, is_ts: bool = False
-) -> tuple[list[ExtractedRawRoute], list[str], list[str]]:
-    """Parse JavaScript/TypeScript with Tree-sitter and extract route candidates."""
+) -> FileRouteExtraction:
+    """Parse JavaScript/TypeScript with Tree-sitter and extract routes, mounts, and functions."""
     try:
         import tree_sitter_javascript as tsjs
         import tree_sitter_typescript as tsts
         from tree_sitter import Language, Parser
     except ImportError:
-        return [], ["Tree-sitter dependencies unavailable"], []
+        return FileRouteExtraction(limitations=("Tree-sitter dependencies unavailable",))
 
     lang_func = tsts.language_typescript() if is_ts else tsjs.language()
     lang = Language(lang_func)
@@ -31,30 +58,112 @@ def _extract_js_ts_routes(
     tree = parser.parse(content_bytes)
 
     if tree.root_node.has_error:
-        return [], [], [f"AST_SYNTAX_WARNING:{rel_path_str}"]
+        return FileRouteExtraction(warnings=(f"AST_SYNTAX_WARNING:{rel_path_str}",))
 
-    # Collect all named AST nodes iteratively to prevent deep recursion issues
+    # Collect all named AST nodes iteratively to prevent deep recursion issues.
     stack = [tree.root_node]
-    all_nodes = []
+    all_nodes: list[Any] = []
     while stack:
         curr = stack.pop()
         all_nodes.append(curr)
         for child in reversed(curr.named_children):
             stack.append(child)
 
-    def _node_bytes(n: object) -> bytes:
-        return content_bytes[n.start_byte : n.end_byte]  # type: ignore[attr-defined]
+    def _node_bytes(n: Any) -> bytes:
+        return content_bytes[n.start_byte : n.end_byte]
 
-    def _node_lines(n: object) -> tuple[int, int]:
-        sb: int = n.start_byte  # type: ignore[attr-defined]
-        eb: int = n.end_byte  # type: ignore[attr-defined]
+    def _node_text(n: Any) -> str:
+        return _node_bytes(n).decode("utf-8", errors="replace")
+
+    def _node_lines(n: Any) -> tuple[int, int]:
+        sb: int = n.start_byte
+        eb: int = n.end_byte
         return (
             content_bytes.count(b"\n", 0, sb) + 1,
             content_bytes.count(b"\n", 0, eb) + 1,
         )
 
     routes: list[ExtractedRawRoute] = []
+    mounts: list[RouterMount] = []
     warnings: list[str] = []
+
+    # 0. Collect same-file function spans, imports, and Hono .basePath() prefixes.
+    fn_spans: dict[str, tuple[int, int]] = {}
+    imports: dict[str, tuple[str, str | None]] = {}
+    local_prefixes: dict[str, str] = {}
+
+    for node in all_nodes:
+        if node.type == "function_declaration":
+            name_node = node.child_by_field_name("name")
+            if name_node is not None:
+                fn_spans[_node_text(name_node)] = _node_lines(node)
+        elif node.type == "variable_declarator":
+            name_node = node.child_by_field_name("name")
+            val_node = node.child_by_field_name("value")
+            if name_node is None or val_node is None:
+                continue
+            if name_node.type == "identifier" and val_node.type in {
+                "arrow_function",
+                "function_expression",
+            }:
+                fn_spans[_node_text(name_node)] = _node_lines(val_node)
+            elif val_node.type == "call_expression":
+                vfn = val_node.child_by_field_name("function")
+                vargs = val_node.child_by_field_name("arguments")
+                if vfn is not None and vargs is not None and vargs.named_children:
+                    # CommonJS: const r = require("./routes/users")
+                    if (
+                        vfn.type == "identifier"
+                        and _node_bytes(vfn) == b"require"
+                        and vargs.named_children[0].type == "string"
+                    ):
+                        spec = _strip_js_string(_node_bytes(vargs.named_children[0]))
+                        if name_node.type == "identifier":
+                            imports[_node_text(name_node)] = (spec, None)
+                        elif name_node.type == "object_pattern":
+                            for child in name_node.named_children:
+                                if child.type == "shorthand_property_identifier_pattern":
+                                    sym = _node_text(child)
+                                    imports[sym] = (spec, sym)
+                                elif child.type == "pair_pattern":
+                                    k_n = child.child_by_field_name("key")
+                                    v_n = child.child_by_field_name("value")
+                                    if k_n is not None and v_n is not None:
+                                        imports[_node_text(v_n)] = (spec, _node_text(k_n))
+                    # Hono: const api = app.basePath("/api/v1")
+                    elif (
+                        name_node.type == "identifier"
+                        and vfn.type == "member_expression"
+                        and vargs.named_children[0].type == "string"
+                    ):
+                        vprop = vfn.child_by_field_name("property")
+                        if vprop is not None and _node_bytes(vprop) == b"basePath":
+                            p_val = _strip_js_string(_node_bytes(vargs.named_children[0]))
+                            if p_val.startswith("/"):
+                                local_prefixes[_node_text(name_node)] = p_val
+        elif node.type == "import_statement":
+            src_node = node.child_by_field_name("source")
+            if src_node is None or src_node.type != "string":
+                continue
+            spec = _strip_js_string(_node_bytes(src_node))
+            for child in node.named_children:
+                if child.type != "import_clause":
+                    continue
+                for ic in child.named_children:
+                    if ic.type == "identifier":
+                        imports[_node_text(ic)] = (spec, None)
+                    elif ic.type == "named_imports":
+                        for spec_node in ic.named_children:
+                            if spec_node.type == "import_specifier":
+                                orig = spec_node.child_by_field_name("name")
+                                alias = spec_node.child_by_field_name("alias")
+                                if orig is not None:
+                                    local = (
+                                        _node_text(alias)
+                                        if alias is not None
+                                        else _node_text(orig)
+                                    )
+                                    imports[local] = (spec, _node_text(orig))
 
     # 1. Map regex variable declarations: const userMatch = path.match(/^\/api\/users\/([^/]+)$/)
     regex_vars: dict[str, str] = {}
@@ -70,11 +179,9 @@ def _extract_js_ts_routes(
                     if prop and _node_bytes(prop) == b"match":
                         for a in args.named_children:
                             if a.type == "regex":
-                                regex_vars[_node_bytes(name_node).decode("utf-8")] = _node_bytes(
-                                    a
-                                ).decode("utf-8")
+                                regex_vars[_node_text(name_node)] = _node_text(a)
 
-    # 2. Extract Cloudflare Worker fetch routes
+    # 2. Extract Cloudflare Worker fetch routes.
     for node in all_nodes:
         if node.type != "if_statement":
             continue
@@ -86,7 +193,6 @@ def _extract_js_ts_routes(
 
         while cond and cond.type == "parenthesized_expression":
             cond = cond.named_children[0] if cond.named_children else None
-
         if not cond:
             continue
 
@@ -121,38 +227,36 @@ def _extract_js_ts_routes(
                     right_b = _node_bytes(right) if right else b""
                     if left and left_b in (b"path", b"url.pathname", b"pathname"):
                         if right and right.type == "string":
-                            path_literal = right_b.decode("utf-8").strip("\"'")
+                            path_literal = _strip_js_string(right_b)
                     elif (
                         right
                         and right_b in (b"path", b"url.pathname", b"pathname")
                         and left
                         and left.type == "string"
                     ):
-                        path_literal = left_b.decode("utf-8").strip("\"'")
+                        path_literal = _strip_js_string(left_b)
                     elif (
                         left
                         and left_b in (b"method", b"request.method")
                         and right
                         and right.type == "string"
                     ):
-                        extracted_methods.add(right_b.decode("utf-8").strip("\"'").upper())
+                        extracted_methods.add(_strip_js_string(right_b).upper())
                     elif (
                         right
                         and right_b in (b"method", b"request.method")
                         and left
                         and left.type == "string"
                     ):
-                        extracted_methods.add(left_b.decode("utf-8").strip("\"'").upper())
+                        extracted_methods.add(_strip_js_string(left_b).upper())
 
         if not path_literal and cond.type == "identifier":
-            var_name = _node_bytes(cond).decode("utf-8")
+            var_name = _node_text(cond)
             if var_name in regex_vars:
                 raw_regex = regex_vars[var_name]
-                # Validate anchored regex
                 m = re.match(r"^/\^(.+)\$/[a-z]*$", raw_regex)
                 if m:
                     pattern = m.group(1).replace(r"\/", "/")
-                    # Convert single-segment capture groups to {param}
                     normalized = re.sub(r"\([^)]+\)", "{param}", pattern)
                     path_literal = normalized
                 else:
@@ -160,8 +264,6 @@ def _extract_js_ts_routes(
 
         if path_literal:
             start_l, end_l = _node_lines(node)
-
-            # Detect method guards in consequence statements
             candidate_stmts = (
                 consequence.named_children
                 if consequence.type == "statement_block"
@@ -183,9 +285,7 @@ def _extract_js_ts_routes(
                         is_method_op = m_op_b in (b"!==", b"!=", b"===", b"==")
                         is_method_left = m_left_b in (b"method", b"request.method")
                         if is_method_op and is_method_left and m_right and m_right.type == "string":
-                            extracted_methods.add(
-                                _node_bytes(m_right).decode("utf-8").strip("\"'").upper()
-                            )
+                            extracted_methods.add(_strip_js_string(_node_bytes(m_right)).upper())
 
             routes.append(
                 ExtractedRawRoute(
@@ -199,52 +299,185 @@ def _extract_js_ts_routes(
                 )
             )
 
-    # 3. Extract Express / Hono router calls: app.get("/path", ...)
-    http_methods = {b"get", b"post", b"put", b"delete", b"patch", b"options", b"head"}
-    for node in all_nodes:
-        if node.type == "call_expression":
-            fn = node.child_by_field_name("function")
-            args = node.child_by_field_name("arguments")
-            if fn and args and fn.type == "member_expression":
-                prop = fn.child_by_field_name("property")
-                prop_b = _node_bytes(prop).lower() if prop else b""
-                if prop_b in http_methods:
-                    method_str = prop_b.decode("utf-8").upper()
-                    obj = fn.child_by_field_name("object")
-                    obj_text = _node_bytes(obj).decode("utf-8").lower() if obj else ""
-                    # Ignore common map/params/URL accessors
-                    ignore_objs = {
-                        "url",
-                        "searchparams",
-                        "formdata",
-                        "headers",
-                        "request",
-                        "req",
-                        "map",
-                        "params",
-                        "data",
-                    }
-                    if any(ig in obj_text for ig in ignore_objs):
-                        continue
-                    if args.named_children and args.named_children[0].type == "string":
-                        p_lit = _node_bytes(args.named_children[0]).decode("utf-8").strip("\"'")
-                        if not p_lit.startswith("/"):
-                            continue
-                        start_l, end_l = _node_lines(node)
-                        routes.append(
-                            ExtractedRawRoute(
-                                path_template=p_lit,
-                                methods=(method_str,),
-                                file_path=rel_path_str,
-                                start_line=start_l,
-                                end_line=end_l,
-                                extraction_method=METHOD_JS_ROUTER,
-                                extraction_method_digest=METHOD_DIGEST_JS_ROUTER,
-                            )
+    def _unwrap_route_chain(obj_node: Any) -> tuple[str | None, str] | None:
+        """Return (router_var, path) when `obj_node` is rooted at `<router>.route('/path')`."""
+        curr = obj_node
+        depth = 0
+        while curr is not None and curr.type == "call_expression" and depth < 12:
+            depth += 1
+            c_fn = curr.child_by_field_name("function")
+            c_args = curr.child_by_field_name("arguments")
+            if c_fn is None or c_fn.type != "member_expression" or c_args is None:
+                return None
+            c_prop = c_fn.child_by_field_name("property")
+            c_obj = c_fn.child_by_field_name("object")
+            c_prop_b = _node_bytes(c_prop).lower() if c_prop is not None else b""
+            if c_prop_b == b"route":
+                if c_args.named_children and c_args.named_children[0].type == "string":
+                    p_lit = _strip_js_string(_node_bytes(c_args.named_children[0]))
+                    if p_lit.startswith("/"):
+                        r_var = (
+                            _node_text(c_obj)
+                            if c_obj is not None and c_obj.type == "identifier"
+                            else None
                         )
+                        return r_var, p_lit
+                return None
+            if c_prop_b in _HTTP_METHODS:
+                curr = c_obj
+                continue
+            return None
+        return None
 
-    return routes, [], warnings
+    def _resolve_handler_span(
+        call_node: Any, handler_arg: Any | None
+    ) -> tuple[int, int, str | None, str | None]:
+        if handler_arg is not None and handler_arg.type == "identifier":
+            h_name = _node_text(handler_arg)
+            if h_name in fn_spans:
+                sl, el = fn_spans[h_name]
+                return sl, el, None, None
+            if h_name in imports:
+                spec, sym = imports[h_name]
+                sl, el = _node_lines(call_node)
+                return sl, el, spec, sym or h_name
+        if handler_arg is not None and handler_arg.type in {
+            "arrow_function",
+            "function_expression",
+        }:
+            return (*_node_lines(handler_arg), None, None)
+        return (*_node_lines(call_node), None, None)
+
+    # 3. Extract Express / Hono router calls, chained `.route()`, and `.use()` mounts.
+    for node in all_nodes:
+        if node.type != "call_expression":
+            continue
+        fn = node.child_by_field_name("function")
+        args = node.child_by_field_name("arguments")
+        if not fn or not args or fn.type != "member_expression":
+            continue
+        prop = fn.child_by_field_name("property")
+        prop_b = _node_bytes(prop).lower() if prop else b""
+        obj = fn.child_by_field_name("object")
+        obj_text = _node_text(obj).lower() if obj else ""
+
+        # 3a. Router prefix mount: app.use("/api/v1", [mw...,] usersRouter)
+        if prop_b == b"use":
+            if (
+                args.named_children
+                and len(args.named_children) >= 2
+                and args.named_children[0].type == "string"
+            ):
+                prefix = _strip_js_string(_node_bytes(args.named_children[0]))
+                if not prefix.startswith("/"):
+                    continue
+                for arg_node in args.named_children[1:]:
+                    if arg_node.type == "identifier":
+                        target_name = _node_text(arg_node)
+                        if target_name in imports:
+                            spec, sym = imports[target_name]
+                            mounts.append(
+                                RouterMount(
+                                    prefix=prefix,
+                                    source_file=rel_path_str,
+                                    import_specifier=spec,
+                                    imported_symbol=sym,
+                                    language="js",
+                                )
+                            )
+                        else:
+                            mounts.append(
+                                RouterMount(
+                                    prefix=prefix,
+                                    source_file=rel_path_str,
+                                    target_var=target_name,
+                                    language="js",
+                                )
+                            )
+            continue
+
+        if prop_b not in _HTTP_METHODS:
+            continue
+
+        method_str = prop_b.decode("utf-8").upper()
+
+        # 3b. Chained router.route("/items").get(fn1).post(fn2)
+        chained = _unwrap_route_chain(obj)
+        if chained is not None:
+            r_var, raw_path = chained
+            full_path = (
+                join_route_prefix(local_prefixes[r_var], raw_path)
+                if r_var and r_var in local_prefixes
+                else raw_path
+            )
+            handler_arg = args.named_children[-1] if args.named_children else None
+            start_l, end_l, v_mod, v_sym = _resolve_handler_span(node, handler_arg)
+            routes.append(
+                ExtractedRawRoute(
+                    path_template=full_path,
+                    methods=(method_str,),
+                    file_path=rel_path_str,
+                    start_line=start_l,
+                    end_line=end_l,
+                    extraction_method=METHOD_JS_ROUTER,
+                    extraction_method_digest=METHOD_DIGEST_JS_ROUTER,
+                    router_var=r_var,
+                    view_module_spec=v_mod,
+                    view_symbol=v_sym,
+                )
+            )
+            continue
+
+        # 3c. Standard app.get("/path", [mw...,] handler)
+        if any(ig in obj_text for ig in _IGNORE_OBJS):
+            continue
+        if args.named_children and args.named_children[0].type == "string":
+            p_lit = _strip_js_string(_node_bytes(args.named_children[0]))
+            if not p_lit.startswith("/"):
+                continue
+            r_var = _node_text(obj) if obj is not None and obj.type == "identifier" else None
+            full_path = (
+                join_route_prefix(local_prefixes[r_var], p_lit)
+                if r_var and r_var in local_prefixes
+                else p_lit
+            )
+            handler_arg = args.named_children[-1] if len(args.named_children) >= 2 else None
+            if handler_arg is not None and handler_arg.type == "identifier":
+                start_l, end_l, v_mod, v_sym = _resolve_handler_span(node, handler_arg)
+            else:
+                start_l, end_l = _node_lines(node)
+                v_mod, v_sym = None, None
+            routes.append(
+                ExtractedRawRoute(
+                    path_template=full_path,
+                    methods=(method_str,),
+                    file_path=rel_path_str,
+                    start_line=start_l,
+                    end_line=end_l,
+                    extraction_method=METHOD_JS_ROUTER,
+                    extraction_method_digest=METHOD_DIGEST_JS_ROUTER,
+                    router_var=r_var,
+                    view_module_spec=v_mod,
+                    view_symbol=v_sym,
+                )
+            )
+
+    fn_span_tuples = tuple(sorted((name, sl, el) for name, (sl, el) in fn_spans.items()))
+    return FileRouteExtraction(
+        routes=tuple(routes),
+        mounts=tuple(mounts),
+        function_spans=fn_span_tuples,
+        warnings=tuple(warnings),
+    )
 
 
-__all__ = ["_extract_js_ts_routes"]
+def _extract_js_ts_routes(
+    file_path: Path, rel_path_str: str, content_bytes: bytes, is_ts: bool = False
+) -> tuple[list[ExtractedRawRoute], list[str], list[str]]:
+    """Parse JavaScript/TypeScript with Tree-sitter and extract route candidates."""
+    extracted = _extract_js_ts_module(file_path, rel_path_str, content_bytes, is_ts=is_ts)
+    routes = apply_local_router_mounts(extracted.routes, extracted.mounts)
+    return routes, list(extracted.limitations), list(extracted.warnings)
 
+
+__all__ = ["_extract_js_ts_module", "_extract_js_ts_routes"]

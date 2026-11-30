@@ -1,0 +1,372 @@
+rules:
+  - id: websec.py.a05.sql-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into a dynamic SQL query sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      technology:
+        - python
+        - flask
+        - fastapi
+        - django
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.values.get(...)
+      - pattern: request.values[...]
+      - pattern: request.headers.get(...)
+      - pattern: request.headers[...]
+      - pattern: request.cookies.get(...)
+      - pattern: request.cookies[...]
+      - pattern: request.get_json(...)
+      - pattern: request.json
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.COOKIES.get(...)
+      - pattern: request.META[...]
+      - pattern: request.query_params.get(...)
+      - pattern: request.query_params[...]
+      - pattern: request.path_params[...]
+      - pattern: await request.json()
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $CUR.execute($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $CUR.executemany($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: sqlalchemy.text($QUERY)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: text($QUERY)
+          - focus-metavariable: $QUERY
+
+  - id: websec.py.a05.orm-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into a raw ORM query fragment.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-564: SQL Injection: Hibernate"
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      technology:
+        - python
+        - django
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.query_params.get(...)
+      - pattern: request.query_params[...]
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+    pattern-sinks:
+      - pattern: $QS.extra(...)
+      - patterns:
+          - pattern: $QS.raw($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: RawSQL($QUERY, ...)
+          - focus-metavariable: $QUERY
+
+  - id: websec.py.a05.nosql-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into a NoSQL query filter or operator.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
+      technology:
+        - python
+        - pymongo
+        - mongodb
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.get_json(...)
+      - pattern: request.json
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: await request.json()
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: str(...)
+      - pattern: ObjectId(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $COL.find($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.find_one($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.aggregate($PIPELINE, ...)
+          - focus-metavariable: $PIPELINE
+      - patterns:
+          - pattern: $COL.delete_many($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.update_many($FILTER, ...)
+          - focus-metavariable: $FILTER
+
+  - id: websec.py.a05.command-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into an OS command execution sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      technology:
+        - python
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.get_json(...)
+      - pattern: request.json
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: await request.json()
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: shlex.quote(...)
+    pattern-sinks:
+      - pattern: os.system($CMD)
+      - pattern: os.popen($CMD, ...)
+      - pattern: subprocess.run($CMD, ..., shell=True, ...)
+      - pattern: subprocess.Popen($CMD, ..., shell=True, ...)
+      - pattern: subprocess.call($CMD, ..., shell=True, ...)
+      - pattern: subprocess.check_output($CMD, ..., shell=True, ...)
+      - pattern: subprocess.check_call($CMD, ..., shell=True, ...)
+
+  - id: websec.py.a05.ssti-template-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into a server-side template string sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"
+      technology:
+        - python
+        - flask
+        - jinja2
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.get_json(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: await request.json()
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: render_template_string($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: jinja2.Template($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: Template($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: $ENV.from_string($TPL, ...)
+          - focus-metavariable: $TPL
+
+  - id: websec.py.a05.ldap-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into an LDAP search filter sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-90: Improper Neutralization of Special Elements used in an LDAP Query"
+      technology:
+        - python
+        - ldap
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.get_json(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+    pattern-sanitizers:
+      - pattern: escape_filter_chars(...)
+      - pattern: escape_dn_chars(...)
+      - pattern: escape_rdn(...)
+      - pattern: int(...)
+    pattern-sinks:
+      - pattern: $CONN.search(...)
+      - pattern: $CONN.search_s(...)
+      - pattern: $CONN.search_ext(...)
+      - pattern: $CONN.search_ext_s(...)
+
+  - id: websec.py.a05.xpath-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into an XPath expression sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-643: Improper Neutralization of Data within XPath Expressions"
+      technology:
+        - python
+        - lxml
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.get_json(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $TREE.xpath($EXPR, ...)
+          - focus-metavariable: $EXPR
+      - patterns:
+          - pattern: $TREE.eval_xpath($EXPR, ...)
+          - focus-metavariable: $EXPR
+
+  - id: websec.py.a05.code-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into dynamic Python code execution.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-94: Improper Control of Generation of Code"
+        - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      technology:
+        - python
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.get_json(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: await request.json()
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+    pattern-sinks:
+      - pattern: eval($CODE, ...)
+      - pattern: exec($CODE, ...)
+      - pattern: compile($CODE, ...)
+
+  - id: websec.py.a05.xss-html-output
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into an unescaped HTML response sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      technology:
+        - python
+        - flask
+        - fastapi
+        - django
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.form[...]
+      - pattern: request.headers.get(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: request.query_params[...]
+    pattern-sanitizers:
+      - pattern: html.escape(...)
+      - pattern: escape(...)
+      - pattern: markupsafe.escape(...)
+      - pattern: bleach.clean(...)
+      - pattern: int(...)
+    pattern-sinks:
+      - pattern: Markup($HTML)
+      - pattern: mark_safe($HTML)
+      - pattern: HTMLResponse($HTML, ...)
+      - pattern: HttpResponse($HTML, ...)
+      - pattern: make_response($HTML, ...)

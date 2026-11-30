@@ -12,6 +12,7 @@ import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._headers import validate_http_headers
 from ..errors import ToolError, envelope
 from ..probes import _client_or_default, _fetch, _validate_target
 
@@ -415,12 +416,14 @@ def parse_api_document(document: Any, *, source_url: str) -> ApiSpecResult:
 async def parse_api_spec(
     target: str,
     *,
+    headers: Mapping[str, str] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     _validate_target(target)
+    validated_headers = validate_http_headers(headers, label="request headers")
     http, owned = _client_or_default(client)
     try:
-        response, _redirects = await _fetch(http, target)
+        response, _redirects = await _fetch(http, target, headers=validated_headers)
         if response.status_code < 200 or response.status_code >= 300:
             # A 4xx is definitive - there is no spec at this URL, and fetching
             # it again returns the same 404. Only a 5xx is worth a retry, so

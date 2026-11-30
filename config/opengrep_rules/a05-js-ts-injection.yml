@@ -1,0 +1,295 @@
+rules:
+  - id: websec.js.a05.sql-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into a dynamic SQL query sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      technology:
+        - javascript
+        - typescript
+        - express
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $REQ.params[$P]
+      - pattern: $REQ.headers.$P
+      - pattern: $REQ.headers[$P]
+      - pattern: $REQ.cookies.$P
+      - pattern: $REQ.cookies[$P]
+      - pattern: $REQ.get(...)
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+      - pattern: await $REQUEST.text()
+      - pattern: $FORM.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.query($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $DB.execute($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $DB.prepare($QUERY)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $DB.raw($QUERY, ...)
+          - focus-metavariable: $QUERY
+
+  - id: websec.js.a05.nosql-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into a NoSQL query or operator filter.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
+      technology:
+        - javascript
+        - typescript
+        - mongodb
+        - mongoose
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.body
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+      - pattern: String(...)
+      - pattern: Boolean(...)
+      - pattern: new ObjectId(...)
+      - pattern: ObjectId(...)
+      - pattern: mongoSanitize(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $COL.find($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.findOne($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.aggregate($PIPELINE, ...)
+          - focus-metavariable: $PIPELINE
+      - patterns:
+          - pattern: $COL.updateOne($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.updateMany($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.deleteOne($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: $COL.deleteMany($FILTER, ...)
+          - focus-metavariable: $FILTER
+      - patterns:
+          - pattern: "{ $where: $EXPR }"
+          - focus-metavariable: $EXPR
+
+  - id: websec.js.a05.command-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into an OS command execution sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      technology:
+        - javascript
+        - typescript
+        - nodejs
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $REQ.headers.$P
+      - pattern: $REQ.get(...)
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+      - pattern: await $REQUEST.text()
+      - pattern: $FORM.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - pattern: $CP.exec($CMD, ...)
+      - pattern: exec($CMD, ...)
+      - pattern: $CP.execSync($CMD, ...)
+      - pattern: execSync($CMD, ...)
+      - pattern: $CP.spawn($CMD, ...)
+      - pattern: spawn($CMD, ...)
+      - pattern: $CP.spawnSync($CMD, ...)
+      - pattern: spawnSync($CMD, ...)
+
+  - id: websec.js.a05.ssti-template-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into a server-side template compilation or render sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"
+      technology:
+        - javascript
+        - typescript
+        - nodejs
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+      - pattern: $FORM.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: ejs.render($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: pug.render($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: nunjucks.renderString($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: Handlebars.compile($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: handlebars.compile($TPL, ...)
+          - focus-metavariable: $TPL
+
+  - id: websec.js.a05.code-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into dynamic JavaScript code evaluation.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-94: Improper Control of Generation of Code"
+        - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      technology:
+        - javascript
+        - typescript
+        - nodejs
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+      - pattern: await $REQUEST.text()
+      - pattern: $FORM.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - pattern: eval($CODE)
+      - pattern: new Function($CODE)
+      - pattern: vm.runInNewContext($CODE, ...)
+      - pattern: vm.runInThisContext($CODE, ...)
+
+  - id: websec.js.a05.xss-html-output
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted input flows into an unescaped HTML output or DOM sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      technology:
+        - javascript
+        - typescript
+        - express
+        - dom
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $REQ.headers.$P
+      - pattern: $REQ.get(...)
+      - pattern: $URL.searchParams.get(...)
+      - pattern: await $REQUEST.json()
+      - pattern: $FORM.get(...)
+      - pattern: location.search
+      - pattern: location.hash
+      - pattern: window.location.search
+      - pattern: window.location.hash
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+      - pattern: escapeHtml(...)
+      - pattern: escape(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: $DOMPURIFY.sanitize(...)
+      - pattern: sanitizeHtml(...)
+      - pattern: JSON.stringify(...)
+    pattern-sinks:
+      - pattern: $RES.send($HTML)
+      - pattern: $RES.write($HTML)
+      - pattern: $EL.innerHTML = $HTML
+      - pattern: $EL.outerHTML = $HTML
+      - pattern: document.write($HTML)
+      - pattern: document.writeln($HTML)
+      - pattern: $EL.insertAdjacentHTML($POS, $HTML)
+      - pattern: new Response($HTML, ...)

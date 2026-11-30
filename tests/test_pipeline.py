@@ -23,9 +23,14 @@ from test_analysis.fixtures import (
 from websecuritycheck.analysis.correlation import Module2CorrelationEnvelope
 from websecuritycheck.domain.analysis_models import Module2AnalysisRequest
 from websecuritycheck.pipeline import (
+    M1CollectionResult,
+    ReconAuthConfig,
+    ReconProfile,
     ReconStep,
     build_default_recon_steps,
+    build_multi_source_recon_steps,
     collect_m1,
+    collect_m1_with_diagnostics,
     run_module2,
     run_pipeline,
 )
@@ -179,3 +184,113 @@ def test_build_default_recon_steps_shapes():
 
     with pytest.raises(ValueError, match="unknown specialized tool"):
         build_default_recon_steps("https://x.lab.local", specialized_tool="nope")
+
+
+# --------------------------------------------------------------------------- #
+# Phase 1: Multi-source recon profiles, diagnostics, and auth config
+# --------------------------------------------------------------------------- #
+
+
+def test_recon_auth_config_merges_headers_and_cookies_and_rejects_injection():
+    auth = ReconAuthConfig(
+        headers={"Authorization": "Bearer tok123", "Cookie": "a=1"},
+        cookies={"session": "xyz"},
+    )
+    merged = auth.to_http_headers()
+    assert merged["Authorization"] == "Bearer tok123"
+    assert merged["Cookie"] == "a=1; session=xyz"
+
+    with pytest.raises(ValueError, match="invalid auth header value"):
+        ReconAuthConfig(headers={"X-Test": "ok\r\nInjected: 1"})
+    with pytest.raises(ValueError, match="invalid auth header name"):
+        ReconAuthConfig(headers={"Bad Name": "1"})
+    with pytest.raises(ValueError, match="invalid auth cookie value"):
+        ReconAuthConfig(cookies={"sid": "1; admin=true"})
+
+
+def test_build_multi_source_recon_steps_profiles():
+    standard = build_multi_source_recon_steps(
+        "https://x.lab.local",
+        profile=ReconProfile.STANDARD,
+        auth=ReconAuthConfig(headers={"Authorization": "Bearer abc"}),
+    )
+    tool_ids = [s.tool_id for s in standard]
+    assert tool_ids[0] == "probe_http"
+    assert standard[0].optional is False
+    assert "fingerprint_web" in tool_ids
+    assert "parse_api_spec" in tool_ids
+    assert "explore_browser" in tool_ids
+    assert "crawl_web" not in tool_ids
+
+    spa = build_multi_source_recon_steps("https://x.lab.local", profile=ReconProfile.SPA)
+    assert [s.tool_id for s in spa] == ["probe_http", "fingerprint_web", "explore_browser"]
+    assert spa[-1].optional is False
+
+    api = build_multi_source_recon_steps("https://x.lab.local", profile=ReconProfile.API)
+    assert api[0].tool_id == "probe_http"
+    assert api[1].tool_id == "fingerprint_web"
+    assert all(s.tool_id == "parse_api_spec" for s in api[2:])
+
+    full = build_multi_source_recon_steps("https://x.lab.local", profile=ReconProfile.FULL)
+    assert "crawl_web" in [s.tool_id for s in full]
+
+
+@async_test
+async def test_collect_m1_with_diagnostics_merges_whatweb_technologies_and_records_skips():
+    assessment = make_scope_rules(assessment_id="ASM-001")
+    url = "https://shop.lab.local/api/users?id=1"
+
+    async def _whatweb() -> dict:
+        return {
+            "summary": "WhatWeb identified 1 technology",
+            "data": {
+                "target": url,
+                "technologies": [
+                    {
+                        "name": "Express",
+                        "versions": ["4.18.2"],
+                        "categories": ["Web frameworks"],
+                        "certainty": 100,
+                        "confidence": "HIGH",
+                        "attributes": [],
+                    }
+                ],
+            },
+            "truncated": False,
+        }
+
+    steps = [
+        ReconStep("probe_http", "HTTPProbeResult", url, lambda: _probe(url)),
+        ReconStep("fingerprint_web", "WHATWEB_FINGERPRINT", url, _whatweb, optional=True),
+        ReconStep("parse_api_spec", "OPENAPI_SPEC", url + "/openapi.json", _boom, optional=True),
+    ]
+
+    result = await collect_m1_with_diagnostics(assessment, steps)
+    assert isinstance(result, M1CollectionResult)
+    assert any(t.name == "Express" for t in result.request.target_model.technologies)
+    assert [d.status for d in result.step_diagnostics] == [
+        "completed",
+        "completed",
+        "skipped_optional",
+    ]
+    assert any("SKIPPED_OPTIONAL_RECON:parse_api_spec" in w for w in result.warnings)
+
+
+@async_test
+async def test_layer6_openapi_and_browser_reject_crlf_headers():
+    from mcp_servers.websec_tools.errors import ToolError
+    from mcp_servers.websec_tools.recon import browser, openapi
+
+    with pytest.raises(ToolError) as exc_oa:
+        await openapi.parse_api_spec(
+            "https://shop.lab.local/openapi.json",
+            headers={"Authorization": "Bearer x\r\nX-Evil: 1"},
+        )
+    assert exc_oa.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError) as exc_br:
+        await browser.explore_browser(
+            "https://shop.lab.local",
+            extra_headers={"Authorization": "Bearer x\nInjected: 1"},
+        )
+    assert exc_br.value.code == "E_INVALID_ARGUMENT"

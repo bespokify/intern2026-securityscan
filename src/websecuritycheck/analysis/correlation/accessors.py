@@ -249,8 +249,16 @@ _DJANGO_GET_POST_RE = re.compile(
     r"""request\.(?:GET|POST|COOKIES)(?:\.get\(|\[)\s*['"]([A-Za-z0-9_-]+)['"]"""
 )
 _DJANGO_META_RE = re.compile(r"""request\.META\[\s*['"]HTTP_([A-Za-z0-9_]+)['"]\s*\]""")
-_EXPRESS_PROP_RE = re.compile(rf"""req\.(query|params|cookies|headers|body)({_MEMBER_SUFFIX})""")
-_EXPRESS_GET_RE = re.compile(r"""req\.get\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)""")
+_FASTAPI_PARAMS_RE = re.compile(
+    r"""(?:request|req)\.(query_params|path_params)(?:\.get\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*(?:,[^)]*)?\)|\[\s*['"]([A-Za-z0-9_.-]+)['"]\s*\])"""
+)
+_EXPRESS_PROP_RE = re.compile(
+    rf"""(?:req|request)\.(query|params|cookies|headers|body)({_MEMBER_SUFFIX})"""
+)
+_EXPRESS_GET_RE = re.compile(r"""(?:req|request)\.get\(\s*['"]([A-Za-z0-9_-]+)['"]\s*\)""")
+_DOM_SOURCE_RE = re.compile(
+    r"""\b(?:(?:window\.)?location\.(search|hash|href)|document\.(URL|documentURI|referrer))\b"""
+)
 _FETCH_SEARCH_PARAMS_RE = re.compile(
     r"""(?:\b[A-Za-z_$][\w$]*\.)?searchParams\.get\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*\)"""
 )
@@ -345,6 +353,19 @@ def parse_taint_source_accessor(snippet: str | None) -> TaintSourceAccessor:
             pattern_id="django_request_meta",
         )
 
+    m = _FASTAPI_PARAMS_RE.search(clean_snip)
+    if m:
+        kind = m.group(1)
+        param = m.group(2) or m.group(3)
+        if param:
+            loc = InputLocation.PATH if kind == "path_params" else InputLocation.QUERY
+            return TaintSourceAccessor(
+                resolution=AccessorResolution.RESOLVED,
+                locations=frozenset({loc}),
+                parameter_name=param,
+                pattern_id="fastapi_request_params",
+            )
+
     m = _EXPRESS_PROP_RE.search(clean_snip)
     if m:
         prop_kind = m.group(1)
@@ -407,6 +428,17 @@ def parse_taint_source_accessor(snippet: str | None) -> TaintSourceAccessor:
                 locations=frozenset({InputLocation.JSON_BODY}),
                 parameter_name=param,
                 pattern_id="js_body_property",
+            )
+
+    m = _DOM_SOURCE_RE.search(clean_snip)
+    if m:
+        dom_param = m.group(1) or m.group(2)
+        if dom_param:
+            return TaintSourceAccessor(
+                resolution=AccessorResolution.RESOLVED,
+                locations=frozenset({InputLocation.DOM}),
+                parameter_name=dom_param,
+                pattern_id="browser_dom_source",
             )
 
     if _DYNAMIC_ACCESSOR_RE.search(clean_snip):
