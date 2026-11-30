@@ -359,3 +359,53 @@ def test_m3_report_html_embeds_resolved_values():
     assert "app/db.py:10" in html
     assert "/api/search" in html
     assert "SQLI_DETECTION" in html
+
+
+def test_planner_prompt_carries_the_sink_code_context():
+    # White-box planning: the sink the pipeline already read must reach the
+    # planner so it can choose techniques from the code, not the parameter name.
+    from websecuritycheck.tactic_planning.stage_b.planner import prompt_for
+
+    context = planning_context()
+    assert context.sink is not None  # factory binds a real sink
+
+    prompt = prompt_for(context)
+
+    assert "Sink from static analysis" in prompt
+    assert f"{context.sink.file_path}:{context.sink.start_line}" in prompt
+    assert context.sink.sink_kind.value in prompt
+    # the guidance that turns the code into technique priors
+    assert "LIKE clause" in prompt
+
+
+def test_planner_prompt_omits_sink_block_when_absent():
+    from websecuritycheck.tactic_planning.stage_b.planner import prompt_for
+
+    context = planning_context().model_copy(update={"sink": None})
+    prompt = prompt_for(context)
+
+    assert "Sink from static analysis" not in prompt
+    # the rest of the prompt still renders
+    assert "Resolved target" in prompt
+    assert "Safety ceilings" in prompt
+
+
+def test_planner_prompt_prefers_code_window_over_single_line_snippet():
+    # The whole point of the code window: the planner must see the line that
+    # builds the query (the LIKE clause), not just the sink's .prepare() call.
+    from websecuritycheck.tactic_planning.stage_b.planner import prompt_for
+
+    context = planning_context()
+    window = (
+        "    12 const searchSql = `SELECT * FROM t WHERE name LIKE '%' + kw`;\n"
+        ">   13 await db.prepare(searchSql).all();"
+    )
+    sink = context.sink.model_copy(
+        update={"snippet": "await db.prepare(searchSql).all();", "code_window": window}
+    )
+    prompt = prompt_for(context.model_copy(update={"sink": sink}))
+
+    assert "code (window ending at the sink" in prompt
+    assert "LIKE" in prompt  # the query-building line reached the prompt
+    # the single-line snippet block is not used when a window is present
+    assert "  code:\n" not in prompt

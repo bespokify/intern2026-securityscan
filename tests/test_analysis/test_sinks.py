@@ -974,3 +974,33 @@ def test_requires_login_stripped_and_request_json_trace_refined():
     assert meta.taint_source_snippet == "body.unsafeSql"
     assert meta.taint_source_line == 7
 
+
+
+def test_read_sink_code_window_shows_query_build_and_marks_sink(tmp_path: Path):
+    from websecuritycheck.analysis.sinks.extractor import read_sink_code_window
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "index.js").write_text(
+        "a\n"
+        "b\n"
+        "const searchSql = `SELECT * FROM t WHERE name LIKE '%' + kw`;\n"
+        "await db.prepare(searchSql).all();\n",
+        encoding="utf-8",
+    )
+
+    window = read_sink_code_window(str(tmp_path), "src/index.js", start_line=4, end_line=None)
+
+    assert window is not None
+    # the query-building line (3) is included, above the sink call (4)
+    assert "LIKE" in window
+    # the sink line is marked, the context line is not
+    lines = window.splitlines()
+    assert any(line.startswith(">") and "prepare" in line for line in lines)
+    assert any(line.startswith(" ") and "LIKE" in line for line in lines)
+
+
+def test_read_sink_code_window_fails_closed_on_missing_file(tmp_path: Path):
+    from websecuritycheck.analysis.sinks.extractor import read_sink_code_window
+
+    assert read_sink_code_window(str(tmp_path), "does/not/exist.js", 5, None) is None

@@ -245,6 +245,12 @@ class SinkCandidate(StrictModel):
     end_line: int | None = Field(default=None, ge=1)
     rule_id: str = Field(min_length=1)
     snippet: str | None = None
+    #: A few redacted source lines ending at the sink, line-numbered with the
+    #: sink marked. The sink's own line is often just the execution call
+    #: (`db.prepare(sql).all()`); the line that builds the query string - the
+    #: context a planner needs to pick techniques - sits a few lines above. Only
+    #: populated on a live scan, where the source is on disk; empty on replay.
+    code_window: str | None = None
     has_static_taint_flow: bool = False
     dataflow_steps: list[str] = Field(default_factory=list)
     confidence: ConfidenceLevel
