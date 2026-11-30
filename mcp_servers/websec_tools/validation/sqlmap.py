@@ -47,6 +47,10 @@ DEFAULT_PER_REQUEST_TIMEOUT = 10
 MIN_PER_REQUEST_TIMEOUT = 2
 MAX_PER_REQUEST_TIMEOUT = 30
 MAX_FINDINGS = 20
+MAX_INJECTION_HINT_LENGTH = 64
+MIN_UNION_COLUMNS = 1
+MAX_UNION_COLUMNS = 20
+_CLI_FLAG_LIKE_RE = re.compile(r"^\s*-+[A-Za-z]")
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 ALLOWED_LOCATIONS = frozenset({"QUERY", "FORM", "JSON_BODY", "COOKIE", "HEADER"})
@@ -199,6 +203,43 @@ def _validate_dbms_hint(dbms_hint: str | None) -> str | None:
     ):
         raise ToolError("E_INVALID_ARGUMENT", "dbms_hint is invalid")
     return cleaned
+
+
+def _validate_injection_affix(value: str | None, *, field_name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ToolError("E_INVALID_ARGUMENT", f"{field_name} must be a string")
+    if len(value) > MAX_INJECTION_HINT_LENGTH:
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            f"{field_name} must be at most {MAX_INJECTION_HINT_LENGTH} characters",
+        )
+    if any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise ToolError(
+            "E_INVALID_ARGUMENT", f"{field_name} contains forbidden control characters"
+        )
+    if _CLI_FLAG_LIKE_RE.match(value):
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            f"{field_name} must not look like a CLI flag",
+        )
+    return value
+
+
+def _validate_union_columns(union_columns: int | None) -> int | None:
+    if union_columns is None:
+        return None
+    if (
+        isinstance(union_columns, bool)
+        or not isinstance(union_columns, int)
+        or not (MIN_UNION_COLUMNS <= union_columns <= MAX_UNION_COLUMNS)
+    ):
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            f"union_columns must be an integer between {MIN_UNION_COLUMNS} and {MAX_UNION_COLUMNS}",
+        )
+    return union_columns
 
 
 _validate_header_map = validate_header_map
@@ -396,6 +437,15 @@ def _assert_safe_argv(argv: list[str]) -> None:
             "--level=3",
         }:
             raise ToolError("E_INVALID_ARGUMENT", "SQLMap level above 3 is forbidden")
+        if lowered.startswith("--prefix="):
+            _validate_injection_affix(arg.split("=", 1)[1], field_name="injection_prefix")
+        if lowered.startswith("--suffix="):
+            _validate_injection_affix(arg.split("=", 1)[1], field_name="injection_suffix")
+        if lowered.startswith("--union-cols="):
+            raw_cols = arg.split("=", 1)[1]
+            if not raw_cols.isdigit():
+                raise ToolError("E_INVALID_ARGUMENT", "invalid --union-cols value")
+            _validate_union_columns(int(raw_cols))
 
 
 def _classify_sqlmap_type(sqlmap_type: str) -> str | None:
@@ -608,6 +658,9 @@ async def detect_sqli(
     method: str = "GET",
     techniques: list[str] | None = None,
     dbms_hint: str | None = None,
+    injection_prefix: str | None = None,
+    injection_suffix: str | None = None,
+    union_columns: int | None = None,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     risk_profile: str = "LOW",
     headers: dict[str, str] | None = None,
@@ -640,6 +693,9 @@ async def detect_sqli(
     safe_param = _validate_parameter_name(parameter_name)
     requested_techniques, technique_codes = _normalize_techniques(techniques)
     safe_dbms = _validate_dbms_hint(dbms_hint)
+    safe_prefix = _validate_injection_affix(injection_prefix, field_name="injection_prefix")
+    safe_suffix = _validate_injection_affix(injection_suffix, field_name="injection_suffix")
+    safe_union_cols = _validate_union_columns(union_columns)
     validated_timeout = validate_timeout_seconds(
         timeout_seconds, min_s=MIN_TIMEOUT_SECONDS, max_s=MAX_TIMEOUT_SECONDS
     )
@@ -704,6 +760,12 @@ async def detect_sqli(
             argv.extend(["-p", p_flag])
         if safe_dbms is not None:
             argv.append(f"--dbms={safe_dbms}")
+        if safe_prefix is not None:
+            argv.append(f"--prefix={safe_prefix}")
+        if safe_suffix is not None:
+            argv.append(f"--suffix={safe_suffix}")
+        if safe_union_cols is not None:
+            argv.append(f"--union-cols={safe_union_cols}")
 
         _assert_safe_argv(argv)
 

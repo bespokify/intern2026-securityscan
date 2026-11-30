@@ -12,6 +12,8 @@ from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import StrictModel, _validate_opaque_artifact_ref
 
 _CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+_CLI_FLAG_LIKE_RE = re.compile(r"^\s*-+[A-Za-z]")
+_MAX_INJECTION_HINT_LENGTH = 64
 
 SUPPORTED_SQLI_LOCATIONS = frozenset(
     {
@@ -147,6 +149,9 @@ class SqliDetectionCapabilityInput(StrictModel):
         min_length=1,
     )
     dbms_hint: str | None = None
+    injection_prefix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    injection_suffix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    union_columns: int | None = Field(default=None, ge=1, le=20)
     max_requests: int = Field(default=150, ge=10, le=500)
     timeout_seconds: int = Field(default=120, ge=5, le=300)
     risk_profile: RiskProfile = RiskProfile.LOW
@@ -172,6 +177,30 @@ class SqliDetectionCapabilityInput(StrictModel):
                 "not a CLI flag or placeholder like '--'"
             )
         return cleaned
+
+    @field_validator("injection_prefix", "injection_suffix")
+    @classmethod
+    def validate_injection_affix(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        if len(value) > _MAX_INJECTION_HINT_LENGTH:
+            raise ValueError(
+                f"injection prefix/suffix must be at most {_MAX_INJECTION_HINT_LENGTH} characters"
+            )
+        if any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+            raise ValueError("injection prefix/suffix must not contain control characters")
+        if _CLI_FLAG_LIKE_RE.match(value):
+            raise ValueError(
+                "injection prefix/suffix must not look like a CLI flag (e.g. '--dump', '-r')"
+            )
+        return value
+
+    @field_validator("union_columns", mode="before")
+    @classmethod
+    def validate_union_columns(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("union_columns must be an integer between 1 and 20, not bool")
+        return value
 
     @field_validator("baseline_artifact_refs")
     @classmethod

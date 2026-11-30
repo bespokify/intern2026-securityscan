@@ -290,3 +290,73 @@ async def test_detect_sqli_supports_bounded_boundary_level_and_detects_http_500(
             runner=fake_runner,
         )
     assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+@async_test
+async def test_detect_sqli_injection_context_hints_argv_and_safety():
+    captured: list[list[str]] = []
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured.append(list(argv))
+        return 0, b"[INFO] target URL content is stable\n", b""
+
+    # 1. With all 3 hints: exact values (including trailing/internal spaces and SQL comment `-- -`)
+    await sqlmap.detect_sqli(
+        "http://127.0.0.1:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        techniques=["UNION"],
+        injection_prefix="')) ",
+        injection_suffix="-- -",
+        union_columns=9,
+        runner=fake_runner,
+    )
+    argv_with_hints = captured[-1]
+    assert "--prefix=')) " in argv_with_hints
+    assert "--suffix=-- -" in argv_with_hints
+    assert "--union-cols=9" in argv_with_hints
+    assert "--batch" in argv_with_hints
+    assert "--risk=1" in argv_with_hints
+    assert "--flush-session" in argv_with_hints
+
+    # 2. Without hints: none of the hint flags appear in argv
+    await sqlmap.detect_sqli(
+        "http://127.0.0.1:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        runner=fake_runner,
+    )
+    argv_default = captured[-1]
+    assert not any(arg.startswith("--prefix=") for arg in argv_default)
+    assert not any(arg.startswith("--suffix=") for arg in argv_default)
+    assert not any(arg.startswith("--union-cols=") for arg in argv_default)
+
+    # 3. Direct _assert_safe_argv checks: passes with valid hints, blocks forbidden flags
+    sqlmap._assert_safe_argv(argv_with_hints)
+    for bad_extra in ("--dump", "--risk=2", "--os-shell", "--prefix=--dump", "--union-cols=25"):
+        with pytest.raises(ToolError) as exc_info:
+            sqlmap._assert_safe_argv([*argv_with_hints, bad_extra])
+        assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+    # 4. L6 validation rejects control chars, >64 len, CLI-flag-like values, bad union_columns
+    invalid_cases = [
+        {"injection_prefix": "'))\n--"},
+        {"injection_suffix": "abc\x00def"},
+        {"injection_prefix": "a" * 65},
+        {"injection_prefix": "--dump"},
+        {"injection_suffix": " -r"},
+        {"union_columns": 0},
+        {"union_columns": 21},
+        {"union_columns": True},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ToolError) as exc_info:
+            await sqlmap.detect_sqli(
+                "http://127.0.0.1:3000/rest/products/search?q=apple",
+                "q",
+                runner=fake_runner,
+                **kwargs,
+            )
+        assert exc_info.value.code == "E_INVALID_ARGUMENT"
