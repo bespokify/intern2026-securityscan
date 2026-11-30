@@ -27,3 +27,8 @@ app.get("/json-safe", (req, res) => {
   const q = req.query.q;
   res.send(JSON.stringify({ q }));
 });
+
+app.post("/ejs-escaped-safe", (req, res) => {
+  const name = String(req.body.name || "guest");
+  res.send(ejs.render("<h1><%= name %></h1>", { name }));
+});

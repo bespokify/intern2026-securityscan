@@ -331,6 +331,9 @@ rules:
       - pattern: $DOMPURIFY.sanitize(...)
       - pattern: sanitizeHtml(...)
       - pattern: JSON.stringify(...)
+      - patterns:
+          - pattern: ejs.render("...", ...)
+          - pattern-not: ejs.render("=~/<%-/", ...)
     pattern-sinks:
       - pattern: $RES.send($HTML)
       - pattern: $RES.write($HTML)

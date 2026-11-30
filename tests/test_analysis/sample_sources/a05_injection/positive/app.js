@@ -33,3 +33,8 @@ app.get("/xss", (req, res) => {
   const q = req.query.q;
   res.send(`<div>${q}</div>`);
 });
+
+app.post("/ejs-unescaped-xss", (req, res) => {
+  const name = req.body.name;
+  res.send(ejs.render("<h1><%- name %></h1>", { name }));
+});

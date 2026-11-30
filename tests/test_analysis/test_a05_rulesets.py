@@ -314,6 +314,13 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
     assert expected.issubset(pos_rule_ids), (
         f"missing rule ids: {sorted(expected - pos_rule_ids)}"
     )
+    # The escaped-ejs sanitizer must not swallow unescaped `<%-` output (positive/app.js:39).
+    assert any(
+        f.get("rule_id", "").endswith("xss-html-output")
+        and f.get("file") == "positive/app.js"
+        and f.get("start_line") == 39
+        for f in pos_findings
+    ), "xss-html-output must still fire on ejs.render with unescaped `<%-` template"
 
     neg_findings = [*_scan("negative/safe.py"), *_scan("negative/safe.js")]
     assert neg_findings == [], [

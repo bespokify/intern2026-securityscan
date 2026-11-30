@@ -22,13 +22,13 @@ from .policy import (
 DEFAULT_A05_RULESETS_DIR = Path(__file__).resolve().parents[4] / "config" / "opengrep_rules"
 
 PINNED_JS_TS_A05_RULESET_SHA256 = (
-    "a2a23ed0633b39f1c1d40452d6ee498612d4b1cfb041b5bd1f0faddfc7fff032"
+    "75df318b9ba3088721eba04e79178147f55fb25dce64e45640214b3c3d7634d5"
 )
 PINNED_PYTHON_A05_RULESET_SHA256 = (
     "c98cb0b5ea1883748711ddd9177db131f5f70292e85f032e4b99248834119dcf"
 )
 PINNED_COMBINED_A05_RULESET_SHA256 = (
-    "27efc174eb472ded985c5e7e9633c28c7c543f1cc2bae6aea79fdcb5cbf7dec9"
+    "2c5f29a97f7443c3db84a04d376fdcc4cb33348dfb242e1c911f390afccc44b0"
 )
 
 _JS_TS_A05_RULES: tuple[ApprovedRuleSpec, ...] = (
