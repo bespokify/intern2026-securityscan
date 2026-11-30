@@ -7,6 +7,9 @@ import asyncio
 import json
 import os
 import sys
+import time
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -58,6 +61,20 @@ def _build_assessment(target_url: str, source_dir: Path, assessment_id: str) -> 
     )
 
 
+def _preflight_health(name: str, url: str) -> None:
+    health_url = f"{url.rstrip('/')}/health"
+    try:
+        with urllib.request.urlopen(health_url, timeout=3.0) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"HTTP {resp.status}")
+    except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+        raise RuntimeError(
+            f"[{name}] Cannot reach {health_url} ({exc}). "
+            "Make sure Tier 1 labs are running (Windows: .\\scripts\\labs-up.ps1) "
+            "and firewall allows ports 4101/4102."
+        ) from exc
+
+
 async def _evaluate_target(
     name: str,
     cfg: dict[str, Any],
@@ -71,6 +88,14 @@ async def _evaluate_target(
     auth_headers = cfg.get("auth_headers") or {}
     auth = ReconAuthConfig(headers=auth_headers) if auth_headers else None
 
+    print(f"[{name}] Preflight {url}/health ...", flush=True)
+    _preflight_health(name, url)
+
+    t0 = time.monotonic()
+    print(
+        f"[{name}] Stage 1/2: M1 recon (browser={'on' if include_browser else 'off'}) ...",
+        flush=True,
+    )
     assessment = _build_assessment(url, source_dir, f"ASM-{abs(hash(name)) % 900 + 100}")
     steps = build_multi_source_recon_steps(
         url,
@@ -86,7 +111,15 @@ async def _evaluate_target(
         target_id="TGT-001",
         source_repo_path=str(source_dir),
     )
+    t1 = time.monotonic()
+    print(
+        f"[{name}] M1 done in {t1 - t0:.1f}s "
+        f"({len(collected.request.target_model.endpoints)} endpoints, "
+        f"{len(collected.request.target_model.technologies)} technologies)",
+        flush=True,
+    )
 
+    print(f"[{name}] Stage 2/2: M2 analysis (Opengrep + Route Binding + AST Taint) ...", flush=True)
     ruleset_path = os.getenv("WEBSEC_OPENGREP_RULESET") or str(DEFAULT_A05_RULESETS_DIR)
     adapter = LocalOpengrepAdapter(ruleset_path=ruleset_path)
     policy = build_reviewed_a05_trust_policy()
@@ -94,6 +127,13 @@ async def _evaluate_target(
         collected.request,
         trust_policy=policy,
         analyzer=adapter,
+    )
+    t2 = time.monotonic()
+    print(
+        f"[{name}] M2 done in {t2 - t1:.1f}s "
+        f"({len(envelope.output.sink_candidates)} sinks, "
+        f"{len(envelope.correlation.records)} correlation records)",
+        flush=True,
     )
 
     ep_by_id = {ep.endpoint_id: ep for ep in collected.request.target_model.endpoints}

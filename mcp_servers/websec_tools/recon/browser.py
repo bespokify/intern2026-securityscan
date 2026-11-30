@@ -880,6 +880,8 @@ async def explore_browser(
     )
     validated_headers = validate_http_headers(extra_headers, label="extra_headers")
 
+    owns_playwright = False
+    playwright: Any = None
     try:
         if playwright_factory:
             playwright = await playwright_factory()
@@ -891,7 +893,11 @@ async def explore_browser(
                 raise ToolError("E_TOOL_UNAVAILABLE", "Playwright is not installed") from exc
             playwright = await async_playwright().start()
             owns_playwright = True
-        browser = await playwright.chromium.launch(headless=True)
+        launch_timeout = min(timeout_seconds, 20.0)
+        browser = await asyncio.wait_for(
+            playwright.chromium.launch(headless=True),
+            timeout=launch_timeout,
+        )
         proxy = _trusted_proxy()
         context_kwargs: dict[str, Any] = {}
         if proxy:
@@ -900,9 +906,17 @@ async def explore_browser(
             context_kwargs["extra_http_headers"] = validated_headers
         context = await browser.new_context(**context_kwargs)
         page = await context.new_page()
+    except TimeoutError as exc:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
+        raise ToolError("E_TIMEOUT", "browser launch timed out") from exc
     except ToolError:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
         raise
     except Exception as exc:
+        if owns_playwright and playwright is not None:
+            await playwright.stop()
         raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
 
     recorder = _NetworkRecorder(target, excluded, request_budget)

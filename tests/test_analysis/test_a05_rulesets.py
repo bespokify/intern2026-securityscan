@@ -283,8 +283,9 @@ def py_items():
 def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
     adapter = LocalOpengrepAdapter(ruleset_path=str(DEFAULT_A05_RULESETS_DIR))
 
-    pos_payload = asyncio.run(adapter.scan_repository(SAMPLE_A05_ROOT / "positive"))
-    pos_rule_ids = {r.get("check_id", "").split(".")[-1] for r in pos_payload.get("results", [])}
+    pos_env = asyncio.run(adapter.analyze(str(SAMPLE_A05_ROOT), subpath="positive"))
+    pos_findings = pos_env.get("data", {}).get("findings", [])
+    pos_rule_ids = {f.get("rule_id", "").split(".")[-1] for f in pos_findings}
     assert {
         "sql-injection",
         "orm-injection",
@@ -297,5 +298,6 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
         "xss-html-output",
     }.issubset(pos_rule_ids)
 
-    neg_payload = asyncio.run(adapter.scan_repository(SAMPLE_A05_ROOT / "negative"))
-    assert neg_payload.get("results", []) == []
+    neg_env = asyncio.run(adapter.analyze(str(SAMPLE_A05_ROOT), subpath="negative"))
+    neg_findings = neg_env.get("data", {}).get("findings", [])
+    assert neg_findings == []
