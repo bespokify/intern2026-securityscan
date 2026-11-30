@@ -666,6 +666,7 @@ export const listCatalog = (req: Request, res: Response) => {
 
         (repo / "server.ts").write_text(
             """import express from "express";
+import * as utils from "./lib/utils";
 import * as search from "./routes/search";
 import { login } from "./routes/login";
 import trackOrder from "./routes/trackOrder";
@@ -673,11 +674,19 @@ import * as catalog from "./routes/catalog";
 const legacyHandler = require("./routes/legacy");
 
 const app = express();
-app.get("/rest/products/search", search.searchProducts());
+app.get("/rest/products/search", utils.asyncHandler(search.searchProducts()));
 app.post("/rest/user/login", authMiddleware(), login());
 app.all("/rest/track-order/:id", trackOrder());
 app.get("/rest/catalog", catalog.listCatalog);
 app.get("/rest/legacy", legacyHandler());
+""",
+            encoding="utf-8",
+        )
+        (repo / "lib").mkdir(parents=True)
+        (repo / "lib" / "utils.ts").write_text(
+            """export function asyncHandler(fn: any) {
+  return (req: any, res: any, next: any) => Promise.resolve(fn(req, res, next)).catch(next);
+}
 """,
             encoding="utf-8",
         )

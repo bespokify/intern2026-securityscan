@@ -20,6 +20,7 @@ from .models import (
 
 _HTTP_METHODS = frozenset({b"get", b"post", b"put", b"delete", b"patch", b"options", b"head"})
 _ROUTER_METHODS = _HTTP_METHODS | frozenset({b"all"})
+_HANDLER_WRAPPER_HINTS = ("async", "catch", "wrap", "guard", "try")
 _IGNORE_OBJS = frozenset(
     {
         "url",
@@ -418,10 +419,21 @@ def _extract_js_ts_module(
             return None
         return None
 
+    def _callee_leaf_name(callee: Any | None) -> str:
+        if callee is None:
+            return ""
+        if callee.type == "identifier":
+            return _node_text(callee)
+        if callee.type == "member_expression":
+            prop = callee.child_by_field_name("property")
+            if prop is not None:
+                return _node_text(prop)
+        return ""
+
     def _resolve_handler_span(
-        call_node: Any, handler_arg: Any | None
+        call_node: Any, handler_arg: Any | None, _depth: int = 0
     ) -> tuple[int, int, str | None, str | None]:
-        if handler_arg is None:
+        if handler_arg is None or _depth > 4:
             return (*_node_lines(call_node), None, None)
         if handler_arg.type in {"identifier", "member_expression"}:
             resolved = _resolve_handler_ref(call_node, handler_arg)
@@ -429,6 +441,18 @@ def _extract_js_ts_module(
                 return resolved
         elif handler_arg.type == "call_expression":
             callee = handler_arg.child_by_field_name("function")
+            h_args = handler_arg.child_by_field_name("arguments")
+            if h_args is not None and len(h_args.named_children) == 1:
+                inner = h_args.named_children[0]
+                if inner.type in {"arrow_function", "function_expression"}:
+                    return (*_node_lines(inner), None, None)
+                leaf_lower = _callee_leaf_name(callee).lower()
+                if any(hint in leaf_lower for hint in _HANDLER_WRAPPER_HINTS):
+                    inner_resolved = _resolve_handler_span(call_node, inner, _depth + 1)
+                    if inner_resolved[2] is not None or inner_resolved[:2] != _node_lines(
+                        call_node
+                    ):
+                        return inner_resolved
             resolved = _resolve_handler_ref(call_node, callee)
             if resolved is not None:
                 return resolved
