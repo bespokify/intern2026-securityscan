@@ -28,11 +28,24 @@ rules:
       - pattern: $REQ.headers[$P]
       - pattern: $REQ.cookies.$P
       - pattern: $REQ.cookies[$P]
-      - pattern: $REQ.get(...)
+      - patterns:
+          - pattern: $REQ.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+      - patterns:
+          - pattern: $REQ.headers.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
       - pattern: $URL.searchParams.get(...)
       - pattern: await $REQUEST.json()
       - pattern: await $REQUEST.text()
-      - pattern: $FORM.get(...)
+      - patterns:
+          - pattern: $FORM.get($NAME)
+          - metavariable-regex:
+              metavariable: $FORM
+              regex: (?i)^(form|formdata|form_data|fd)$
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: parseFloat(...)
@@ -138,11 +151,24 @@ rules:
       - pattern: $REQ.body[$P]
       - pattern: $REQ.params.$P
       - pattern: $REQ.headers.$P
-      - pattern: $REQ.get(...)
+      - patterns:
+          - pattern: $REQ.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+      - patterns:
+          - pattern: $REQ.headers.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
       - pattern: $URL.searchParams.get(...)
       - pattern: await $REQUEST.json()
       - pattern: await $REQUEST.text()
-      - pattern: $FORM.get(...)
+      - patterns:
+          - pattern: $FORM.get($NAME)
+          - metavariable-regex:
+              metavariable: $FORM
+              regex: (?i)^(form|formdata|form_data|fd)$
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)
@@ -182,7 +208,11 @@ rules:
       - pattern: $REQ.params.$P
       - pattern: $URL.searchParams.get(...)
       - pattern: await $REQUEST.json()
-      - pattern: $FORM.get(...)
+      - patterns:
+          - pattern: $FORM.get($NAME)
+          - metavariable-regex:
+              metavariable: $FORM
+              regex: (?i)^(form|formdata|form_data|fd)$
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)
@@ -231,7 +261,11 @@ rules:
       - pattern: $URL.searchParams.get(...)
       - pattern: await $REQUEST.json()
       - pattern: await $REQUEST.text()
-      - pattern: $FORM.get(...)
+      - patterns:
+          - pattern: $FORM.get($NAME)
+          - metavariable-regex:
+              metavariable: $FORM
+              regex: (?i)^(form|formdata|form_data|fd)$
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)
@@ -267,10 +301,23 @@ rules:
       - pattern: $REQ.body[$P]
       - pattern: $REQ.params.$P
       - pattern: $REQ.headers.$P
-      - pattern: $REQ.get(...)
+      - patterns:
+          - pattern: $REQ.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
+      - patterns:
+          - pattern: $REQ.headers.get($NAME)
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request)$
       - pattern: $URL.searchParams.get(...)
       - pattern: await $REQUEST.json()
-      - pattern: $FORM.get(...)
+      - patterns:
+          - pattern: $FORM.get($NAME)
+          - metavariable-regex:
+              metavariable: $FORM
+              regex: (?i)^(form|formdata|form_data|fd)$
       - pattern: location.search
       - pattern: location.hash
       - pattern: window.location.search
