@@ -37,6 +37,7 @@ from test_tactic_planning._factories import (  # noqa: E402
     valid_plan_draft,
 )
 
+from lab_report import write_report  # noqa: E402
 from websecuritycheck.analysis import (  # noqa: E402
     DEFAULT_A05_RULESETS_DIR,
     LocalOpengrepAdapter,
@@ -96,7 +97,7 @@ def _load_dotenv() -> None:
         os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
-async def _run(use_llm: bool) -> int:
+async def _run(use_llm: bool, report_path: Path) -> int:
     import os
 
     # --- 1. Module 1 recon against the live lab ------------------------------- #
@@ -217,6 +218,19 @@ async def _run(use_llm: bool) -> int:
     print(f"confirmed_techniques: {[t.value for t in result.confirmed_techniques]}")
     for case in result.case_results or []:
         print(f"  - {case.test_case_id} {case.capability_id}: {case.status}")
+
+    sink_obj = next(
+        (s for s in envelope.output.sink_candidates if s.sink_id == hypothesis.sink_ref), None
+    )
+    write_report(
+        report_path,
+        handoff,
+        result,
+        use_llm=use_llm,
+        sink_code=(sink_obj.code_window if sink_obj else None),
+        rationale=hypothesis.rationale,
+    )
+    print(f"\n[report] wrote test cases + sqlmap result to {report_path}")
     return 0
 
 
@@ -227,8 +241,13 @@ def main() -> int:
         action="store_true",
         help="skip the LLM planner (no P0 hints) - a baseline to contrast with",
     )
+    parser.add_argument(
+        "--report",
+        default=str(REPO_ROOT / "lab_sqli_report.html"),
+        help="path for the HTML report of test cases + the sqlmap verdict",
+    )
     args = parser.parse_args()
-    return asyncio.run(_run(use_llm=not args.deterministic))
+    return asyncio.run(_run(use_llm=not args.deterministic, report_path=Path(args.report)))
 
 
 if __name__ == "__main__":
