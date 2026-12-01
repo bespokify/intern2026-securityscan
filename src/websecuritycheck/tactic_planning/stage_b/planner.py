@@ -306,9 +306,11 @@ def prompt_for(context: PlanningContext, *, feedback: Sequence[str] = ()) -> str
         "context so the tool breaks out of the exact query, instead of guessing:"
     )
     lines.append(
-        "  - injection_prefix: what closes the quoting/parentheses around the value. "
-        "A value inside `LIKE '%<v>%'` within `((...))` needs prefix `%'))` ; a bare "
-        "`id = <v>` numeric context needs none."
+        "  - injection_prefix: close exactly what wraps the value in the code, no "
+        "more. Count the real brackets: `LIKE '%<v>%'` with no parentheses -> `%'` ; "
+        "only if the condition is itself wrapped, e.g. `((... LIKE '%<v>%'))`, add one "
+        "`)` per opening paren -> `%'))`. A bare numeric `id = <v>` needs none. Never "
+        "add a parenthesis the code does not show."
     )
     lines.append(
         "  - injection_suffix: what comments out the rest of the statement, usually "
