@@ -53,6 +53,12 @@ padding:3px 8px;border-radius:999px}
 border-radius:8px;padding:12px 14px;margin:8px 0;font-size:13px}
 footer{margin-top:40px;color:var(--mut);font-size:12px;
 border-top:1px solid var(--line);padding-top:14px}
+h3{font-size:12px;margin:16px 0 6px;letter-spacing:.04em;
+text-transform:uppercase;color:var(--mut)}
+.finding{background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:20px 22px;margin:18px 0}
+.fhead{display:flex;align-items:center;gap:14px;margin-bottom:10px}
+.finding table{margin-top:12px}
 """
 
 
@@ -70,49 +76,6 @@ def _code_block(sink_code: str | None) -> str:
     return "<pre>" + "\n".join(rows) + "</pre>"
 
 
-def _plan_rows(test_cases: list[dict]) -> str:
-    out = []
-    for case in test_cases:
-        a = case.get("capability_arguments") or {}
-        tech = case.get("technique") or (a.get("techniques") or [""])[0] or ""
-        cap = _e(case["capability_id"]) + (f" / {_e(tech)}" if tech else "")
-        hints = (
-            ", ".join(
-                f'<span class="hint">{k}</span>={_e(a[k])}'
-                for k in ("dbms_hint", "injection_prefix", "injection_suffix", "union_columns")
-                if a.get(k) is not None
-            )
-            or "-"
-        )
-        stops = ", ".join(case.get("stop_conditions") or []) or "-"
-        opt = " <span class='pill p-skip'>optional</span>" if case.get("optional") else ""
-        budget = (
-            f"{_e(a.get('max_requests') or case.get('max_requests'))} req · "
-            f"{_e(a.get('timeout_seconds') or case.get('timeout_seconds'))}s"
-        )
-        out.append(
-            f"<tr><td>{_e(case['test_case_id'])}{opt}</td><td>{cap}</td>"
-            f"<td>{_e(case.get('purpose') or case.get('tactic_step_ref'))}</td>"
-            f"<td class='mono'>{hints}</td><td>{budget}</td>"
-            f"<td class='mono'>{_e(stops)}</td></tr>"
-        )
-    return "".join(out)
-
-
-def _exec_rows(case_results) -> str:
-    out = []
-    for c in case_results or []:
-        cls = "p-ok" if str(c.status) == "EXECUTED" else "p-skip"
-        pill = f'<span class="pill {cls}">{_e(c.status)}</span>'
-        triggered = ", ".join(c.triggered_stop_conditions or []) or "-"
-        out.append(
-            f"<tr><td>{_e(c.test_case_id)}</td><td>{_e(c.capability_id)}</td><td>{pill}</td>"
-            f"<td class='mono'>{_e(c.skip_reason or '-')}</td>"
-            f"<td class='mono'>{_e(triggered)}</td></tr>"
-        )
-    return "".join(out)
-
-
 def _proofs(proofs) -> str:
     out = []
     for p in proofs or []:
@@ -128,16 +91,9 @@ def _proofs(proofs) -> str:
     return "".join(out)
 
 
-def write_report(
-    path: Path,
-    handoff: dict,
-    result,
-    *,
-    use_llm: bool,
-    sink_code: str | None,
-    rationale: str,
-) -> None:
-    """Render a detailed, self-contained HTML report of the plan and the verdict."""
+def _finding_section(finding: dict) -> str:
+    handoff = finding["handoff"]
+    result = finding["result"]
     plan = handoff["plan"]
     rt = handoff["resolved_target"]
     endpoint = rt.get("endpoint") or {}
@@ -146,9 +102,65 @@ def write_report(
     outcome = result.outcome.value
     badge = {"CONFIRMED": "b-good", "NOT_CONFIRMED": "b-warn"}.get(outcome, "b-bad")
     confirmed = ", ".join(t.value for t in result.confirmed_techniques)
-    planner = "gpt-4o" if use_llm else "deterministic"
-    limits = plan.get("execution_limits") or {}
     proofs_html = _proofs(result.proofs)
+    where = f"{_e(endpoint.get('method'))} {_e(endpoint.get('url'))}"
+
+    return f"""
+<section class="finding">
+<div class="fhead">
+  <span class="badge {badge}">{_e(outcome)}</span>
+  <div><div class="mono">{where}</div>
+  <div class="sub">parameter <b>{_e(inp.get('parameter'))}</b>
+  ({_e(inp.get('location'))}) · DBMS {_e(result.dbms_identified or '-')} ·
+  confirmed {_e(confirmed or 'none')} · {_e(result.estimated_requests_budget_used)} req</div></div>
+</div>
+
+<p class="sub">{_e(finding['rationale'])}</p>
+<p class="sub mono">{_e(sink.get('file'))}:{_e(sink.get('line'))} ·
+{_e(sink.get('kind'))} · {_e(sink.get('rule_id'))}</p>
+{_code_block(finding['sink_code'])}
+
+{('<h3>Proof</h3>' + proofs_html) if proofs_html else ''}
+
+<table><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>
+<th>Injection hints</th><th>Budget</th><th>sqlmap</th></tr></thead>
+<tbody>{_plan_exec_rows(plan['test_cases'], result.case_results)}</tbody></table>
+</section>"""
+
+
+def _plan_exec_rows(test_cases: list[dict], case_results) -> str:
+    status_by_id = {c.test_case_id: str(c.status) for c in (case_results or [])}
+    out = []
+    for case in test_cases:
+        a = case.get("capability_arguments") or {}
+        tech = case.get("technique") or (a.get("techniques") or [""])[0] or ""
+        cap = _e(case["capability_id"]) + (f" / {_e(tech)}" if tech else "")
+        hints = (
+            ", ".join(
+                f'<span class="hint">{k}</span>={_e(a[k])}'
+                for k in ("dbms_hint", "injection_prefix", "injection_suffix", "union_columns")
+                if a.get(k) is not None
+            )
+            or "-"
+        )
+        status = status_by_id.get(case["test_case_id"], "-")
+        cls = "p-ok" if status == "EXECUTED" else "p-skip"
+        budget = f"{_e(a.get('max_requests') or case.get('max_requests'))} req"
+        out.append(
+            f"<tr><td>{_e(case['test_case_id'])}</td><td>{cap}</td>"
+            f"<td>{_e(case.get('purpose') or case.get('tactic_step_ref'))}</td>"
+            f"<td class='mono'>{hints}</td><td>{budget}</td>"
+            f"<td><span class='pill {cls}'>{_e(status)}</span></td></tr>"
+        )
+    return "".join(out)
+
+
+def write_report(path: Path, findings: list[dict], *, use_llm: bool, target: str) -> None:
+    """Render one combined HTML report covering every SQLi endpoint tested."""
+    planner = "gpt-4o" if use_llm else "deterministic"
+    total = len(findings)
+    confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
+    sections = "".join(_finding_section(f) for f in findings)
 
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -156,50 +168,17 @@ def write_report(
 <body><div class="wrap">
 <p class="eyebrow">WebSecurity SDK · M1 → M2 → M3 · {planner} planner</p>
 <h1>SQL Injection — live lab verdict</h1>
-<p class="sub">{_e(endpoint.get('method'))} {_e(endpoint.get('url'))} ·
-parameter <b>{_e(inp.get('parameter'))}</b> ({_e(inp.get('location'))})</p>
-
-<div class="hero">
-  <span class="badge {badge}">{_e(outcome)}</span>
-  <div class="kv">
-    <div>DBMS <b>{_e(result.dbms_identified or '-')}</b> ·
-    confirmed <b>{_e(confirmed or 'none')}</b></div>
-    <div>stop: {_e(result.stop_reason or '-')} ·
-    budget used {_e(result.estimated_requests_budget_used)} req ·
-    {_e(len(result.artifact_refs or []))} artifacts</div>
-  </div>
-</div>
+<p class="sub">Target <b class="mono">{_e(target)}</b></p>
 
 <div class="grid">
-  <div class="stat"><div class="l">Outcome</div><div class="v">{_e(outcome)}</div></div>
-  <div class="stat"><div class="l">DBMS</div>
-    <div class="v">{_e(result.dbms_identified or '-')}</div></div>
-  <div class="stat"><div class="l">Technique</div>
-    <div class="v">{_e(confirmed or '-')}</div></div>
-  <div class="stat"><div class="l">Test cases</div>
-    <div class="v">{_e(len(plan['test_cases']))}</div></div>
+  <div class="stat"><div class="l">Endpoints tested</div><div class="v">{_e(total)}</div></div>
+  <div class="stat"><div class="l">Confirmed</div><div class="v">{_e(confirmed)}</div></div>
+  <div class="stat"><div class="l">Planner</div><div class="v">{planner}</div></div>
 </div>
 
-<h2>Why — the sink Module 2 found</h2>
-<p class="sub">{_e(rationale)}</p>
-<p class="sub mono">{_e(sink.get('file'))}:{_e(sink.get('line'))} ·
-{_e(sink.get('kind'))} · {_e(sink.get('rule_id'))}</p>
-{_code_block(sink_code)}
+{sections}
 
-{('<h2>Proof</h2>' + proofs_html) if proofs_html else ''}
-
-<h2>Test plan — what Stage B produced</h2>
-<table><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>
-<th>Injection hints</th><th>Budget</th><th>Stop if</th></tr></thead>
-<tbody>{_plan_rows(plan['test_cases'])}</tbody></table>
-
-<h2>Execution — what sqlmap did</h2>
-<table><thead><tr><th>Case</th><th>Capability</th><th>Status</th>
-<th>Skip reason</th><th>Triggered</th></tr></thead>
-<tbody>{_exec_rows(result.case_results)}</tbody></table>
-
-<footer>Plan {_e(plan['plan_id'])} · hypothesis {_e(plan.get('hypothesis_ref'))} ·
-aggregate budget {_e(limits.get('aggregate_max_requests'))} req ·
-generated by examples/run_lab_sqli_e2e.py</footer>
+<footer>generated by examples/run_lab_sqli_e2e.py · {_e(total)} endpoint(s),
+{_e(confirmed)} confirmed</footer>
 </div></body></html>"""
     path.write_text(doc, encoding="utf-8")

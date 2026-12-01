@@ -79,7 +79,6 @@ from websecuritycheck.validation.resolvers import (  # noqa: E402
 
 LAB_URL = "http://localhost:4101"
 LAB_SOURCE = REPO_ROOT / "test-targets" / "a05-labs" / "express-lab"
-SQLI_PATH = "/api/v1/products"
 AUTH_HEADERS = {"Authorization": "Bearer lab-demo-token"}
 
 
@@ -166,71 +165,73 @@ async def _run(use_llm: bool, report_path: Path) -> int:
 
     import tempfile
 
-    hypothesis = next(
-        (h for h in sqli if SQLI_PATH in (h.target_endpoint_id or "")),
-        sqli[0],
-    )
-    with tempfile.TemporaryDirectory() as tmp:
-        prep = prepare_sql_injection_plan(
-            generation,
-            hypothesis.hypothesis_id,
-            envelope,
-            request,
-            registry=FileTacticRegistry(Path(tmp) / "reg"),
-            author=author,
-            planner=planner,
-            wstg_adapter=RecordedWstgAdapter(WSTG_DIR),
-            safety_policy=enabled_policy(),
-            model_name=model_name,
-        )
-    if prep.status != PlanningStatus.READY or prep.plan is None:
-        print(f"    planning not READY: {prep.status} {[e.code for e in prep.errors]}")
-        return 1
-    handoff = build_m3_handoff(
-        prep.plan, envelope=envelope, request=request, hypothesis=hypothesis
-    )
-    for case in handoff["plan"]["test_cases"]:
-        if case["capability_id"] == "SQLI_DETECTION":
-            a = case["capability_arguments"]
-            print(
-                f"    hints: dbms={a.get('dbms_hint')} prefix={a.get('injection_prefix')!r} "
-                f"suffix={a.get('injection_suffix')!r} union={a.get('union_columns')}"
-            )
-            break
-
-    # --- 4. Module 3 execution: real sqlmap against the live lab -------------- #
+    # One executor/materializer serves every endpoint - same lab, same auth.
     materializer = InMemoryRequestMaterializer()
     materializer.register_auth("lab-auth", ResolvedAuthContext(headers=dict(AUTH_HEADERS)))
-    handoff["resolved_target"]["auth_ref"] = "lab-auth"
-
     executor = ValidationPlanExecutor(
         authorized_scope=[LAB_URL],
         policy=ExecutionPolicy(),
         materializer=materializer,
     )
-    print("[4] M3 execution: sqlmap against the live lab ...", flush=True)
-    result = await executor.execute_handoff(handoff)
+    ep_path = {e.endpoint_id: e.path for e in request.target_model.endpoints}
 
-    print("\n=== PlanExecutionResult ===")
-    print(f"outcome             : {result.outcome.value}")
-    print(f"stop_reason         : {result.stop_reason}")
-    print(f"dbms_identified     : {result.dbms_identified}")
-    print(f"confirmed_techniques: {[t.value for t in result.confirmed_techniques]}")
-    for case in result.case_results or []:
-        print(f"  - {case.test_case_id} {case.capability_id}: {case.status}")
+    # Plan + run every SQLi hypothesis the lab source yielded, not just one.
+    findings: list[dict] = []
+    for idx, hypothesis in enumerate(sqli, 1):
+        path = ep_path.get(hypothesis.target_endpoint_id or "") or hypothesis.target_endpoint_id
+        print(f"\n[{idx}/{len(sqli)}] {path}", flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            prep = prepare_sql_injection_plan(
+                generation,
+                hypothesis.hypothesis_id,
+                envelope,
+                request,
+                registry=FileTacticRegistry(Path(tmp) / "reg"),
+                author=author,
+                planner=planner,
+                wstg_adapter=RecordedWstgAdapter(WSTG_DIR),
+                safety_policy=enabled_policy(),
+                model_name=model_name,
+            )
+        if prep.status != PlanningStatus.READY or prep.plan is None:
+            print(f"    planning not READY: {prep.status} {[e.code for e in prep.errors]}")
+            continue
+        handoff = build_m3_handoff(
+            prep.plan, envelope=envelope, request=request, hypothesis=hypothesis
+        )
+        handoff["resolved_target"]["auth_ref"] = "lab-auth"
+        for case in handoff["plan"]["test_cases"]:
+            if case["capability_id"] == "SQLI_DETECTION":
+                a = case["capability_arguments"]
+                print(
+                    f"    hints: dbms={a.get('dbms_hint')} prefix={a.get('injection_prefix')!r} "
+                    f"suffix={a.get('injection_suffix')!r} union={a.get('union_columns')}"
+                )
+                break
 
-    sink_obj = next(
-        (s for s in envelope.output.sink_candidates if s.sink_id == hypothesis.sink_ref), None
-    )
-    write_report(
-        report_path,
-        handoff,
-        result,
-        use_llm=use_llm,
-        sink_code=(sink_obj.code_window if sink_obj else None),
-        rationale=hypothesis.rationale,
-    )
-    print(f"\n[report] wrote test cases + sqlmap result to {report_path}")
+        print("    sqlmap ...", flush=True)
+        result = await executor.execute_handoff(handoff)
+        print(f"    => {result.outcome.value} "
+              f"({', '.join(t.value for t in result.confirmed_techniques) or '-'})")
+
+        sink_obj = next(
+            (s for s in envelope.output.sink_candidates if s.sink_id == hypothesis.sink_ref), None
+        )
+        findings.append(
+            {
+                "handoff": handoff,
+                "result": result,
+                "sink_code": sink_obj.code_window if sink_obj else None,
+                "rationale": hypothesis.rationale,
+            }
+        )
+
+    if not findings:
+        print("no plan reached execution")
+        return 1
+    write_report(report_path, findings, use_llm=use_llm, target=LAB_URL)
+    confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
+    print(f"\n[report] {len(findings)} endpoint(s), {confirmed} CONFIRMED -> {report_path}")
     return 0
 
 
