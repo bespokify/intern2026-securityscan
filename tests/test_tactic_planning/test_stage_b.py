@@ -468,3 +468,18 @@ def test_deterministic_plan_carries_no_injection_hints():
     sqli = next(c for c in plan.test_cases if c.capability_id == "SQLI_DETECTION")
     assert "injection_prefix" not in sqli.capability_arguments
     assert "union_columns" not in sqli.capability_arguments
+
+
+def test_dbms_hint_derived_from_sink_rule_when_model_is_silent():
+    # The DBMS binding (env.DB) sits outside the model's code window, but the sink
+    # rule id names it: a Cloudflare D1 rule is SQLite. Code reads that fact.
+    context = planning_context()
+    d1_sink = context.sink.model_copy(
+        update={"rule_id": "cloudflare-workers.tainted-d1-sql-injection"}
+    )
+    context = context.model_copy(update={"sink": d1_sink, "dbms_hint": None})
+
+    plan = _assemble(valid_plan_draft(), context)
+
+    sqli = next(c for c in plan.test_cases if c.capability_id == "SQLI_DETECTION")
+    assert sqli.capability_arguments["dbms_hint"] == "SQLite"

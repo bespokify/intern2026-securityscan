@@ -319,8 +319,10 @@ def prompt_for(context: PlanningContext, *, feedback: Sequence[str] = ()) -> str
         "read (e.g. `SELECT a, b, c` -> 3); otherwise leave it null."
     )
     lines.append(
-        "  - dbms_hint: the DBMS only if the code makes it clear (a D1/SQLite call, a "
-        "pg client); otherwise null. Never a CLI flag or placeholder."
+        "  - dbms_hint: name the DBMS the code reveals. `db.prepare(...)` or `env.DB` "
+        "is Cloudflare D1 -> 'SQLite'; a `sqlite3` import -> 'SQLite'; a `pg` / "
+        "`postgres` client -> 'PostgreSQL'; `mysql` / `mysql2` -> 'MySQL'. Null only "
+        "when no such signal appears. Never a CLI flag or placeholder."
     )
     lines.append(
         "  Leave every hint null when the code does not justify it - a wrong prefix "

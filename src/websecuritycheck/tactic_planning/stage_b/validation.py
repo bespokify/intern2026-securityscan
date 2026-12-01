@@ -113,6 +113,31 @@ def assemble_plan(
     )
 
 
+#: Deterministic DBMS signal carried by a sink rule id, used when neither the
+#: model nor Module 2 named one. The rule name is a fact (e.g. a Cloudflare D1
+#: rule is SQLite under the hood), so code reads it rather than asking the model
+#: to infer a DBMS whose binding sits outside its code window.
+_RULE_DBMS_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("sqlite", "SQLite"),
+    ("d1", "SQLite"),
+    ("postgres", "PostgreSQL"),
+    ("mysql", "MySQL"),
+    ("mssql", "Microsoft SQL Server"),
+    ("oracle", "Oracle"),
+)
+
+
+def _dbms_from_rule(context: PlanningContext) -> str | None:
+    """Infer the DBMS from the sink's rule id, deterministically."""
+    if context.sink is None:
+        return None
+    rule_id = context.sink.rule_id.casefold()
+    for token, dbms in _RULE_DBMS_SIGNALS:
+        if token in rule_id:
+            return dbms
+    return None
+
+
 def _capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -> dict:
     """Derive the per-capability arguments code owns; built as a plain dict so
     assembly never raises - validation catches an inadmissible shape."""
@@ -128,9 +153,9 @@ def _capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -
             "risk_profile": context.safety_policy.risk_profile.value,
             "max_requests": draft_case.max_requests,
             "timeout_seconds": draft_case.timeout_seconds,
-            # Prefer the model's white-box reading of the sink; fall back to the
-            # context hint from Module 2 when the model derived none.
-            "dbms_hint": draft_case.dbms_hint or context.dbms_hint,
+            # Prefer the model's white-box reading of the sink, then Module 2's
+            # context hint, then the DBMS the sink rule id names deterministically.
+            "dbms_hint": draft_case.dbms_hint or context.dbms_hint or _dbms_from_rule(context),
         }
         if draft_case.injection_prefix is not None:
             args["injection_prefix"] = draft_case.injection_prefix
