@@ -135,6 +135,13 @@ class TestCaseDraft(DraftModel):
     evidence_requirements: list[str] = Field(default_factory=list)
     stop_conditions: list[StopCondition] = Field(default_factory=list)
     optional: bool = False
+    # White-box injection context the model reads off the sink code for a
+    # SQLI_DETECTION case: how to break out of / close the query and the UNION
+    # column count. Null on non-SQLi cases and when the code gives no signal.
+    dbms_hint: str | None = None
+    injection_prefix: str | None = None
+    injection_suffix: str | None = None
+    union_columns: int | None = None
 
 
 class TestPlanDraft(DraftModel):

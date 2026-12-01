@@ -409,3 +409,62 @@ def test_planner_prompt_prefers_code_window_over_single_line_snippet():
     assert "LIKE" in prompt  # the query-building line reached the prompt
     # the single-line snippet block is not used when a window is present
     assert "  code:\n" not in prompt
+
+
+def test_planner_prompt_asks_for_injection_context_hints():
+    # P0: the prompt must tell the model to derive prefix/suffix/union from the code.
+    from websecuritycheck.tactic_planning.stage_b.planner import prompt_for
+
+    prompt = prompt_for(planning_context())
+    assert "injection_prefix" in prompt
+    assert "injection_suffix" in prompt
+    assert "union_columns" in prompt
+    # the guidance frames null as the safe default
+    assert "Leave every hint null" in prompt
+
+
+def test_injection_hints_from_draft_flow_into_capability_arguments():
+    # P0: a model-chosen prefix/suffix/union reaches the SQLI_DETECTION args and
+    # passes the capability contract (so it survives to the hand-off and sqlmap).
+    context = planning_context()
+    draft = valid_plan_draft()
+    for case in draft.test_cases:
+        if case.capability_id == "SQLI_DETECTION":
+            case.injection_prefix = "%'))"
+            case.injection_suffix = "-- -"
+            case.union_columns = 3
+            case.dbms_hint = "SQLite"
+            break
+
+    plan = _assemble(draft, context)
+
+    sqli = next(c for c in plan.test_cases if c.capability_id == "SQLI_DETECTION")
+    args = sqli.capability_arguments
+    assert args["injection_prefix"] == "%'))"
+    assert args["injection_suffix"] == "-- -"
+    assert args["union_columns"] == 3
+    assert args["dbms_hint"] == "SQLite"
+    assert validate_capability_arguments("SQLI_DETECTION", args) == []
+
+
+def test_capability_contract_rejects_cli_flag_shaped_injection_prefix():
+    # The planner must not smuggle a CLI flag into sqlmap through a hint.
+    violations = validate_capability_arguments(
+        "SQLI_DETECTION",
+        {
+            "techniques": ["ERROR"],
+            "max_requests": 50,
+            "timeout_seconds": 60,
+            "injection_prefix": "--dump",
+        },
+    )
+    assert violations and "CLI flag" in violations[0]
+
+
+def test_deterministic_plan_carries_no_injection_hints():
+    # With no model reasoning, the args shape is unchanged - hints stay absent.
+    context = planning_context()
+    plan = _assemble(valid_plan_draft(), context)
+    sqli = next(c for c in plan.test_cases if c.capability_id == "SQLI_DETECTION")
+    assert "injection_prefix" not in sqli.capability_arguments
+    assert "union_columns" not in sqli.capability_arguments

@@ -123,13 +123,22 @@ def _capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -
         }
     if draft_case.capability_id == "SQLI_DETECTION":
         techniques = [draft_case.technique.value] if draft_case.technique is not None else []
-        return {
+        args: dict = {
             "techniques": techniques,
             "risk_profile": context.safety_policy.risk_profile.value,
             "max_requests": draft_case.max_requests,
             "timeout_seconds": draft_case.timeout_seconds,
-            "dbms_hint": context.dbms_hint,
+            # Prefer the model's white-box reading of the sink; fall back to the
+            # context hint from Module 2 when the model derived none.
+            "dbms_hint": draft_case.dbms_hint or context.dbms_hint,
         }
+        if draft_case.injection_prefix is not None:
+            args["injection_prefix"] = draft_case.injection_prefix
+        if draft_case.injection_suffix is not None:
+            args["injection_suffix"] = draft_case.injection_suffix
+        if draft_case.union_columns is not None:
+            args["union_columns"] = draft_case.union_columns
+        return args
     return {}
 
 

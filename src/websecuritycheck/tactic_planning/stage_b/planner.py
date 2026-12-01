@@ -300,6 +300,32 @@ def prompt_for(context: PlanningContext, *, feedback: Sequence[str] = ()) -> str
         "cases, a short purpose, dependency positions, request budgets within the "
         "ceilings, expected signals, and typed stop conditions."
     )
+    lines.append("")
+    lines.append(
+        "For a SQLI_DETECTION case, read the sink code above and set the injection "
+        "context so the tool breaks out of the exact query, instead of guessing:"
+    )
+    lines.append(
+        "  - injection_prefix: what closes the quoting/parentheses around the value. "
+        "A value inside `LIKE '%<v>%'` within `((...))` needs prefix `%'))` ; a bare "
+        "`id = <v>` numeric context needs none."
+    )
+    lines.append(
+        "  - injection_suffix: what comments out the rest of the statement, usually "
+        "`-- -` (note the trailing space)."
+    )
+    lines.append(
+        "  - union_columns: the column count only when the sink is a SELECT you can "
+        "read (e.g. `SELECT a, b, c` -> 3); otherwise leave it null."
+    )
+    lines.append(
+        "  - dbms_hint: the DBMS only if the code makes it clear (a D1/SQLite call, a "
+        "pg client); otherwise null. Never a CLI flag or placeholder."
+    )
+    lines.append(
+        "  Leave every hint null when the code does not justify it - a wrong prefix "
+        "is worse than none. These apply only to SQLI_DETECTION cases."
+    )
     if feedback:
         lines.append("")
         lines.append("Your previous plan was rejected by deterministic validation:")
