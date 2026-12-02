@@ -167,6 +167,7 @@ _LDAP_XPATH_SANITIZER_FUNCS = frozenset(
     {"escape_filter_chars", "escape_dn_chars", "escape_rdn", "escape_bytes"}
 )
 _CMDI_SANITIZER_FUNCS = frozenset({"quote"})
+_HEADER_SINK_METHODS = frozenset({"setHeader", "header", "set", "append", "redirect", "writeHead"})
 _SAFE_FILE_LIMIT_BYTES = 1_000_000
 
 
@@ -210,6 +211,9 @@ SINK_TAINT_SPECS: dict[SinkKind, SinkTaintSpec] = {
     SinkKind.LDAP_OR_XPATH: SinkTaintSpec(
         sink_methods=_LDAP_XPATH_SINK_METHODS,
         sanitizers=_LDAP_XPATH_SANITIZER_FUNCS,
+    ),
+    SinkKind.HEADER_OUTPUT: SinkTaintSpec(
+        sink_methods=_HEADER_SINK_METHODS,
     ),
 }
 

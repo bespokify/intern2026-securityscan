@@ -1116,3 +1116,23 @@ def test_reviewed_cloudflare_ruleset_entry_syncs_cwe94_and_cwe95():
     assert CweId("CWE-94") in code_inj.cwe_ids
     assert CweId("CWE-95") in code_inj.cwe_ids
 
+
+def test_subtype_to_category_and_sink_cwes_cover_code_and_crlf_injection() -> None:
+    from websecuritycheck.analysis.correlation.policy import (
+        SINK_KIND_INJECTION_CWES,
+        SUBTYPE_TO_CATEGORY,
+    )
+    from websecuritycheck.domain.analysis_models import SinkKind, VulnerabilityCategory
+
+    assert DEFAULT_CORRELATION_TRUST_POLICY.approved_rulesets == ()
+    assert set(SUBTYPE_TO_CATEGORY.keys()) == set(InjectionSubtype)
+    assert all(cat is not None for cat in SUBTYPE_TO_CATEGORY.values())
+    assert SUBTYPE_TO_CATEGORY[InjectionSubtype.CODE_INJECTION] == (
+        VulnerabilityCategory.CODE_INJECTION
+    )
+    assert SUBTYPE_TO_CATEGORY[InjectionSubtype.CRLF_INJECTION] == (
+        VulnerabilityCategory.CRLF_INJECTION
+    )
+    assert "CWE-88" in SINK_KIND_INJECTION_CWES[SinkKind.OS_COMMAND]
+    assert SINK_KIND_INJECTION_CWES[SinkKind.HEADER_OUTPUT] == frozenset({"CWE-93", "CWE-113"})
+

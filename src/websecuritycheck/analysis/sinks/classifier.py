@@ -1,4 +1,4 @@
-"""CWE taxonomy, non-sink filtering, and 9-tier SinkKind classifier."""
+"""CWE taxonomy, non-sink filtering, and 10-tier SinkKind classifier."""
 
 from __future__ import annotations
 
@@ -48,11 +48,15 @@ _SINK_CWES = frozenset(
         "CWE-88",
         "CWE-89",
         "CWE-90",
+        "CWE-91",
+        "CWE-93",
         "CWE-94",
         "CWE-95",
         "CWE-96",
+        "CWE-113",
         "CWE-564",
         "CWE-643",
+        "CWE-917",
         "CWE-943",
         "CWE-1336",
     }
@@ -151,13 +155,14 @@ _CLASSIFICATION_TIERS: tuple[tuple[SinkKind, frozenset[str], tuple[str, ...]], .
     ),
     (
         SinkKind.LDAP_OR_XPATH,
-        frozenset({"CWE-90", "CWE-643"}),
+        frozenset({"CWE-90", "CWE-91", "CWE-643"}),
         (
             "ldap-injection",
             "ldap-query",
             "ldap-search",
             "xpath-injection",
             "xpath-query",
+            "xml-injection",
         ),
     ),
     (
@@ -219,7 +224,7 @@ _CLASSIFICATION_TIERS: tuple[tuple[SinkKind, frozenset[str], tuple[str, ...]], .
     ),
     (
         SinkKind.CODE_EVAL,
-        frozenset({"CWE-94", "CWE-95", "CWE-96"}),
+        frozenset({"CWE-94", "CWE-95", "CWE-96", "CWE-917"}),
         (
             "code-injection",
             "eval-injection",
@@ -259,6 +264,16 @@ _CLASSIFICATION_TIERS: tuple[tuple[SinkKind, frozenset[str], tuple[str, ...]], .
             "document-write-xss",
         ),
     ),
+    (
+        SinkKind.HEADER_OUTPUT,
+        frozenset({"CWE-93", "CWE-113"}),
+        (
+            "crlf-injection",
+            "header-injection",
+            "http-response-splitting",
+            "response-splitting",
+        ),
+    ),
 )
 
 
@@ -268,7 +283,7 @@ def classify_sink_kind(
     *,
     has_taint_trace: bool = False,
 ) -> tuple[SinkKind | None, list[CweId], str | None]:
-    """Classify a finding into a supported SinkKind using strict 9-tier priority."""
+    """Classify a finding into a supported SinkKind using strict 10-tier priority."""
     non_sink, reason = is_non_sink_finding(rule_id, metadata, has_taint_trace=has_taint_trace)
     if non_sink:
         return None, [], reason

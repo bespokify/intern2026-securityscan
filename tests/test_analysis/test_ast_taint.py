@@ -927,3 +927,11 @@ def test_accessor_grammar_supports_fastapi_request_alias_and_dom() -> None:
     assert acc_dom.resolution == AccessorResolution.RESOLVED
     assert acc_dom.parameter_name == "hash"
     assert InputLocation.DOM in acc_dom.locations
+
+
+def test_header_output_sink_taint_spec_registered_without_naive_sanitizers() -> None:
+    from websecuritycheck.analysis.ast_taint.models import SINK_TAINT_SPECS
+
+    spec = SINK_TAINT_SPECS[SinkKind.HEADER_OUTPUT]
+    assert {"setHeader", "header", "redirect"}.issubset(spec.sink_methods)
+    assert spec.sanitizers == frozenset()
