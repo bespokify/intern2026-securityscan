@@ -1090,16 +1090,16 @@ def trace_intraprocedural_sink_taint(
     route_path: str | None = None,
 ) -> AstTaintTraceResult:
     """Run intra-procedural (+ 1-hop helper) AST backward slicing for a JS/TS or Python sink."""
-    resolved = _resolve_repo_file(repo_root, file_path)
+    norm_file_path = posixpath.normpath(file_path.replace("\\", "/")).lstrip("./")
+    resolved = _resolve_repo_file(repo_root, norm_file_path)
     if resolved is None:
         return AstTaintTraceResult(
-            file_path=file_path,
+            file_path=norm_file_path,
             sink_line=sink_line,
             sink_kind=sink_kind,
         )
 
     root_resolved = Path(repo_root).resolve()
-    norm_file_path = posixpath.normpath(file_path.replace("\\", "/")).lstrip("./")
     suffix = resolved.suffix.lower()
     if suffix in _JS_SUFFIXES or suffix in _TS_SUFFIXES:
         try:
