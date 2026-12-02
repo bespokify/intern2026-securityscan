@@ -17,12 +17,34 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from enum import StrEnum
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from ..domain.enums import InputLocation
 from ..domain.models import StrictModel
+
+#: Injection-hint bounds, kept identical to the Module 3 SQLI_DETECTION input
+#: (websecuritycheck.validation.models) so a hint the planner may choose is one
+#: the executor will accept.
+_MAX_INJECTION_HINT_LENGTH = 64
+_CLI_FLAG_LIKE_RE = re.compile(r"^\s*-+[A-Za-z]")
+
+
+def _validate_injection_affix(value: str | None) -> str | None:
+    """Guard a planner-chosen prefix/suffix: no control chars, no CLI-flag shape."""
+    if value is None or value == "":
+        return None
+    if len(value) > _MAX_INJECTION_HINT_LENGTH:
+        raise ValueError(
+            f"injection prefix/suffix must be at most {_MAX_INJECTION_HINT_LENGTH} characters"
+        )
+    if any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise ValueError("injection prefix/suffix must not contain control characters")
+    if _CLI_FLAG_LIKE_RE.match(value):
+        raise ValueError("injection prefix/suffix must not look like a CLI flag")
+    return value
 
 CONTRACT_VERSION = "1.0"
 
@@ -153,6 +175,16 @@ class SqliDetectionArgs(StrictModel):
     max_requests: int = Field(ge=1)
     timeout_seconds: int = Field(ge=1)
     dbms_hint: str | None = None
+    #: White-box injection context the planner reads off the sink code and the
+    #: executor forwards to sqlmap: how to break out of the query (prefix),
+    #: close it (suffix), and the UNION column count when the sink is a SELECT.
+    injection_prefix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    injection_suffix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    union_columns: int | None = Field(default=None, ge=1, le=20)
+
+    _check_affix = field_validator("injection_prefix", "injection_suffix")(
+        staticmethod(_validate_injection_affix)
+    )
 
     @model_validator(mode="after")
     def techniques_unique(self) -> SqliDetectionArgs:
@@ -173,6 +205,9 @@ class SqliDetectionInput(StrictModel):
     max_requests: int = Field(ge=1)
     timeout_seconds: int = Field(ge=1)
     dbms_hint: str | None = None
+    injection_prefix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    injection_suffix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    union_columns: int | None = Field(default=None, ge=1, le=20)
 
 
 class DetectionProof(StrictModel):

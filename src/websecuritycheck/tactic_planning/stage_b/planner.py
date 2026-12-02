@@ -300,6 +300,36 @@ def prompt_for(context: PlanningContext, *, feedback: Sequence[str] = ()) -> str
         "cases, a short purpose, dependency positions, request budgets within the "
         "ceilings, expected signals, and typed stop conditions."
     )
+    lines.append("")
+    lines.append(
+        "For a SQLI_DETECTION case, read the sink code above and set the injection "
+        "context so the tool breaks out of the exact query, instead of guessing:"
+    )
+    lines.append(
+        "  - injection_prefix: close exactly what wraps the value in the code, no "
+        "more. Count the real brackets: `LIKE '%<v>%'` with no parentheses -> `%'` ; "
+        "only if the condition is itself wrapped, e.g. `((... LIKE '%<v>%'))`, add one "
+        "`)` per opening paren -> `%'))`. A bare numeric `id = <v>` needs none. Never "
+        "add a parenthesis the code does not show."
+    )
+    lines.append(
+        "  - injection_suffix: what comments out the rest of the statement, usually "
+        "`-- -` (note the trailing space)."
+    )
+    lines.append(
+        "  - union_columns: the column count only when the sink is a SELECT you can "
+        "read (e.g. `SELECT a, b, c` -> 3); otherwise leave it null."
+    )
+    lines.append(
+        "  - dbms_hint: name the DBMS the code reveals. `db.prepare(...)` or `env.DB` "
+        "is Cloudflare D1 -> 'SQLite'; a `sqlite3` import -> 'SQLite'; a `pg` / "
+        "`postgres` client -> 'PostgreSQL'; `mysql` / `mysql2` -> 'MySQL'. Null only "
+        "when no such signal appears. Never a CLI flag or placeholder."
+    )
+    lines.append(
+        "  Leave every hint null when the code does not justify it - a wrong prefix "
+        "is worse than none. These apply only to SQLI_DETECTION cases."
+    )
     if feedback:
         lines.append("")
         lines.append("Your previous plan was rejected by deterministic validation:")
