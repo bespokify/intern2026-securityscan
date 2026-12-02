@@ -1136,3 +1136,159 @@ def test_subtype_to_category_and_sink_cwes_cover_code_and_crlf_injection() -> No
     assert "CWE-88" in SINK_KIND_INJECTION_CWES[SinkKind.OS_COMMAND]
     assert SINK_KIND_INJECTION_CWES[SinkKind.HEADER_OUTPUT] == frozenset({"CWE-93", "CWE-113"})
 
+
+def test_source_code_seeded_endpoint_and_input_apply_medium_cap_and_rationale() -> None:
+    from websecuritycheck.domain.enums import DiscoverySource
+
+    rule_id = "python.sqlalchemy.security.audit.sqli.raw-sql"
+    ruleset_sha = "c" * 64
+    rev = "git-rev-1234"
+
+    # Case 1: VERIFIED INPUT_SINK on SOURCE_CODE-only endpoint -> capped <= MEDIUM
+    req_base = _make_correlation_request(source_repo_path="C:/repo")
+    ep0 = req_base.target_model.endpoints[0]
+    ep_src = ep0.model_copy(update={"discovery_sources": [DiscoverySource.SOURCE_CODE]})
+    rb_evd, _, rb_ref = make_route_binding_artifact(
+        endpoint_id=ep_src.endpoint_id,
+        path=ep_src.path,
+        method=ep_src.method,
+        file_path="app/views.py",
+        start_line=1,
+        end_line=50,
+        evidence_id="EVD-901",
+        source_revision=rev,
+        source_repository_ref="C:/repo",
+        execution_ref="EXEC-002",
+    )
+    req_src = req_base.model_copy(
+        update={
+            "target_model": req_base.target_model.model_copy(update={"endpoints": [ep_src]}),
+            "evidence_records": [*req_base.evidence_records, rb_evd],
+        }
+    )
+    policy = make_test_trust_policy(rule_ids=[rule_id], ruleset_sha256=ruleset_sha)
+    inp_res = extract_input_candidates(req_src)
+
+    taint_finding = make_taint_opengrep_finding(
+        rule_id=rule_id,
+        file="app/views.py",
+        start_line=25,
+        source_file="app/views.py",
+        source_line=12,
+        source_snippet="request.args.get('sort_by')",
+        sink_snippet="cursor.execute(sql)",
+    )
+    taint_env = make_opengrep_envelope([taint_finding], path="C:/repo")
+    sink_res = extract_sink_candidates(
+        req_src,
+        taint_env,
+        existing_evidence_ids={str(e.evidence_id) for e in req_src.evidence_records},
+    )
+    snk_evd = sink_res.analysis_evidence_records[0]
+    sink_res = sink_res.model_copy(
+        update={
+            "analysis_evidence_records": [
+                snk_evd.model_copy(
+                    update={
+                        "execution_ref": Id("EXEC-001"),
+                        "provenance": {
+                            **snk_evd.provenance,
+                            "ruleset_sha256": ruleset_sha,
+                            "source_repository_ref": "C:/repo",
+                            "source_revision": rev,
+                        },
+                    }
+                )
+            ]
+        }
+    )
+
+    cor_verified = correlate_evidence(
+        req_src,
+        input_result=inp_res,
+        sink_result=sink_res,
+        route_binding_artifacts=[rb_ref],
+        trust_policy=policy,
+    )
+    assert len(cor_verified.records) == 1
+    rec_v = cor_verified.records[0]
+    assert rec_v.kind == CorrelationKind.INPUT_SINK
+    assert rec_v.status == CorrelationStatus.VERIFIED
+    assert rec_v.confidence == ConfidenceLevel.MEDIUM
+    assert "SOURCE_CODE_SEEDED_CAP" in rec_v.confidence_caps_applied
+    assert "SOURCE_CODE_SEEDED_CAP" in rec_v.rationale
+
+    # Case 2: PARTIAL ENDPOINT_SINK (base LOW, no dataflow trace) on SOURCE_CODE-only endpoint
+    # must STILL carry SOURCE_CODE_SEEDED_CAP in confidence_caps_applied and rationale.
+    untainted_env = make_opengrep_envelope(
+        [
+            make_opengrep_finding(
+                rule_id=rule_id,
+                file="app/views.py",
+                start_line=25,
+                severity="WARNING",
+            )
+        ],
+        path="C:/repo",
+    )
+    sink_res_partial = extract_sink_candidates(
+        req_src,
+        untainted_env,
+        existing_evidence_ids={str(e.evidence_id) for e in req_src.evidence_records},
+    )
+    snk_p_evd = sink_res_partial.analysis_evidence_records[0]
+    sink_res_partial = sink_res_partial.model_copy(
+        update={
+            "analysis_evidence_records": [
+                snk_p_evd.model_copy(
+                    update={
+                        "execution_ref": Id("EXEC-001"),
+                        "provenance": {
+                            **snk_p_evd.provenance,
+                            "ruleset_sha256": ruleset_sha,
+                            "source_repository_ref": "C:/repo",
+                            "source_revision": rev,
+                        },
+                    }
+                )
+            ]
+        }
+    )
+    cor_partial = correlate_evidence(
+        req_src,
+        input_result=inp_res,
+        sink_result=sink_res_partial,
+        route_binding_artifacts=[rb_ref],
+        trust_policy=policy,
+    )
+    assert len(cor_partial.records) == 1
+    rec_p = cor_partial.records[0]
+    assert rec_p.kind == CorrelationKind.ENDPOINT_SINK
+    assert rec_p.confidence == ConfidenceLevel.LOW
+    assert "SOURCE_CODE_SEEDED_CAP" in rec_p.confidence_caps_applied
+    assert "SOURCE_CODE_SEEDED_CAP" in rec_p.rationale
+
+    # Case 3: Mixed [BROWSER, SOURCE_CODE] endpoint must NOT receive SOURCE_CODE_SEEDED_CAP.
+    ep_mixed = ep0.model_copy(
+        update={"discovery_sources": [DiscoverySource.BROWSER, DiscoverySource.SOURCE_CODE]}
+    )
+    req_mixed = req_base.model_copy(
+        update={
+            "target_model": req_base.target_model.model_copy(update={"endpoints": [ep_mixed]}),
+            "evidence_records": [*req_base.evidence_records, rb_evd],
+        }
+    )
+    inp_mixed = extract_input_candidates(req_mixed)
+    cor_mixed = correlate_evidence(
+        req_mixed,
+        input_result=inp_mixed,
+        sink_result=sink_res,
+        route_binding_artifacts=[rb_ref],
+        trust_policy=policy,
+    )
+    assert len(cor_mixed.records) == 1
+    rec_m = cor_mixed.records[0]
+    assert "SOURCE_CODE_SEEDED_CAP" not in rec_m.confidence_caps_applied
+    assert "SOURCE_CODE_SEEDED_CAP" not in rec_m.rationale
+
+

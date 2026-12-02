@@ -294,3 +294,169 @@ async def test_layer6_openapi_and_browser_reject_crlf_headers():
             extra_headers={"Authorization": "Bearer x\nInjected: 1"},
         )
     assert exc_br.value.code == "E_INVALID_ARGUMENT"
+
+
+def _init_git_repo(repo_dir) -> str:
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo_dir, check=True)
+    rev = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo_dir, check=True, capture_output=True, text=True
+    )
+    return rev.stdout.strip()
+
+
+@async_test
+async def test_run_module2_include_source_routes_false_vs_true():
+    import tempfile
+    from pathlib import Path
+
+    from test_analysis.fixtures import make_endpoint, make_evidence_record
+
+    from websecuritycheck.analysis import REVIEWED_STATIC_ROUTE_PRODUCER
+    from websecuritycheck.domain.analysis_models import (
+        ConfidenceLevel,
+        validate_module2_handoff,
+    )
+    from websecuritycheck.domain.enums import DiscoverySource, InputLocation, TestingMode
+    from websecuritycheck.domain.models import Id, ObservedParameter, TargetModel
+
+    with tempfile.TemporaryDirectory(prefix="m2_pipe_srs_") as td:
+        repo = Path(td).resolve()
+        (repo / "app.js").write_text(
+            """const express = require("express");
+const app = express();
+app.get("/crawled", (req, res) => {
+  const q = req.query.q;
+  db.query("SELECT * FROM a WHERE x = '" + q + "'");
+});
+app.get("/hidden-admin", (req, res) => {
+  const q = req.query.q;
+  db.query("SELECT * FROM b WHERE x = '" + q + "'");
+});
+""",
+            encoding="utf-8",
+        )
+        rev = _init_git_repo(repo)
+        ruleset_sha = "d" * 64
+        rule_id = "websec.js.a05.sqli"
+
+        evd = make_evidence_record("EVD-001")
+        ep_crawled = make_endpoint(
+            origin="https://shop.lab.local",
+            path="/crawled",
+            method="GET",
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            observed_parameters=[
+                ObservedParameter(
+                    name="q", location=InputLocation.QUERY, evidence_refs=[Id("EVD-001")]
+                )
+            ],
+            evidence_refs=["EVD-001"],
+        )
+        req = Module2AnalysisRequest(
+            target_model=TargetModel(
+                target_id="TGT-001",
+                assessment_id="ASM-001",
+                last_updated=evd.captured_at,
+                scope_rules=make_scope_rules(
+                    testing_mode=TestingMode.WHITEBOX,
+                    source_repository_ref=str(repo),
+                ),
+                endpoints=[ep_crawled],
+            ),
+            evidence_records=[evd],
+            source_repo_path=str(repo),
+        )
+
+        findings = [
+            make_taint_opengrep_finding(
+                rule_id=rule_id,
+                file="app.js",
+                start_line=5,
+                source_file="app.js",
+                source_line=4,
+                source_snippet="req.query.q",
+                sink_snippet='db.query("SELECT * FROM a")',
+            ),
+            make_taint_opengrep_finding(
+                rule_id=rule_id,
+                file="app.js",
+                start_line=9,
+                source_file="app.js",
+                source_line=8,
+                source_snippet="req.query.q",
+                sink_snippet='db.query("SELECT * FROM b")',
+            ),
+        ]
+        payload = make_opengrep_envelope(findings, path=str(repo))
+        payload["data"].update(
+            {
+                "ruleset_sha256": ruleset_sha,
+                "source_revision": rev,
+                "source_repository_ref": str(repo),
+                "execution_ref": "EXEC-001",
+            }
+        )
+        policy = make_test_trust_policy(
+            rule_ids=[rule_id], ruleset_sha256=ruleset_sha
+        ).model_copy(update={"trusted_route_producers": (REVIEWED_STATIC_ROUTE_PRODUCER,)})
+
+        # Default include_source_routes=False: only /crawled correlates
+        env_off = await run_module2(req, trust_policy=policy, opengrep_payload=payload)
+        assert len(env_off.correlation.records) == 1
+        assert env_off.correlation.records[0].endpoint_id == ep_crawled.endpoint_id
+
+        # Opt-in include_source_routes=True: both /crawled and /hidden-admin correlate
+        env_on = await run_module2(
+            req,
+            trust_policy=policy,
+            opengrep_payload=payload,
+            include_source_routes=True,
+        )
+        assert len(env_on.correlation.records) == 2
+        by_ep = {rec.endpoint_id: rec for rec in env_on.correlation.records}
+        crawled_rec = by_ep[ep_crawled.endpoint_id]
+        hidden_rec = next(r for eid, r in by_ep.items() if eid != ep_crawled.endpoint_id)
+
+        assert "SOURCE_CODE_SEEDED_CAP" not in crawled_rec.confidence_caps_applied
+        assert hidden_rec.confidence in {ConfidenceLevel.LOW, ConfidenceLevel.MEDIUM}
+        assert "SOURCE_CODE_SEEDED_CAP" in hidden_rec.confidence_caps_applied
+        assert "SOURCE_CODE_SEEDED_CAP" in hidden_rec.rationale
+
+        # Idempotent double-seeding across collect_m1_with_diagnostics + run_module2
+        steps = [
+            ReconStep(
+                "probe_http",
+                "HTTPProbeResult",
+                "https://shop.lab.local/crawled?q=1",
+                lambda: _probe("https://shop.lab.local/crawled?q=1"),
+            )
+        ]
+        collected = await collect_m1_with_diagnostics(
+            make_scope_rules(
+                assessment_id="ASM-001",
+                testing_mode=TestingMode.WHITEBOX,
+                source_repository_ref=str(repo),
+            ),
+            steps,
+            source_repo_path=str(repo),
+            include_source_routes=True,
+        )
+        seeded_paths = {ep.path for ep in collected.request.target_model.endpoints}
+        assert "/hidden-admin" in seeded_paths
+        ep_count_before = len(collected.request.target_model.endpoints)
+        env_double = await run_module2(
+            collected.request,
+            trust_policy=policy,
+            opengrep_payload=payload,
+            include_source_routes=True,
+        )
+        validate_module2_handoff(env_double.output, collected.request)
+        assert len(collected.request.target_model.endpoints) == ep_count_before
+        assert len(env_double.correlation.records) == 2
+

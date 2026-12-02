@@ -437,6 +437,59 @@ def _js_find_helper_call_sites(
     return sites
 
 
+def _js_find_local_function(
+    root_node: Any,
+    fn_name: str,
+    content_bytes: bytes,
+) -> tuple[Any, list[str]] | None:
+    """Find a module-scoped function definition by `fn_name` and return `(node, params)`."""
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in {
+            "function_declaration",
+            "generator_function_declaration",
+            "function_expression",
+            "arrow_function",
+        }:
+            name, params = _js_extract_fn_name_and_params(node, content_bytes)
+            if name == fn_name:
+                return node, params
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return None
+
+
+def _js_find_return_exprs(fn_node: Any, content_bytes: bytes) -> list[tuple[int, Any]]:
+    """Collect (line, expr_node) pairs returned by `fn_node` (skipping nested functions)."""
+    body = fn_node.child_by_field_name("body")
+    if body is None:
+        return []
+    if body.type != "statement_block":
+        return [(_js_lines(body, content_bytes)[0], body)]
+
+    nested_types = {
+        "function_declaration",
+        "function_expression",
+        "arrow_function",
+        "method_definition",
+        "generator_function_declaration",
+    }
+    returns: list[tuple[int, Any]] = []
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node is not body and node.type in nested_types:
+            continue
+        if node.type == "return_statement" and node.named_children:
+            expr = node.named_children[0]
+            returns.append((_js_lines(expr, content_bytes)[0], expr))
+            continue
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return returns
+
+
 def _js_find_sink_call(
     root_node: Any,
     content_bytes: bytes,
@@ -531,6 +584,8 @@ __all__ = [
     "_js_collect_active_defs_and_guards",
     "_js_extract_fn_name_and_params",
     "_js_find_helper_call_sites",
+    "_js_find_local_function",
+    "_js_find_return_exprs",
     "_js_find_scopes",
     "_js_find_sink_call",
     "_js_is_static_expr",

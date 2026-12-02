@@ -31,7 +31,7 @@ from .analysis.correlation import (
 from .analysis.cve import extract_cve_candidates
 from .analysis.inputs import extract_input_candidates
 from .analysis.opengrep_adapter import AsyncSourceAnalysisPort
-from .analysis.route_binding import extract_route_bindings
+from .analysis.route_binding import extract_route_bindings, seed_source_routes
 from .analysis.sinks import aextract_sink_candidates
 from .domain import (
     ArtifactManifest,
@@ -177,6 +177,7 @@ async def collect_m1_with_diagnostics(
     target_id: str = "TGT-001",
     source_repo_path: str | None = None,
     allocator: RecordIdAllocator | None = None,
+    include_source_routes: bool = False,
 ) -> M1CollectionResult:
     """Run recon `steps`, folding results into one `Module2AnalysisRequest` with diagnostics."""
     allocator = allocator or RecordIdAllocator()
@@ -256,6 +257,13 @@ async def collect_m1_with_diagnostics(
         evidence_records=evidence,
         source_repo_path=source_repo_path,
     )
+    if include_source_routes:
+        seed_res = seed_source_routes(request, evidence_allocator=allocator)
+        request = seed_res.seeded_request
+        for item in seed_res.warnings:
+            if item not in seen_warnings:
+                seen_warnings.add(item)
+                warnings.append(item)
     return M1CollectionResult(
         request=request,
         step_diagnostics=tuple(diagnostics),
@@ -270,6 +278,7 @@ async def collect_m1(
     target_id: str = "TGT-001",
     source_repo_path: str | None = None,
     allocator: RecordIdAllocator | None = None,
+    include_source_routes: bool = False,
 ) -> Module2AnalysisRequest:
     """Run recon `steps` and fold each result into one `Module2AnalysisRequest`.
 
@@ -289,6 +298,7 @@ async def collect_m1(
         target_id=target_id,
         source_repo_path=source_repo_path,
         allocator=allocator,
+        include_source_routes=include_source_routes,
     )
     return collected.request
 
@@ -299,6 +309,7 @@ async def run_module2(
     trust_policy: CorrelationTrustPolicy,
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
+    include_source_routes: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run the Module 2 analysis pipeline over `request` and seal the envelope.
 
@@ -307,30 +318,47 @@ async def run_module2(
     reads source either from a live `analyzer` (Opengrep) or from a pre-captured
     `opengrep_payload` - the latter is what makes this testable offline.
 
+    When `include_source_routes=True` (opt-in, default `False`), uncrawled routes
+    from authorized source code are seeded into `TargetModel.endpoints` with
+    `DiscoverySource.SOURCE_CODE` before input/route extraction and capped at
+    `<= MEDIUM` confidence (`SOURCE_CODE_SEEDED_CAP`) during correlation.
+
     `validate_module2_handoff` runs before the envelope is built: every ID the
     output references is checked back against the request, failing closed.
     """
-    input_result = extract_input_candidates(request)
-    cve_result = extract_cve_candidates(request)
+    effective_request = request
+    seed_limitations: tuple[str, ...] = ()
+    seed_warnings: tuple[str, ...] = ()
+    if include_source_routes:
+        seed_res = seed_source_routes(request)
+        effective_request = seed_res.seeded_request
+        seed_limitations = seed_res.limitations
+        seed_warnings = seed_res.warnings
+
+    input_result = extract_input_candidates(effective_request)
+    cve_result = extract_cve_candidates(effective_request)
     sink_result = await aextract_sink_candidates(
-        request,
+        effective_request,
         analyzer=analyzer,
         opengrep_payload=opengrep_payload,
-        existing_evidence_ids={item.evidence_id for item in request.evidence_records},
+        existing_evidence_ids={item.evidence_id for item in effective_request.evidence_records},
     )
     route_result = extract_route_bindings(
-        request,
+        effective_request,
         existing_evidence_ids={
             item.evidence_id
-            for item in [*request.evidence_records, *sink_result.analysis_evidence_records]
+            for item in [
+                *effective_request.evidence_records,
+                *sink_result.analysis_evidence_records,
+            ]
         },
     )
     # Route-binding evidence is itself analysis evidence; correlation must see
     # it among the request's records to ground an ENDPOINT_SINK relation.
-    request_with_routes = request.model_copy(
+    request_with_routes = effective_request.model_copy(
         update={
             "evidence_records": [
-                *request.evidence_records,
+                *effective_request.evidence_records,
                 *route_result.analysis_evidence_records,
             ]
         }
@@ -347,6 +375,7 @@ async def run_module2(
 
     limitations = sorted(
         {
+            *seed_limitations,
             *input_result.limitations,
             *sink_result.limitations,
             *cve_result.limitations,
@@ -356,6 +385,7 @@ async def run_module2(
     )
     warnings = sorted(
         {
+            *seed_warnings,
             *input_result.warnings,
             *sink_result.warnings,
             *getattr(cve_result, "warnings", ()),
@@ -365,8 +395,8 @@ async def run_module2(
     )
 
     output = Module2Output(
-        assessment_id=request.target_model.assessment_id,
-        target_id=request.target_model.target_id,
+        assessment_id=effective_request.target_model.assessment_id,
+        target_id=effective_request.target_model.target_id,
         generated_at=datetime.now(UTC),
         analysis_evidence_records=[
             *sink_result.analysis_evidence_records,
@@ -379,11 +409,11 @@ async def run_module2(
         limitations=limitations,
         warnings=warnings,
     )
-    validate_module2_handoff(output, request)
+    validate_module2_handoff(output, effective_request)
     return build_correlation_envelope(
         output,
         correlation,
-        request,
+        effective_request,
         expected_trust_policy_fingerprint=trust_policy.fingerprint,
     )
 
@@ -397,6 +427,7 @@ async def run_pipeline(
     target_id: str = "TGT-001",
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
+    include_source_routes: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run M1 recon then M2 analysis end to end, returning the sealed envelope."""
     request = await collect_m1(
@@ -404,12 +435,14 @@ async def run_pipeline(
         steps,
         target_id=target_id,
         source_repo_path=source_repo_path,
+        include_source_routes=include_source_routes,
     )
     return await run_module2(
         request,
         trust_policy=trust_policy,
         analyzer=analyzer,
         opengrep_payload=opengrep_payload,
+        include_source_routes=include_source_routes,
     )
 
 

@@ -110,7 +110,9 @@ from .route_binding import (
     REVIEWED_STATIC_ROUTE_PRODUCER,
     STATIC_ROUTE_PRODUCER_ID,
     RouteBindingExtractionResult,
+    SourceRouteSeedingResult,
     extract_route_bindings,
+    seed_source_routes,
 )
 from .sinks import (
     SinkCorrelationMetadata,
@@ -195,6 +197,7 @@ __all__ = [
     "RuleProvenanceStatus",
     "SinkCorrelationMetadata",
     "SinkExtractionResult",
+    "SourceRouteSeedingResult",
     "SourceSnapshotInfo",
     "TaintSourceAccessor",
     "TrustedInjectionClassification",
@@ -229,6 +232,7 @@ __all__ = [
     "parse_taint_source_accessor",
     "resolve_source_snapshot",
     "sanitize_sink_text",
+    "seed_source_routes",
     "sink_identity_key",
     "trace_intraprocedural_sink_taint",
     "validate_offline_ruleset_path",
