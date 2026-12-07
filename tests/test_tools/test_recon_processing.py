@@ -581,3 +581,190 @@ def test_observation_dispatch_handles_known_and_custom_result_types():
     assert len(custom_fallback.observation_records) == 1
     assert custom_fallback.observation_records[0].source_type is ObservationSource.ZAP
 
+
+def test_browser_form_normalization_preserves_hidden_textarea_select_and_locations():
+    result = process_tool_result(
+        _execution(
+            {
+                "final_url": "https://example.com/",
+                "forms": [
+                    {
+                        "page_url": "https://example.com/search",
+                        "action": "/search",
+                        "method": "GET",
+                        "controls": [
+                            {"name": "q", "type": "text", "required": True, "disabled": False},
+                            {"name": "csrf", "type": "hidden", "required": False},
+                            {"name": "sort", "type": "select-one", "required": False},
+                        ],
+                    },
+                    {
+                        "page_url": "https://example.com/profile",
+                        "action": "/profile/update",
+                        "method": "POST",
+                        "controls": [
+                            {"name": "user", "type": "text", "required": True, "disabled": False},
+                            {"name": "role", "type": "hidden", "required": False},
+                            {"name": "bio", "type": "textarea", "required": False},
+                        ],
+                    },
+                    {
+                        "page_url": "https://example.com/upload",
+                        "action": "/upload",
+                        "method": "POST",
+                        "enctype": "multipart/form-data",
+                        "inputs": [
+                            {"name": "avatar", "type": "file", "required": True, "disabled": False},
+                            {"name": "token", "type": "hidden", "required": False},
+                        ],
+                    },
+                ],
+            }
+        ).model_copy(update={"result_type": "BROWSER_FLOW"})
+    )
+
+    by_key = {(ep.origin, ep.path, ep.method): ep for ep in result.updated_target_model.endpoints}
+
+    get_ep = by_key[("https://example.com", "/search", "GET")]
+    assert {(p.name, p.location) for p in get_ep.observed_parameters} == {
+        ("q", InputLocation.QUERY),
+        ("csrf", InputLocation.QUERY),
+        ("sort", InputLocation.QUERY),
+    }
+
+    post_ep = by_key[("https://example.com", "/profile/update", "POST")]
+    assert {(p.name, p.location) for p in post_ep.observed_parameters} == {
+        ("user", InputLocation.FORM),
+        ("role", InputLocation.FORM),
+        ("bio", InputLocation.FORM),
+    }
+
+    multipart_ep = by_key[("https://example.com", "/upload", "POST")]
+    assert {(p.name, p.location) for p in multipart_ep.observed_parameters} == {
+        ("avatar", InputLocation.MULTIPART),
+        ("token", InputLocation.MULTIPART),
+    }
+
+
+def test_js_bundle_surface_result_produces_canonical_endpoints_and_parameters():
+    execution = _execution(
+        {
+            "origin": "http://127.0.0.1:3000",
+            "scripts_scanned": ["http://127.0.0.1:3000/main.js"],
+            "endpoints": [
+                {
+                    "method": "GET",
+                    "path": "/rest/products/search",
+                    "query_params": ["q"],
+                    "body_params": [],
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/Feedbacks",
+                    "query_params": [],
+                    "body_params": ["comment", "rating"],
+                },
+            ],
+            "artifact_manifests": [],
+        }
+    ).model_copy(
+        update={
+            "tool_id": "js_bundle",
+            "target": "http://127.0.0.1:3000/",
+            "result_type": "JS_BUNDLE_SURFACE",
+        }
+    )
+
+    result = process_tool_result(execution)
+    assert len(result.observation_records) == 2
+    by_key = {(ep.origin, ep.path, ep.method): ep for ep in result.updated_target_model.endpoints}
+
+    search_ep = by_key[("http://127.0.0.1:3000", "/rest/products/search", "GET")]
+    assert [(p.name, p.location) for p in search_ep.observed_parameters] == [
+        ("q", InputLocation.QUERY)
+    ]
+
+    feedback_ep = by_key[("http://127.0.0.1:3000", "/api/Feedbacks", "POST")]
+    assert {(p.name, p.location) for p in feedback_ep.observed_parameters} == {
+        ("comment", InputLocation.JSON_BODY),
+        ("rating", InputLocation.JSON_BODY),
+    }
+    assert feedback_ep.request_content_types == ["application/json"]
+
+
+def test_graphql_introspection_result_produces_deduplicated_endpoint_and_json_body_params():
+    execution = _execution(
+        {
+            "endpoint_url": "http://127.0.0.1:3000/graphql",
+            "origin": "http://127.0.0.1:3000",
+            "path": "/graphql",
+            "endpoints": [
+                {
+                    "url": "http://127.0.0.1:3000/graphql",
+                    "origin": "http://127.0.0.1:3000",
+                    "path": "/graphql",
+                    "method": "POST",
+                    "operation_type": "query",
+                    "operation_name": "searchProducts",
+                    "request_content_type": "application/json",
+                    "parameters": [
+                        {
+                            "name": "q",
+                            "location": "JSON_BODY",
+                            "data_type": "String",
+                            "required": False,
+                        },
+                        {
+                            "name": "limit",
+                            "location": "JSON_BODY",
+                            "data_type": "Int",
+                            "required": False,
+                        },
+                    ],
+                },
+                {
+                    "url": "http://127.0.0.1:3000/graphql",
+                    "origin": "http://127.0.0.1:3000",
+                    "path": "/graphql",
+                    "method": "POST",
+                    "operation_type": "mutation",
+                    "operation_name": "updateProfile",
+                    "request_content_type": "application/json",
+                    "parameters": [
+                        {
+                            "name": "bio",
+                            "location": "JSON_BODY",
+                            "data_type": "String",
+                            "required": True,
+                        }
+                    ],
+                },
+            ],
+            "warnings": [],
+            "artifact_manifests": [],
+        }
+    ).model_copy(
+        update={
+            "tool_id": "graphql",
+            "target": "http://127.0.0.1:3000/graphql",
+            "result_type": "GRAPHQL_INTROSPECTION",
+        }
+    )
+
+    result = process_tool_result(execution)
+    assert len(result.observation_records) == 2
+    assert len(result.updated_target_model.endpoints) == 1
+
+    gql_ep = result.updated_target_model.endpoints[0]
+    assert gql_ep.origin == "http://127.0.0.1:3000"
+    assert gql_ep.path == "/graphql"
+    assert gql_ep.method == "POST"
+    assert gql_ep.discovery_sources == [DiscoverySource.API_SPEC]
+    assert {(p.name, p.location, p.required) for p in gql_ep.observed_parameters} == {
+        ("q", InputLocation.JSON_BODY, False),
+        ("limit", InputLocation.JSON_BODY, False),
+        ("bio", InputLocation.JSON_BODY, True),
+    }
+
+
+
