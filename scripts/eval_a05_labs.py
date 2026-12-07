@@ -175,7 +175,10 @@ async def _evaluate_target_whitebox(
 
     t0 = time.monotonic()
     browser_state = "on" if include_browser else "off"
-    print(f"[{name}][WHITEBOX] Stage 1/2: M1 recon (browser={browser_state}) ...", flush=True)
+    print(
+        f"[{name}][WHITEBOX] Stage 1/2: M1 recon (browser={browser_state}) ...",
+        flush=True,
+    )
     assessment = _build_assessment(
         url,
         testing_mode=TestingMode.WHITEBOX,
@@ -311,7 +314,10 @@ async def _evaluate_target_blackbox(
 
     t0 = time.monotonic()
     browser_state = "on" if include_browser else "off"
-    print(f"[{name}][BLACKBOX] Stage 1/2: M1 recon (browser={browser_state}) ...", flush=True)
+    print(
+        f"[{name}][BLACKBOX] Stage 1/2: M1 recon (browser={browser_state}) ...",
+        flush=True,
+    )
     assessment = _build_assessment(
         url,
         testing_mode=TestingMode.BLACKBOX,
