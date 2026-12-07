@@ -194,6 +194,6 @@ outcomes:
 
 confirmation_rules:
   - "Reflection of benign text alone without unencoded executable context or JS execution is insufficient"
-  - "HTTP XSS requires verified unencoded payload in an executable HTML/Attr/Script context with redacted evidence"
-  - "Browser XSS requires matched_canary_token=true from deterministic Playwright hook with redacted trace evidence"
+  - "HTTP XSS requires verified unencoded payload in an executable HTML/Attr/Script context, linked to control and test observations with non-empty redacted evidence references"
+  - "Browser XSS requires matched_canary_token=true from deterministic Playwright hook with redacted trace evidence linked to control/test observations"
   - "If CSP blocked execution in browser, do not mark CONFIRMED"

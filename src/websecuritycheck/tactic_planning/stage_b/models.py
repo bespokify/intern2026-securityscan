@@ -29,7 +29,7 @@ from ...domain.analysis_models import (
 )
 from ...domain.enums import InputLocation
 from ...domain.models import EndpointDefinition, ExecutionPolicy, StrictModel
-from ..contracts import SQLiSafetyPolicy, SQLiTechnique
+from ..contracts import SQLiSafetyPolicy, SQLiTechnique, XssSafetyPolicy
 from ..stage_a.models import AdmittedTactic
 
 PlanId = Annotated[str, StringConstraints(pattern=r"^PLAN-[0-9]{3,}$")]
@@ -94,7 +94,7 @@ class PlanningContext(StrictModel):
     request_template: ResolvedRequestTemplate
     dbms_hint: str | None = None
     tactic: AdmittedTactic
-    safety_policy: SQLiSafetyPolicy
+    safety_policy: SQLiSafetyPolicy | XssSafetyPolicy
 
     @property
     def hypothesis(self) -> Hypothesis:
@@ -135,6 +135,13 @@ class TestCaseDraft(DraftModel):
     evidence_requirements: list[str] = Field(default_factory=list)
     stop_conditions: list[StopCondition] = Field(default_factory=list)
     optional: bool = False
+    # White-box injection context the model reads off the sink code for a
+    # SQLI_DETECTION case: how to break out of / close the query and the UNION
+    # column count. Null on non-SQLi cases and when the code gives no signal.
+    dbms_hint: str | None = None
+    injection_prefix: str | None = None
+    injection_suffix: str | None = None
+    union_columns: int | None = None
 
 
 class TestPlanDraft(DraftModel):

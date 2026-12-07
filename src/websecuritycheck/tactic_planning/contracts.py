@@ -17,12 +17,36 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections.abc import Iterable
 from enum import StrEnum
+from typing import Protocol, runtime_checkable
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from ..domain.enums import InputLocation
 from ..domain.models import StrictModel
+
+#: Injection-hint bounds, kept identical to the Module 3 SQLI_DETECTION input
+#: (websecuritycheck.validation.models) so a hint the planner may choose is one
+#: the executor will accept.
+_MAX_INJECTION_HINT_LENGTH = 64
+_CLI_FLAG_LIKE_RE = re.compile(r"^\s*-+[A-Za-z]")
+
+
+def _validate_injection_affix(value: str | None) -> str | None:
+    """Guard a planner-chosen prefix/suffix: no control chars, no CLI-flag shape."""
+    if value is None or value == "":
+        return None
+    if len(value) > _MAX_INJECTION_HINT_LENGTH:
+        raise ValueError(
+            f"injection prefix/suffix must be at most {_MAX_INJECTION_HINT_LENGTH} characters"
+        )
+    if any(ord(ch) < 32 or ch == "\x7f" for ch in value):
+        raise ValueError("injection prefix/suffix must not contain control characters")
+    if _CLI_FLAG_LIKE_RE.match(value):
+        raise ValueError("injection prefix/suffix must not look like a CLI flag")
+    return value
 
 CONTRACT_VERSION = "1.0"
 
@@ -55,6 +79,21 @@ def _canonical_hash(payload: object) -> str:
 # --------------------------------------------------------------------------- #
 # Safety policy
 # --------------------------------------------------------------------------- #
+
+
+@runtime_checkable
+class SafetyPolicy(Protocol):
+    """The two members Stage A/B rely on across every category's policy.
+
+    `enabled` fails closed (planning is refused until an assessment authorizes
+    active testing); `fingerprint()` gives the policy a stable identity for the
+    tactic compatibility fingerprint. Each category defines its own concrete
+    policy (`SQLiSafetyPolicy`, `XssSafetyPolicy`, ...) with its own ceilings.
+    """
+
+    enabled: bool
+
+    def fingerprint(self) -> str: ...
 
 
 class SQLiSafetyPolicy(StrictModel):
@@ -153,6 +192,16 @@ class SqliDetectionArgs(StrictModel):
     max_requests: int = Field(ge=1)
     timeout_seconds: int = Field(ge=1)
     dbms_hint: str | None = None
+    #: White-box injection context the planner reads off the sink code and the
+    #: executor forwards to sqlmap: how to break out of the query (prefix),
+    #: close it (suffix), and the UNION column count when the sink is a SELECT.
+    injection_prefix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    injection_suffix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    union_columns: int | None = Field(default=None, ge=1, le=20)
+
+    _check_affix = field_validator("injection_prefix", "injection_suffix")(
+        staticmethod(_validate_injection_affix)
+    )
 
     @model_validator(mode="after")
     def techniques_unique(self) -> SqliDetectionArgs:
@@ -173,6 +222,9 @@ class SqliDetectionInput(StrictModel):
     max_requests: int = Field(ge=1)
     timeout_seconds: int = Field(ge=1)
     dbms_hint: str | None = None
+    injection_prefix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    injection_suffix: str | None = Field(default=None, max_length=_MAX_INJECTION_HINT_LENGTH)
+    union_columns: int | None = Field(default=None, ge=1, le=20)
 
 
 class DetectionProof(StrictModel):
@@ -197,6 +249,75 @@ class SqliDetectionOutput(StrictModel):
     redacted_evidence_refs: list[str] = Field(default_factory=list)
     requests_used: int = Field(default=0, ge=0)
     error: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# XSS_DETECTION@1.0 + BROWSER_INTERACTION@1.0
+# --------------------------------------------------------------------------- #
+
+
+class XssSafetyPolicy(StrictModel):
+    """Strict ceilings for XSS testing, defaulting to the reference tactic.
+
+    Like `SQLiSafetyPolicy` it fails closed (`enabled` is False until an
+    assessment authorizes active XSS testing) and every numeric field is a
+    ceiling. XSS has no technique axis, so there are no per-technique budgets;
+    the browser-verification step and stored/out-of-band payloads are gated by
+    explicit flags instead.
+    """
+
+    enabled: bool = False
+    risk_profile: RiskProfile = RiskProfile.LOW
+    detection_max_requests: int = Field(default=150, ge=1)
+    aggregate_max_requests: int = Field(default=250, ge=1)
+    detection_timeout_seconds: int = Field(default=120, ge=1)
+    allow_browser_verification: bool = True
+    allow_stored_xss: bool = False
+    allow_oob_callbacks: bool = False
+
+    @model_validator(mode="after")
+    def validate_ceilings(self) -> XssSafetyPolicy:
+        if self.detection_max_requests > self.aggregate_max_requests:
+            raise ValueError("detection budget cannot exceed the aggregate budget")
+        return self
+
+    def fingerprint(self) -> str:
+        """Stable identity of the policy, for the compatibility fingerprint."""
+        return _canonical_hash(self.model_dump(mode="json"))
+
+
+class XssDetectionArgs(StrictModel):
+    """The only XSS_DETECTION fields a planner is allowed to choose.
+
+    No techniques, no dbms, no injection affix - XSS detection is tool-managed
+    (Dalfox), so the planner only sets the risk profile and the budgets.
+    """
+
+    risk_profile: RiskProfile = RiskProfile.LOW
+    max_requests: int = Field(ge=1)
+    timeout_seconds: int = Field(ge=1)
+
+
+class XssDetectionInput(StrictModel):
+    """Full XSS_DETECTION@1.0 input; code adds the opaque references."""
+
+    request_template_ref: str = Field(min_length=1)
+    parameter_name: str = Field(min_length=1)
+    parameter_location: InputLocation
+    baseline_observation_refs: list[str] = Field(default_factory=list)
+    risk_profile: RiskProfile = RiskProfile.LOW
+    max_requests: int = Field(ge=1)
+    timeout_seconds: int = Field(ge=1)
+
+
+class BrowserInteractionArgs(StrictModel):
+    """The only BROWSER_INTERACTION fields a planner is allowed to choose.
+
+    The canary token and candidate payload reference are resolved by code at
+    execution time, so the planner sets only the timeout.
+    """
+
+    timeout_seconds: int = Field(default=30, ge=1)
 
 
 # --------------------------------------------------------------------------- #
@@ -229,11 +350,27 @@ CAPABILITY_CONTRACTS: dict[str, CapabilityContract] = {
         input_model="SqliDetectionInput",
         output_model="SqliDetectionOutput",
     ),
+    "XSS_DETECTION": CapabilityContract(
+        capability_id="XSS_DETECTION",
+        version=CONTRACT_VERSION,
+        args_model="XssDetectionArgs",
+        input_model="XssDetectionInput",
+        output_model="XssDetectionOutput",
+    ),
+    "BROWSER_INTERACTION": CapabilityContract(
+        capability_id="BROWSER_INTERACTION",
+        version=CONTRACT_VERSION,
+        args_model="BrowserInteractionArgs",
+        input_model="BrowserInteractionInput",
+        output_model="BrowserInteractionOutput",
+    ),
 }
 
 _ARGS_MODELS: dict[str, type[StrictModel]] = {
     "HTTP_REQUEST": HttpRequestArgs,
     "SQLI_DETECTION": SqliDetectionArgs,
+    "XSS_DETECTION": XssDetectionArgs,
+    "BROWSER_INTERACTION": BrowserInteractionArgs,
 }
 
 
@@ -254,10 +391,14 @@ def validate_capability_arguments(capability_id: str, arguments: dict) -> list[s
     return []
 
 
-def capability_fingerprint() -> str:
-    """Stable identity of the capability contract set, version included."""
-    payload = {
-        cid: contract.model_dump(mode="json")
-        for cid, contract in sorted(CAPABILITY_CONTRACTS.items())
-    }
+def capability_fingerprint(capability_ids: Iterable[str] | None = None) -> str:
+    """Stable identity of a capability contract set, version included.
+
+    Pass a category's own capability subset (``spec.capability_set``) so adding a
+    new capability to the global registry never changes another category's
+    fingerprint. With no argument it hashes every registered contract - the
+    historical behaviour, retained for back-compat.
+    """
+    cids = sorted(capability_ids) if capability_ids is not None else sorted(CAPABILITY_CONTRACTS)
+    payload = {cid: CAPABILITY_CONTRACTS[cid].model_dump(mode="json") for cid in cids}
     return _canonical_hash(payload)

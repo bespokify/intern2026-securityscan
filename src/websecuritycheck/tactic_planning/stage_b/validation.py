@@ -11,8 +11,10 @@ deterministic admission gates; a non-empty return means Module 3 must not run.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from ...policy.scope_guard import in_scope
+from ..category_spec import spec_for
 from ..contracts import (
     CAPABILITY_CONTRACTS,
     SQLiTechnique,
@@ -30,6 +32,9 @@ from .models import (
     TestPlanDraft,
 )
 
+if TYPE_CHECKING:
+    from ..category_spec import CategorySpec
+
 _VALID_OUTCOMES = frozenset(
     {"CONFIRMED", "NOT_CONFIRMED", "INCONCLUSIVE", "ERROR", "UNSUPPORTED", "POLICY_BLOCKED"}
 )
@@ -44,8 +49,10 @@ def assemble_plan(
     prompt_version: str,
     attempts: int,
     now: datetime,
+    spec: CategorySpec | None = None,
 ) -> StructuredTestPlan:
     """Turn an identifier-free draft into a canonical, fully-bound plan."""
+    spec = spec or spec_for(context.hypothesis.vulnerability_category)
     plan_id = f"PLAN-{plan_index:03d}"
     case_ids = [f"TC-{i + 1:03d}" for i in range(len(draft.test_cases))]
 
@@ -64,7 +71,7 @@ def assemble_plan(
                 technique=draft_case.technique,
                 purpose=draft_case.purpose,
                 dependencies=dependencies,
-                capability_arguments=_capability_arguments(draft_case, context),
+                capability_arguments=_capability_arguments(draft_case, context, spec),
                 expected_signals=list(draft_case.expected_signals),
                 required_control_observations=draft_case.required_control_observations,
                 evidence_requirements=list(draft_case.evidence_requirements),
@@ -113,23 +120,86 @@ def assemble_plan(
     )
 
 
-def _capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -> dict:
+#: Deterministic DBMS signal carried by a sink rule id, used when neither the
+#: model nor Module 2 named one. The rule name is a fact (e.g. a Cloudflare D1
+#: rule is SQLite under the hood), so code reads it rather than asking the model
+#: to infer a DBMS whose binding sits outside its code window.
+_RULE_DBMS_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("sqlite", "SQLite"),
+    ("d1", "SQLite"),
+    ("postgres", "PostgreSQL"),
+    ("mysql", "MySQL"),
+    ("mssql", "Microsoft SQL Server"),
+    ("oracle", "Oracle"),
+)
+
+
+def _dbms_from_rule(context: PlanningContext) -> str | None:
+    """Infer the DBMS from the sink's rule id, deterministically."""
+    if context.sink is None:
+        return None
+    rule_id = context.sink.rule_id.casefold()
+    for token, dbms in _RULE_DBMS_SIGNALS:
+        if token in rule_id:
+            return dbms
+    return None
+
+
+def _capability_arguments(
+    draft_case: TestCaseDraft, context: PlanningContext, spec: CategorySpec
+) -> dict:
     """Derive the per-capability arguments code owns; built as a plain dict so
-    assembly never raises - validation catches an inadmissible shape."""
+    assembly never raises - validation catches an inadmissible shape.
+
+    HTTP_REQUEST is shared across every category; the detection (and any
+    auxiliary) capabilities are delegated to the category spec.
+    """
     if draft_case.capability_id == "HTTP_REQUEST":
         return {
             "sample_count": draft_case.sample_count,
             "timeout_seconds": draft_case.timeout_seconds,
         }
+    return spec.capability_arguments(draft_case, context)
+
+
+def sqli_capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -> dict:
+    """SQLi per-capability args (the SQLi spec's `capability_arguments` hook)."""
     if draft_case.capability_id == "SQLI_DETECTION":
         techniques = [draft_case.technique.value] if draft_case.technique is not None else []
-        return {
+        args: dict = {
             "techniques": techniques,
             "risk_profile": context.safety_policy.risk_profile.value,
             "max_requests": draft_case.max_requests,
             "timeout_seconds": draft_case.timeout_seconds,
-            "dbms_hint": context.dbms_hint,
+            # Prefer the model's white-box reading of the sink, then Module 2's
+            # context hint, then the DBMS the sink rule id names deterministically.
+            "dbms_hint": draft_case.dbms_hint or context.dbms_hint or _dbms_from_rule(context),
         }
+        if draft_case.injection_prefix is not None:
+            args["injection_prefix"] = draft_case.injection_prefix
+        if draft_case.injection_suffix is not None:
+            args["injection_suffix"] = draft_case.injection_suffix
+        if draft_case.union_columns is not None:
+            args["union_columns"] = draft_case.union_columns
+        return args
+    return {}
+
+
+def xss_capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -> dict:
+    """XSS per-capability args (the XSS spec's `capability_arguments` hook).
+
+    XSS detection is tool-managed, so the args are just the risk profile and the
+    budgets; the browser step needs only a timeout (canary + payload are resolved
+    by code at execution time).
+    """
+    if draft_case.capability_id == "XSS_DETECTION":
+        return {
+            "risk_profile": context.safety_policy.risk_profile.value,
+            "max_requests": draft_case.max_requests,
+            "timeout_seconds": draft_case.timeout_seconds,
+        }
+    if draft_case.capability_id == "BROWSER_INTERACTION":
+        return {"timeout_seconds": draft_case.timeout_seconds}
     return {}
 
 
@@ -138,8 +208,16 @@ def _capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -
 # --------------------------------------------------------------------------- #
 
 
-def validate_plan(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
-    """Run every plan admission gate; return violations (empty = admissible)."""
+def validate_plan(
+    plan: StructuredTestPlan, context: PlanningContext, spec: CategorySpec | None = None
+) -> list[str]:
+    """Run every plan admission gate; return violations (empty = admissible).
+
+    The category-agnostic gates run first; `spec.plan_shape_gate` then applies the
+    category's own shape/technique/budget rules. `spec` defaults to the one for
+    the hypothesis category so existing callers keep working.
+    """
+    spec = spec or spec_for(context.hypothesis.vulnerability_category)
     out: list[str] = []
     out.extend(_gate_references(plan, context))
     out.extend(_gate_tactic_match(plan, context))
@@ -148,9 +226,9 @@ def validate_plan(plan: StructuredTestPlan, context: PlanningContext) -> list[st
     out.extend(_gate_dependencies(plan))
     out.extend(_gate_scope(plan, context))
     out.extend(_gate_budgets(plan, context))
-    out.extend(_gate_time_prerequisites(plan, context))
-    out.extend(_gate_evidence_and_shape(plan, context))
+    out.extend(_gate_baseline_shape(plan))
     out.extend(_gate_outcomes(plan))
+    out.extend(spec.plan_shape_gate(plan, context))
     return out
 
 
@@ -272,13 +350,6 @@ def _gate_budgets(plan: StructuredTestPlan, context: PlanningContext) -> list[st
                         f"budget: {case.test_case_id} HTTP_REQUEST sample_count "
                         f"{sample_count} exceeds max_requests {case.max_requests}"
                     )
-        if case.technique is not None:
-            ceiling = policy.max_requests_for(case.technique)
-            if case.max_requests > ceiling:
-                out.append(
-                    f"budget: {case.test_case_id} max_requests {case.max_requests} "
-                    f"exceeds {case.technique.value} ceiling {ceiling}"
-                )
         if case.timeout_seconds > policy.detection_timeout_seconds:
             out.append(
                 f"budget: {case.test_case_id} timeout {case.timeout_seconds} "
@@ -287,35 +358,49 @@ def _gate_budgets(plan: StructuredTestPlan, context: PlanningContext) -> list[st
     return out
 
 
-def _gate_time_prerequisites(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
+def _gate_baseline_shape(plan: StructuredTestPlan) -> list[str]:
+    """Category-agnostic shape rule: every plan needs an HTTP_REQUEST baseline."""
+    if not any(c.capability_id == "HTTP_REQUEST" for c in plan.test_cases):
+        return ["shape: plan has no HTTP_REQUEST baseline case"]
+    return []
+
+
+def sqli_plan_shape_gate(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
+    """SQLi plan shape/technique/budget gate (the SQLi spec's `plan_shape_gate`)."""
     out: list[str] = []
+    policy = context.safety_policy
+    allowed = {t.value for t in policy.allowed_techniques}
+    allowed_enum = set(policy.allowed_techniques)
     baseline_ids = {
         case.test_case_id for case in plan.test_cases if case.capability_id == "HTTP_REQUEST"
     }
-    allowed = set(context.safety_policy.allowed_techniques)
+
+    # Per-technique request ceiling (TIME has its own, lower budget).
+    for case in plan.test_cases:
+        if case.technique is not None:
+            ceiling = policy.max_requests_for(case.technique)
+            if case.max_requests > ceiling:
+                out.append(
+                    f"budget: {case.test_case_id} max_requests {case.max_requests} "
+                    f"exceeds {case.technique.value} ceiling {ceiling}"
+                )
+
+    # TIME prerequisites.
     for case in plan.test_cases:
         if case.technique == SQLiTechnique.TIME:
-            if SQLiTechnique.TIME not in allowed:
+            if SQLiTechnique.TIME not in allowed_enum:
                 out.append(f"time: {case.test_case_id} uses TIME, which the policy disallows")
             if not case.optional:
                 out.append(f"time: {case.test_case_id} TIME detection must be optional")
-            if context.safety_policy.require_stable_baseline_for_time and not (
+            if policy.require_stable_baseline_for_time and not (
                 set(case.dependencies) & baseline_ids
             ):
                 out.append(
                     f"time: {case.test_case_id} TIME detection must depend on a baseline case"
                 )
-    return out
 
-
-def _gate_evidence_and_shape(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
-    out: list[str] = []
-    allowed = {t.value for t in context.safety_policy.allowed_techniques}
-    has_baseline = any(c.capability_id == "HTTP_REQUEST" for c in plan.test_cases)
-    has_detection = any(c.capability_id == "SQLI_DETECTION" for c in plan.test_cases)
-    if not has_baseline:
-        out.append("shape: plan has no HTTP_REQUEST baseline case")
-    if not has_detection:
+    # Detection shape: a SQLI_DETECTION case with exactly one allowed technique and evidence.
+    if not any(c.capability_id == "SQLI_DETECTION" for c in plan.test_cases):
         out.append("shape: plan has no SQLI_DETECTION case")
     for case in plan.test_cases:
         if case.capability_id == "SQLI_DETECTION":
@@ -330,6 +415,48 @@ def _gate_evidence_and_shape(plan: StructuredTestPlan, context: PlanningContext)
                 out.append(
                     f"evidence: {case.test_case_id} detection case needs evidence requirements"
                 )
+    return out
+
+
+def xss_plan_shape_gate(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
+    """XSS plan shape/budget gate (the XSS spec's `plan_shape_gate`).
+
+    Requires at least one XSS_DETECTION case (with evidence) under the detection
+    budget; an optional BROWSER_INTERACTION case must follow a baseline or
+    detection case. No techniques, no per-technique budgets.
+    """
+    out: list[str] = []
+    policy = context.safety_policy
+    prior_ids = {
+        case.test_case_id
+        for case in plan.test_cases
+        if case.capability_id in ("HTTP_REQUEST", "XSS_DETECTION")
+    }
+
+    for case in plan.test_cases:
+        if (
+            case.capability_id == "XSS_DETECTION"
+            and case.max_requests > policy.detection_max_requests
+        ):
+            out.append(
+                f"budget: {case.test_case_id} max_requests {case.max_requests} "
+                f"exceeds XSS detection ceiling {policy.detection_max_requests}"
+            )
+
+    if not any(c.capability_id == "XSS_DETECTION" for c in plan.test_cases):
+        out.append("shape: plan has no XSS_DETECTION case")
+    for case in plan.test_cases:
+        if case.capability_id == "XSS_DETECTION" and not case.evidence_requirements:
+            out.append(
+                f"evidence: {case.test_case_id} detection case needs evidence requirements"
+            )
+        if case.capability_id == "BROWSER_INTERACTION" and not (
+            set(case.dependencies) & prior_ids
+        ):
+            out.append(
+                f"shape: {case.test_case_id} BROWSER_INTERACTION must depend on a "
+                "baseline or detection case"
+            )
     return out
 
 
