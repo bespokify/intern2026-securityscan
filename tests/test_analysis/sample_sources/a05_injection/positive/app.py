@@ -56,3 +56,29 @@ def code_eval():
 def xss():
     name = request.args.get("name")
     return Markup(f"<p>{name}</p>")
+
+
+@app.route("/crlf")
+def crlf():
+    next_url = request.args.get("next")
+    resp = make_response("ok")
+    resp.headers["X-Next"] = next_url
+    return redirect(next_url)
+
+
+@app.route("/arg-inj")
+def arg_inj():
+    flag = request.args.get("flag")
+    subprocess.run(["git", "log", flag], shell=False)
+
+
+@app.route("/mako-ssti")
+def mako_ssti():
+    tpl = request.args.get("tpl")
+    return mako.template.Template(tpl).render()
+
+
+@app.route("/django-xss")
+def django_xss():
+    bio = request.GET.get("bio")
+    return mark_safe(f"<div>{bio}</div>")

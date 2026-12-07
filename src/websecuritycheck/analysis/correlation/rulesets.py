@@ -22,13 +22,13 @@ from .policy import (
 DEFAULT_A05_RULESETS_DIR = Path(__file__).resolve().parents[4] / "config" / "opengrep_rules"
 
 PINNED_JS_TS_A05_RULESET_SHA256 = (
-    "74f31f1b704b641d7bf7d9d9f927c6630cbc4f737a4dc3b01ad166227bb840c6"
+    "1f9bf27e7b735da75d6124f1071f7ecd03345b6b58436c6f3fdd139ac20352d7"
 )
 PINNED_PYTHON_A05_RULESET_SHA256 = (
-    "c98cb0b5ea1883748711ddd9177db131f5f70292e85f032e4b99248834119dcf"
+    "ffa358b2e1ddfc0596a3db8e5cefa562e48638fcaa8866085b42f8ac11dbed7f"
 )
 PINNED_COMBINED_A05_RULESET_SHA256 = (
-    "9ed14c64d9994e5e41a6b5263590a4b353b7b8927b0153b4159f47b9251e21d4"
+    "dcdef7ea476e36185a08127cc60d8b0b626aca44baf6e01eeba8fd74881e97ae"
 )
 
 _JS_TS_A05_RULES: tuple[ApprovedRuleSpec, ...] = (
@@ -73,6 +73,41 @@ _JS_TS_A05_RULES: tuple[ApprovedRuleSpec, ...] = (
         sink_kind=SinkKind.HTML_OUTPUT,
         subtype=InjectionSubtype.XSS,
         cwe_ids=frozenset({CweId("CWE-79")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.js.a05.crlf-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.HEADER_OUTPUT,
+        subtype=InjectionSubtype.CRLF_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-93"), CweId("CWE-113")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.js.a05.dom-xss",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.HTML_OUTPUT,
+        subtype=InjectionSubtype.XSS,
+        cwe_ids=frozenset({CweId("CWE-79")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.js.a05.xpath-xml-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.LDAP_OR_XPATH,
+        subtype=InjectionSubtype.XPATH_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-91"), CweId("CWE-643")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.js.a05.ldap-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.LDAP_OR_XPATH,
+        subtype=InjectionSubtype.LDAP_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-90")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.js.a05.argument-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.OS_COMMAND,
+        subtype=InjectionSubtype.OS_COMMAND_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-88")}),
     ),
 )
 
@@ -124,7 +159,7 @@ _PYTHON_A05_RULES: tuple[ApprovedRuleSpec, ...] = (
         mode=RuleMode.TAINT,
         sink_kind=SinkKind.LDAP_OR_XPATH,
         subtype=InjectionSubtype.XPATH_INJECTION,
-        cwe_ids=frozenset({CweId("CWE-643")}),
+        cwe_ids=frozenset({CweId("CWE-91"), CweId("CWE-643")}),
     ),
     ApprovedRuleSpec(
         rule_id="websec.py.a05.code-injection",
@@ -139,6 +174,20 @@ _PYTHON_A05_RULES: tuple[ApprovedRuleSpec, ...] = (
         sink_kind=SinkKind.HTML_OUTPUT,
         subtype=InjectionSubtype.XSS,
         cwe_ids=frozenset({CweId("CWE-79")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.py.a05.crlf-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.HEADER_OUTPUT,
+        subtype=InjectionSubtype.CRLF_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-93"), CweId("CWE-113")}),
+    ),
+    ApprovedRuleSpec(
+        rule_id="websec.py.a05.argument-injection",
+        mode=RuleMode.TAINT,
+        sink_kind=SinkKind.OS_COMMAND,
+        subtype=InjectionSubtype.OS_COMMAND_INJECTION,
+        cwe_ids=frozenset({CweId("CWE-88")}),
     ),
 )
 
