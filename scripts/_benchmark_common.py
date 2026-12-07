@@ -1,0 +1,615 @@
+"""Shared 2-mode (Whitebox/Graybox + Blackbox) benchmark harness for Stage 10 targets."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from websecuritycheck.analysis import (  # noqa: E402
+    DEFAULT_A05_RULESETS_DIR,
+    CachedOSVCVEProvider,
+    CorrelationKind,
+    CorrelationStatus,
+    LiveOSVCVEProvider,
+    LocalOpengrepAdapter,
+    aextract_cve_candidates,
+    build_reviewed_a05_trust_policy,
+    extract_input_candidates,
+)
+from websecuritycheck.domain import (  # noqa: E402
+    AssessmentConfig,
+    EndpointDefinition,
+    Id,
+    ScopeApprovalRecord,
+    TestingMode,
+)
+from websecuritycheck.pipeline import (  # noqa: E402
+    ReconAuthConfig,
+    ReconProfile,
+    build_multi_source_recon_steps,
+    collect_m1_with_diagnostics,
+    run_module2,
+)
+from websecuritycheck.triage import (  # noqa: E402
+    CanaryConfig,
+    CanarySignalRecord,
+    build_default_a05_canary_detectors,
+    run_blackbox_canary_triage,
+)
+
+
+def load_ground_truth(path: Path) -> dict[str, Any]:
+    """Load and validate a Stage 10 benchmark ground truth JSON file."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _build_assessment(
+    target_url: str,
+    *,
+    testing_mode: TestingMode,
+    source_dir: Path | None,
+    assessment_id: str,
+) -> AssessmentConfig:
+    return AssessmentConfig(
+        assessment_id=Id(assessment_id),
+        target=target_url,  # type: ignore[arg-type]
+        authorized_scope=[target_url],
+        scope_approval=ScopeApprovalRecord(
+            is_approved=True,
+            approved_by="A05 Benchmark Evaluator",
+            approval_timestamp=datetime.now(UTC),
+            scope_signature_hash="0" * 64,
+        ),
+        testing_mode=testing_mode,
+        source_repository_ref=str(source_dir.resolve()) if source_dir is not None else None,
+    )
+
+
+def _preflight_target(name: str, url: str, health_path: str = "/") -> None:
+    probe_url = f"{url.rstrip('/')}/{health_path.lstrip('/')}" if health_path else url
+    try:
+        with urllib.request.urlopen(probe_url, timeout=5.0) as resp:
+            if resp.status >= 500:
+                raise RuntimeError(f"HTTP {resp.status}")
+    except (urllib.error.URLError, TimeoutError, OSError, RuntimeError) as exc:
+        raise RuntimeError(
+            f"[{name}] Cannot reach {probe_url} ({exc}). "
+            "Start the target container via test-targets/benchmarks/docker-compose.yml "
+            "and verify firewall/WEBSEC_LAB_HOST."
+        ) from exc
+
+
+def _parse_auth_headers(raw_headers: Sequence[str]) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for item in raw_headers:
+        if ":" not in item:
+            raise ValueError(f"Invalid --auth-header {item!r}; expected 'Name: Value'")
+        key, val = item.split(":", 1)
+        headers[key.strip()] = val.strip()
+    return headers
+
+
+def score_benchmark_whitebox(
+    expected_pos: Sequence[Mapping[str, Any]],
+    negative_controls: Sequence[Mapping[str, str]],
+    *,
+    observed_records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Score deduplicated Whitebox/Graybox findings against Stage 10 ground truth."""
+    dedup_sink_keys: set[tuple[str, str, str, str]] = set()
+    dedup_cve_ids: set[str] = set()
+    verified_keys: set[tuple[str, str, str, str]] = set()
+    partial_keys: set[tuple[str, str, str, str]] = set()
+    detected_endpoints: set[tuple[str, str]] = set()
+    subtype_counter: Counter[str] = Counter()
+
+    for rec in observed_records:
+        kind = str(rec.get("kind") or "")
+        status = str(rec.get("status") or "")
+        subtype = str(rec.get("injection_subtype") or "")
+        if (
+            kind in {CorrelationKind.CVE_TECHNOLOGY.value, CorrelationKind.SINK_CVE.value}
+            or rec.get("cve_id")
+        ):
+            cve_id = str(rec.get("cve_id") or f"CVE-{len(dedup_cve_ids) + 1}")
+            if cve_id not in dedup_cve_ids:
+                dedup_cve_ids.add(cve_id)
+                if subtype:
+                    subtype_counter[subtype] += 1
+            continue
+
+        if status not in {CorrelationStatus.VERIFIED.value, CorrelationStatus.PARTIAL.value}:
+            continue
+        method = str(rec.get("method") or "").upper()
+        path = str(rec.get("path") or "")
+        param = str(rec.get("parameter") or "")
+        key = (method, path, param, subtype)
+        if key not in dedup_sink_keys:
+            dedup_sink_keys.add(key)
+            if subtype:
+                subtype_counter[subtype] += 1
+        if status == CorrelationStatus.VERIFIED.value:
+            verified_keys.add(key)
+        else:
+            partial_keys.add(key)
+        if method and path:
+            detected_endpoints.add((method, path))
+
+    matched_ids: list[str] = []
+    missed_ids: list[str] = []
+    for item in expected_pos:
+        exp_method = str(item["method"]).upper()
+        exp_sub = str(item["path_contains"])
+        exp_type = str(item["injection_subtype"])
+        hit = any(
+            m == exp_method and exp_sub in p and st == exp_type
+            for (m, p, _, st) in dedup_sink_keys
+        )
+        if hit:
+            matched_ids.append(str(item["id"]))
+        else:
+            missed_ids.append(str(item["id"]))
+
+    false_positives = [
+        (str(ctrl["method"]).upper(), str(ctrl["path"]))
+        for ctrl in negative_controls
+        if (str(ctrl["method"]).upper(), str(ctrl["path"])) in detected_endpoints
+    ]
+
+    tp = len(matched_ids)
+    fn = len(missed_ids)
+    fp = len(false_positives)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    return {
+        "tp": tp,
+        "fn": fn,
+        "fp": fp,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "matched_ids": matched_ids,
+        "missed_ids": missed_ids,
+        "false_positives": false_positives,
+        "verified_count": len(verified_keys),
+        "partial_count": len(partial_keys),
+        "cve_count": len(dedup_cve_ids),
+        "total_a05_findings": len(dedup_sink_keys) + len(dedup_cve_ids),
+        "by_subtype": dict(sorted(subtype_counter.items())),
+    }
+
+
+def score_benchmark_blackbox(
+    expected_pos: Sequence[Mapping[str, Any]],
+    negative_controls: Sequence[Mapping[str, str]],
+    *,
+    signals: Sequence[CanarySignalRecord],
+    ep_by_id: Mapping[str, EndpointDefinition],
+    cve_records: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """Score deduplicated Blackbox Canary signals and passive tech CVEs."""
+    unique_triples: set[tuple[str, str, str]] = set()
+    detected_endpoints: set[tuple[str, str]] = set()
+    category_counter: Counter[str] = Counter()
+
+    for sig in signals:
+        ep = ep_by_id.get(sig.endpoint_id)
+        if ep is None:
+            continue
+        method = ep.method.upper()
+        path = ep.path
+        category = sig.vulnerability_category.value
+        detected_endpoints.add((method, path))
+        triple = (method, path, category)
+        if triple not in unique_triples:
+            unique_triples.add(triple)
+            category_counter[category] += 1
+
+    dedup_cve_ids: set[str] = set()
+    for cve in cve_records:
+        cve_id = str(cve.get("cve_id") or "")
+        if cve_id and cve_id not in dedup_cve_ids:
+            dedup_cve_ids.add(cve_id)
+
+    matched_ids: list[str] = []
+    missed_ids: list[str] = []
+    for item in expected_pos:
+        exp_method = str(item["method"]).upper()
+        exp_sub = str(item["path_contains"])
+        exp_cat = str(item["vulnerability_category"])
+        hit = any(
+            m == exp_method and exp_sub in p and cat == exp_cat
+            for (m, p, cat) in unique_triples
+        )
+        if hit:
+            matched_ids.append(str(item["id"]))
+        else:
+            missed_ids.append(str(item["id"]))
+
+    false_positives = [
+        (str(ctrl["method"]).upper(), str(ctrl["path"]))
+        for ctrl in negative_controls
+        if (str(ctrl["method"]).upper(), str(ctrl["path"])) in detected_endpoints
+    ]
+
+    tp = len(matched_ids)
+    fn = len(missed_ids)
+    fp = len(false_positives)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    return {
+        "tp": tp,
+        "fn": fn,
+        "fp": fp,
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "matched_ids": matched_ids,
+        "missed_ids": missed_ids,
+        "false_positives": false_positives,
+        "unique_signal_count": len(unique_triples),
+        "cve_count": len(dedup_cve_ids),
+        "by_category": dict(sorted(category_counter.items())),
+    }
+
+
+def _build_cve_provider(*, live_osv: bool) -> CachedOSVCVEProvider | LiveOSVCVEProvider:
+    if live_osv:
+        return LiveOSVCVEProvider(enable_live_osv=True)
+    return CachedOSVCVEProvider()
+
+
+async def _run_whitebox_benchmark(
+    target_name: str,
+    gt: Mapping[str, Any],
+    *,
+    url: str,
+    source_dir: Path,
+    auth_headers: dict[str, str],
+    include_browser: bool,
+    include_js_bundles: bool,
+    include_graphql: bool,
+    live_osv: bool,
+) -> dict[str, Any]:
+    _preflight_target(target_name, url, str(gt.get("health_path") or "/"))
+    auth = ReconAuthConfig(headers=auth_headers) if auth_headers else None
+    t0 = time.monotonic()
+    print(f"[{target_name}][WHITEBOX] Stage 1/2: M1 recon (SRS=on) ...", flush=True)
+    assessment = _build_assessment(
+        url,
+        testing_mode=TestingMode.WHITEBOX,
+        source_dir=source_dir,
+        assessment_id=f"ASM-{abs(hash((target_name, 'wb'))) % 900 + 100}",
+    )
+    steps = build_multi_source_recon_steps(
+        url,
+        profile=ReconProfile.STANDARD,
+        include_whatweb=True,
+        include_openapi=True,
+        include_browser=include_browser,
+        include_js_bundles=include_js_bundles,
+        include_graphql=include_graphql,
+        auth=auth,
+    )
+    collected = await collect_m1_with_diagnostics(
+        assessment,
+        steps,
+        target_id="TGT-001",
+        source_repo_path=str(source_dir.resolve()),
+        include_source_routes=True,
+    )
+
+    print(
+        f"[{target_name}][WHITEBOX] Stage 2/2: M2 analysis (Opengrep + SRS + Manifest CVE) ...",
+        flush=True,
+    )
+    ruleset_path = os.getenv("WEBSEC_OPENGREP_RULESET") or str(DEFAULT_A05_RULESETS_DIR)
+    adapter = LocalOpengrepAdapter(ruleset_path=ruleset_path)
+    cve_provider = _build_cve_provider(live_osv=live_osv)
+    envelope = await run_module2(
+        collected.request,
+        trust_policy=build_reviewed_a05_trust_policy(),
+        analyzer=adapter,
+        include_source_routes=True,
+        cve_provider=cve_provider,
+        include_dependency_manifests=True,
+    )
+    elapsed = round(time.monotonic() - t0, 2)
+
+    ep_by_id = {ep.endpoint_id: ep for ep in collected.request.target_model.endpoints}
+    inp_by_id = {inp.input_id: inp for inp in envelope.output.inputs}
+    cve_by_id = {c.cve_id: c for c in envelope.output.cves}
+
+    observed_records: list[dict[str, Any]] = []
+    for rec in envelope.correlation.records:
+        ep = ep_by_id.get(rec.endpoint_id) if rec.endpoint_id else None
+        inp = inp_by_id.get(rec.input_ref) if rec.input_ref else None
+        cve_obj = cve_by_id.get(rec.cve_ref) if rec.cve_ref else None
+        observed_records.append(
+            {
+                "kind": rec.kind.value,
+                "status": rec.status.value,
+                "method": ep.method.upper() if ep else "",
+                "path": ep.path if ep else "",
+                "parameter": inp.parameter_name if inp else "",
+                "injection_subtype": rec.injection_subtype.value if rec.injection_subtype else "",
+                "cve_id": cve_obj.cve_id if cve_obj else "",
+            }
+        )
+
+    metrics = score_benchmark_whitebox(
+        gt.get("whitebox_expected", []),
+        gt.get("negative_controls", []),
+        observed_records=observed_records,
+    )
+    return {
+        "mode": "whitebox",
+        "target": target_name,
+        "url": url,
+        "elapsed_seconds": elapsed,
+        "endpoint_count": len(collected.request.target_model.endpoints),
+        "sink_count": len(envelope.output.sink_candidates),
+        "technology_names": [t.name for t in collected.request.target_model.technologies],
+        **metrics,
+        "observed_records": observed_records,
+    }
+
+
+async def _run_blackbox_benchmark(
+    target_name: str,
+    gt: Mapping[str, Any],
+    *,
+    url: str,
+    auth_headers: dict[str, str],
+    include_browser: bool,
+    include_js_bundles: bool,
+    include_graphql: bool,
+    live_osv: bool,
+    max_requests: int,
+) -> dict[str, Any]:
+    _preflight_target(target_name, url, str(gt.get("health_path") or "/"))
+    auth = ReconAuthConfig(headers=auth_headers) if auth_headers else None
+    t0 = time.monotonic()
+    print(f"[{target_name}][BLACKBOX] Stage 1/2: M1 recon (JS bundles + passive) ...", flush=True)
+    assessment = _build_assessment(
+        url,
+        testing_mode=TestingMode.BLACKBOX,
+        source_dir=None,
+        assessment_id=f"ASM-{abs(hash((target_name, 'bb'))) % 900 + 100}",
+    )
+    steps = build_multi_source_recon_steps(
+        url,
+        profile=ReconProfile.STANDARD,
+        include_whatweb=True,
+        include_openapi=True,
+        include_browser=include_browser,
+        include_js_bundles=include_js_bundles,
+        include_graphql=include_graphql,
+        auth=auth,
+    )
+    collected = await collect_m1_with_diagnostics(
+        assessment,
+        steps,
+        target_id="TGT-001",
+        source_repo_path=None,
+    )
+    extracted = extract_input_candidates(collected.request)
+    cve_res = await aextract_cve_candidates(
+        collected.request,
+        provider=_build_cve_provider(live_osv=live_osv),
+    )
+
+    print(
+        f"[{target_name}][BLACKBOX] Stage 2/2: Canary Triage "
+        f"(inputs={len(extracted.inputs)}, max_total={max_requests}) ...",
+        flush=True,
+    )
+    canary_cfg = CanaryConfig(
+        enable_blackbox_canary=True,
+        max_requests_per_input=12,
+        max_total_requests=max_requests,
+        extra_headers=auth_headers,
+    )
+    canary_res = await run_blackbox_canary_triage(
+        collected.request.target_model,
+        extracted.inputs,
+        config=canary_cfg,
+        detectors=build_default_a05_canary_detectors(),
+    )
+    elapsed = round(time.monotonic() - t0, 2)
+
+    ep_by_id = {ep.endpoint_id: ep for ep in collected.request.target_model.endpoints}
+    cve_records = [
+        {"cve_id": c.cve_id, "affected_product": c.affected_product} for c in cve_res.cves
+    ]
+    metrics = score_benchmark_blackbox(
+        gt.get("blackbox_expected", []),
+        gt.get("negative_controls", []),
+        signals=canary_res.signals,
+        ep_by_id=ep_by_id,
+        cve_records=cve_records,
+    )
+    signal_summaries = [
+        {
+            "signal_id": s.signal_id,
+            "detector_id": s.detector_id,
+            "category": s.vulnerability_category.value,
+            "confidence": s.confidence.value,
+            "method": ep_by_id[s.endpoint_id].method.upper() if s.endpoint_id in ep_by_id else "",
+            "path": ep_by_id[s.endpoint_id].path if s.endpoint_id in ep_by_id else "",
+            "parameter": s.parameter_name,
+            "rationale": s.rationale,
+        }
+        for s in canary_res.signals
+    ]
+    return {
+        "mode": "blackbox",
+        "target": target_name,
+        "url": url,
+        "elapsed_seconds": elapsed,
+        "endpoint_count": len(collected.request.target_model.endpoints),
+        "input_count": len(extracted.inputs),
+        "total_requests_sent": canary_res.total_requests_sent,
+        "stop_reason": canary_res.stop_reason.value,
+        "warnings": list(canary_res.warnings),
+        "technology_names": [t.name for t in collected.request.target_model.technologies],
+        **metrics,
+        "signals": signal_summaries,
+        "cves": cve_records,
+    }
+
+
+def run_benchmark_cli(
+    *,
+    target_name: str,
+    ground_truth_path: Path,
+    default_port: int,
+    default_report_path: Path,
+    include_js_bundles: bool = True,
+    include_graphql: bool = False,
+    argv: Sequence[str] | None = None,
+) -> int:
+    """Parse CLI args, validate source dir for whitebox, run benchmark, and write JSON report."""
+    parser = argparse.ArgumentParser(
+        description=f"Evaluate A05:2025 detection (Whitebox + Blackbox) on {target_name}"
+    )
+    parser.add_argument(
+        "--url",
+        default=None,
+        help=f"Full target base URL (overrides --host and default port {default_port})",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.getenv("WEBSEC_LAB_HOST", "192.168.137.1"),
+        help="Host where benchmark container listens (default: $WEBSEC_LAB_HOST or 192.168.137.1)",
+    )
+    parser.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="Path to cloned target source repository (required for --mode whitebox or both)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("whitebox", "blackbox", "both"),
+        default="both",
+        help="Evaluation mode (default: both)",
+    )
+    parser.add_argument(
+        "--live-osv",
+        action="store_true",
+        help="Enable LiveOSVCVEProvider queries (default: offline CachedOSVCVEProvider)",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Skip Playwright browser recon",
+    )
+    parser.add_argument(
+        "--max-requests",
+        type=int,
+        default=300,
+        help="Total Blackbox Canary request budget (default: 300)",
+    )
+    parser.add_argument(
+        "--auth-header",
+        action="append",
+        default=[],
+        help="Optional header 'Name: Value' (repeatable)",
+    )
+    parser.add_argument(
+        "--report",
+        default=str(default_report_path),
+        help="Path to write JSON benchmark report",
+    )
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.mode in ("whitebox", "both") and (
+        args.source_dir is None or not args.source_dir.is_dir()
+    ):
+            print(
+                f"[ERROR] --mode {args.mode} requires an existing --source-dir pointing to "
+                f"the cloned {target_name} repository. Pass --source-dir <path> or use "
+                "--mode blackbox to evaluate without source code.",
+                file=sys.stderr,
+            )
+            return 2
+
+    url = args.url or f"http://{args.host}:{default_port}"
+    auth_headers = _parse_auth_headers(args.auth_header)
+    gt = load_ground_truth(ground_truth_path)
+    modes_to_run = ("whitebox", "blackbox") if args.mode == "both" else (args.mode,)
+
+    async def _runner() -> dict[str, dict[str, Any]]:
+        results: dict[str, dict[str, Any]] = {}
+        for mode in modes_to_run:
+            if mode == "whitebox":
+                assert args.source_dir is not None
+                results["whitebox"] = await _run_whitebox_benchmark(
+                    target_name,
+                    gt,
+                    url=url,
+                    source_dir=args.source_dir,
+                    auth_headers=auth_headers,
+                    include_browser=not args.no_browser,
+                    include_js_bundles=include_js_bundles,
+                    include_graphql=include_graphql,
+                    live_osv=args.live_osv,
+                )
+            else:
+                results["blackbox"] = await _run_blackbox_benchmark(
+                    target_name,
+                    gt,
+                    url=url,
+                    auth_headers=auth_headers,
+                    include_browser=not args.no_browser,
+                    include_js_bundles=include_js_bundles,
+                    include_graphql=include_graphql,
+                    live_osv=args.live_osv,
+                    max_requests=args.max_requests,
+                )
+        return results
+
+    mode_results = asyncio.run(_runner())
+    report_path = Path(args.report)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_payload = {
+        "schema": "websecuritycheck.a05_benchmark_report.v1",
+        "target": target_name,
+        "display_name": gt.get("display_name", target_name),
+        "mode": args.mode,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "modes": mode_results,
+    }
+    report_path.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
+
+    total_fp = 0
+    for mode, res in mode_results.items():
+        total_fp += res["fp"]
+        print(
+            f"\n=== {target_name} ({mode.upper()}) ===\n"
+            f"  URL={res['url']} | TP={res['tp']} FN={res['fn']} FP={res['fp']} | "
+            f"Precision={res['precision']:.2%} Recall={res['recall']:.2%} | "
+            f"CVEs={res['cve_count']} | Elapsed={res['elapsed_seconds']}s"
+        )
+        if res.get("missed_ids"):
+            print(f"  Missed IDs: {res['missed_ids']}")
+        if res.get("false_positives"):
+            print(f"  False Positives: {res['false_positives']}")
+    print(f"Report written to: {report_path}\n")
+    return 0 if total_fp == 0 else 1
