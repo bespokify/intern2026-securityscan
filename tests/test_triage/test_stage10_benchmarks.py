@@ -328,3 +328,135 @@ def test_build_milestone_summary_markdown_handles_present_and_missing_reports(
     assert "OWASP Juice Shop" in md
     assert "100.00%" in md
     assert "MISSING" in md
+
+
+def test_run_whitebox_and_blackbox_runners_handle_real_cve_attributes(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from scripts import _benchmark_common as bc
+
+    from websecuritycheck.analysis.correlation.policy import CorrelationKind, CorrelationStatus
+    from websecuritycheck.analysis.cve.models import InjectionSubtype
+    from websecuritycheck.domain.analysis_models import (
+        CVECandidate,
+        TechnologyTargetRef,
+    )
+    from websecuritycheck.domain.enums import TechnologyCategory
+
+    ep = make_endpoint(method="GET", path="/rest/products/search")
+    cve_cand = CVECandidate(
+        cve_candidate_id="CVC-001",
+        cve_id="CVE-2019-10748",
+        target_technology=TechnologyTargetRef(
+            name="sequelize",
+            version="5.15.0",
+            category=TechnologyCategory.OTHER,
+        ),
+        affected_range="<5.15.1",
+        confidence=ConfidenceLevel.MEDIUM,
+        match_rationale="Sequelize SQLi CVE",
+        evidence_refs=["EVD-001"],
+    )
+    rec_cve = SimpleNamespace(
+        kind=CorrelationKind.CVE_TECHNOLOGY,
+        status=CorrelationStatus.VERIFIED,
+        endpoint_id=None,
+        input_ref=None,
+        cve_candidate_ref="CVC-001",
+        injection_subtype=InjectionSubtype.SQL_INJECTION,
+    )
+    rec_sink = SimpleNamespace(
+        kind=CorrelationKind.INPUT_SINK,
+        status=CorrelationStatus.VERIFIED,
+        endpoint_id=ep.endpoint_id,
+        input_ref="INP-001",
+        cve_candidate_ref=None,
+        injection_subtype=InjectionSubtype.SQL_INJECTION,
+    )
+    inp = SimpleNamespace(input_id="INP-001", parameter_name="q")
+    req = SimpleNamespace(
+        target_model=SimpleNamespace(endpoints=[ep], technologies=[]),
+    )
+    collected = SimpleNamespace(request=req)
+    envelope = SimpleNamespace(
+        output=SimpleNamespace(
+            inputs=[inp],
+            cve_candidates=[cve_cand],
+            sink_candidates=[],
+        ),
+        correlation=SimpleNamespace(records=[rec_sink, rec_cve]),
+    )
+    cve_res = SimpleNamespace(cve_candidates=(cve_cand,))
+    canary_res = SimpleNamespace(
+        signals=(),
+        total_requests_sent=0,
+        stop_reason=SimpleNamespace(value="COMPLETED"),
+        warnings=(),
+    )
+
+    async def fake_collect(*args, **kwargs):
+        return collected
+
+    async def fake_run_m2(*args, **kwargs):
+        return envelope
+
+    async def fake_aextract_cve(*args, **kwargs):
+        return cve_res
+
+    async def fake_canary(*args, **kwargs):
+        return canary_res
+
+    monkeypatch.setattr(bc, "_preflight_target", lambda *a, **kw: None)
+    monkeypatch.setattr(bc, "collect_m1_with_diagnostics", fake_collect)
+    monkeypatch.setattr(bc, "run_module2", fake_run_m2)
+    monkeypatch.setattr(bc, "extract_input_candidates", lambda r: SimpleNamespace(inputs=[]))
+    monkeypatch.setattr(bc, "aextract_cve_candidates", fake_aextract_cve)
+    monkeypatch.setattr(bc, "run_blackbox_canary_triage", fake_canary)
+
+    gt = json.loads((BENCHMARKS_DIR / "ground_truth_juiceshop.json").read_text(encoding="utf-8"))
+    wb = asyncio.run(
+        bc._run_whitebox_benchmark(
+            "juiceshop",
+            gt,
+            url="http://127.0.0.1:3000",
+            source_dir=tmp_path,
+            auth_headers={},
+            include_browser=False,
+            include_js_bundles=False,
+            include_graphql=False,
+            live_osv=False,
+        )
+    )
+    assert wb["cve_count"] == 1
+    assert wb["tp"] == 1
+
+    bb = asyncio.run(
+        bc._run_blackbox_benchmark(
+            "juiceshop",
+            gt,
+            url="http://127.0.0.1:3000",
+            auth_headers={},
+            include_browser=False,
+            include_js_bundles=False,
+            include_graphql=False,
+            live_osv=False,
+            max_requests=50,
+        )
+    )
+    assert bb["cve_count"] == 1
+    assert bb["cves"][0]["affected_product"] == "sequelize"
+
+    assert (
+        bc.run_benchmark_cli(
+            target_name="juiceshop",
+            ground_truth_path=BENCHMARKS_DIR / "ground_truth_juiceshop.json",
+            default_port=3000,
+            default_report_path=tmp_path / "out.json",
+            argv=["--mode", "both"],
+        )
+        == 2
+    )

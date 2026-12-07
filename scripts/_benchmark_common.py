@@ -333,13 +333,13 @@ async def _run_whitebox_benchmark(
 
     ep_by_id = {ep.endpoint_id: ep for ep in collected.request.target_model.endpoints}
     inp_by_id = {inp.input_id: inp for inp in envelope.output.inputs}
-    cve_by_id = {c.cve_id: c for c in envelope.output.cves}
+    cve_by_id = {c.cve_candidate_id: c for c in envelope.output.cve_candidates}
 
     observed_records: list[dict[str, Any]] = []
     for rec in envelope.correlation.records:
         ep = ep_by_id.get(rec.endpoint_id) if rec.endpoint_id else None
         inp = inp_by_id.get(rec.input_ref) if rec.input_ref else None
-        cve_obj = cve_by_id.get(rec.cve_ref) if rec.cve_ref else None
+        cve_obj = cve_by_id.get(rec.cve_candidate_ref) if rec.cve_candidate_ref else None
         observed_records.append(
             {
                 "kind": rec.kind.value,
@@ -435,7 +435,12 @@ async def _run_blackbox_benchmark(
 
     ep_by_id = {ep.endpoint_id: ep for ep in collected.request.target_model.endpoints}
     cve_records = [
-        {"cve_id": c.cve_id, "affected_product": c.affected_product} for c in cve_res.cves
+        {
+            "cve_id": c.cve_id,
+            "affected_product": c.target_technology.name,
+            "version": c.target_technology.version,
+        }
+        for c in cve_res.cve_candidates
     ]
     metrics = score_benchmark_blackbox(
         gt.get("blackbox_expected", []),
