@@ -2,6 +2,16 @@
 
 from __future__ import annotations
 
+from .detectors import (
+    DBMS_ERROR_SIGNATURES,
+    XSS_CANARY_PAYLOAD,
+    CRLFCanaryDetector,
+    NoSQLiCanaryDetector,
+    SQLiCanaryDetector,
+    SSTICanaryDetector,
+    XSSCanaryDetector,
+    build_default_a05_canary_detectors,
+)
 from .models import (
     DEFAULT_DESTRUCTIVE_PATH_TOKENS,
     CanaryBaseline,
@@ -26,7 +36,10 @@ from .runner import (
 )
 
 __all__ = [
+    "DBMS_ERROR_SIGNATURES",
     "DEFAULT_DESTRUCTIVE_PATH_TOKENS",
+    "XSS_CANARY_PAYLOAD",
+    "CRLFCanaryDetector",
     "CanaryBaseline",
     "CanaryBudgetExhaustedError",
     "CanaryCircuitOpenError",
@@ -40,6 +53,11 @@ __all__ = [
     "CanarySignalRecord",
     "CanarySkipDiagnostic",
     "CanaryStopReason",
+    "NoSQLiCanaryDetector",
+    "SQLiCanaryDetector",
+    "SSTICanaryDetector",
+    "XSSCanaryDetector",
+    "build_default_a05_canary_detectors",
     "is_safe_canary_target",
     "redact_headers",
     "redact_text",
