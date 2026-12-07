@@ -215,3 +215,116 @@ def test_run_benchmark_cli_requires_existing_source_dir_for_whitebox(capsys) -> 
     err = capsys.readouterr().err
     assert "--source-dir" in err
     assert "--mode blackbox" in err
+
+
+def test_target_eval_scripts_expose_cli_and_validate_missing_source_dir(capsys) -> None:
+    import importlib.util
+
+    for script_name in ("eval_juiceshop_a05.py", "eval_pygoat_a05.py", "eval_dvna_a05.py"):
+        script_path = REPO_ROOT / "scripts" / script_name
+        assert script_path.is_file(), f"Missing script: {script_path}"
+        spec = importlib.util.spec_from_file_location(script_name.removesuffix(".py"), script_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod.GROUND_TRUTH_PATH.is_file()
+        assert mod.main(["--mode", "whitebox"]) == 2
+        assert "--source-dir" in capsys.readouterr().err
+
+
+def test_build_milestone_summary_markdown_handles_present_and_missing_reports(
+    tmp_path: Path,
+) -> None:
+    from scripts.generate_a05_milestone_report import build_milestone_summary_markdown
+
+    labs_report = tmp_path / "a05_labs_eval.json"
+    labs_report.write_text(
+        json.dumps(
+            {
+                "mode": "both",
+                "modes": {
+                    "whitebox": [
+                        {
+                            "target": "express-lab",
+                            "tp": 10,
+                            "fn": 0,
+                            "fp": 0,
+                            "precision": 1.0,
+                            "recall": 1.0,
+                        },
+                        {
+                            "target": "python-lab",
+                            "tp": 10,
+                            "fn": 0,
+                            "fp": 0,
+                            "precision": 1.0,
+                            "recall": 1.0,
+                        },
+                    ],
+                    "blackbox": [
+                        {
+                            "target": "express-lab",
+                            "tp": 4,
+                            "fn": 0,
+                            "fp": 0,
+                            "precision": 1.0,
+                            "recall": 1.0,
+                        },
+                        {
+                            "target": "python-lab",
+                            "tp": 4,
+                            "fn": 0,
+                            "fp": 0,
+                            "precision": 1.0,
+                            "recall": 1.0,
+                        },
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    js_report = tmp_path / "juiceshop_a05_eval.json"
+    js_report.write_text(
+        json.dumps(
+            {
+                "target": "juiceshop",
+                "display_name": "OWASP Juice Shop",
+                "modes": {
+                    "whitebox": {
+                        "tp": 5,
+                        "fn": 1,
+                        "fp": 0,
+                        "precision": 1.0,
+                        "recall": 0.8333,
+                        "cve_count": 3,
+                        "total_a05_findings": 12,
+                    },
+                    "blackbox": {
+                        "tp": 2,
+                        "fn": 0,
+                        "fp": 0,
+                        "precision": 1.0,
+                        "recall": 1.0,
+                        "cve_count": 2,
+                        "unique_signal_count": 4,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    md = build_milestone_summary_markdown(
+        {
+            "a05_labs": labs_report,
+            "juiceshop": js_report,
+            "pygoat": tmp_path / "pygoat_a05_eval.json",
+            "dvna": tmp_path / "dvna_a05_eval.json",
+        }
+    )
+    assert "express-lab" in md
+    assert "OWASP Juice Shop" in md
+    assert "100.00%" in md
+    assert "MISSING" in md
