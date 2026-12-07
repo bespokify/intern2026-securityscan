@@ -501,3 +501,36 @@ def test_canary_403_breaker_and_non_consecutive_reset() -> None:
     )
     assert res.stop_reason == CanaryStopReason.AUTH_FAILURE
     assert res.total_requests_sent == 5
+
+
+class _RemoteErrorDetector:
+    detector_id = "remote_err"
+
+    async def probe(self, *, endpoint, candidate, baseline, client):
+        await client.send_probe(
+            method=endpoint.method,
+            url=f"{endpoint.origin}{endpoint.path}?{candidate.parameter_name}=err",
+            payload_summary="err",
+        )
+        return ()
+
+
+def test_canary_detector_http_error_does_not_abort_remaining_detectors() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "err" in str(request.url):
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(200, text="ok")
+
+    tm, inputs = _make_target_and_inputs([("https://app.lab.local", "/search", "GET")])
+    res = asyncio.run(
+        run_blackbox_canary_triage(
+            tm,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True),
+            detectors=(_RemoteErrorDetector(), _SignalEmittingDetector()),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert res.stop_reason == CanaryStopReason.COMPLETED
+    assert len(res.signals) == 1
+    assert any("Server disconnected" in w for w in res.warnings)

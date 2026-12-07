@@ -307,6 +307,7 @@ async def run_blackbox_canary_triage(
     async with httpx.AsyncClient(
         follow_redirects=False,
         timeout=cfg.timeout_seconds,
+        limits=httpx.Limits(max_keepalive_connections=0),
         transport=transport,
     ) as http_client:
         probe_client = CanaryProbeClient(
@@ -373,12 +374,18 @@ async def run_blackbox_canary_triage(
                         raise CanaryBudgetExhaustedError("max_total_requests budget exhausted")
                     if probe_client.remaining_input_budget <= 0:
                         break
-                    found = await detector.probe(
-                        endpoint=ep,
-                        candidate=cand,
-                        baseline=baseline,
-                        client=probe_client,
-                    )
+                    try:
+                        found = await detector.probe(
+                            endpoint=ep,
+                            candidate=cand,
+                            baseline=baseline,
+                            client=probe_client,
+                        )
+                    except httpx.HTTPError as exc:
+                        warnings.append(
+                            f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: {exc}"
+                        )
+                        continue
                     signals.extend(found)
             except CanaryCircuitOpenError as exc:
                 stop_reason = exc.reason
