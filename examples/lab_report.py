@@ -77,16 +77,26 @@ def _code_block(sink_code: str | None) -> str:
 
 
 def _proofs(proofs) -> str:
+    # Works for both the SQLi DetectionProof (carries a technique) and the XSS
+    # XSSProof (reflection-based, no technique), so one report renders either.
     out = []
-    for p in proofs or []:
-        summary = _e(p.redacted_payload_summary or "(no payload summary)")
+    # Verified proofs first so a CONFIRMED finding leads with what confirmed it,
+    # not a trailing non-verified candidate.
+    for p in sorted(proofs or [], key=lambda x: not getattr(x, "verified", False)):
+        summary = _e(getattr(p, "redacted_payload_summary", None) or "(no payload summary)")
+        technique = getattr(p, "technique", None)
+        label = _e(technique.value if technique is not None else "XSS reflection")
+        repeatable = getattr(p, "repeatable", None)
+        rep = f" · repeatable={_e(repeatable)}" if repeatable is not None else ""
+        ctl = len(getattr(p, "control_observation_refs", []) or [])
+        tst = len(getattr(p, "test_observation_refs", []) or [])
+        evd = len(getattr(p, "evidence_refs", []) or [])
         out.append(
-            f"<div class='proof'><b class='mono'>{_e(p.technique.value)}</b> · "
-            f"verified={_e(p.verified)} · repeatable={_e(p.repeatable)}<br>"
+            f"<div class='proof'><b class='mono'>{label}</b> · "
+            f"verified={_e(getattr(p, 'verified', '?'))}{rep}<br>"
             f"<span class='mono'>{summary}</span><br>"
-            f"<span class='sub'>control obs: {_e(len(p.control_observation_refs))} · "
-            f"test obs: {_e(len(p.test_observation_refs))} · "
-            f"evidence: {_e(len(p.evidence_refs))}</span></div>"
+            f"<span class='sub'>control obs: {_e(ctl)} · "
+            f"test obs: {_e(tst)} · evidence: {_e(evd)}</span></div>"
         )
     return "".join(out)
 
@@ -105,14 +115,26 @@ def _finding_section(finding: dict) -> str:
     proofs_html = _proofs(result.proofs)
     where = f"{_e(endpoint.get('method'))} {_e(endpoint.get('url'))}"
 
+    # Category-agnostic summary line: only show DBMS / techniques when present
+    # (they are SQLi concepts), always show how many proofs actually verified.
+    n_verified = sum(1 for p in (result.proofs or []) if getattr(p, "verified", False))
+    bits = []
+    if finding.get("category"):
+        bits.append(f"<b>{_e(finding['category'])}</b>")
+    bits.append(f"parameter <b>{_e(inp.get('parameter'))}</b> ({_e(inp.get('location'))})")
+    if result.dbms_identified:
+        bits.append(f"DBMS {_e(result.dbms_identified)}")
+    if confirmed:
+        bits.append(f"techniques {_e(confirmed)}")
+    bits.append(f"{_e(n_verified)} verified proof(s)")
+    bits.append(f"{_e(result.estimated_requests_budget_used)} req")
+
     return f"""
 <section class="finding">
 <div class="fhead">
   <span class="badge {badge}">{_e(outcome)}</span>
   <div><div class="mono">{where}</div>
-  <div class="sub">parameter <b>{_e(inp.get('parameter'))}</b>
-  ({_e(inp.get('location'))}) · DBMS {_e(result.dbms_identified or '-')} ·
-  confirmed {_e(confirmed or 'none')} · {_e(result.estimated_requests_budget_used)} req</div></div>
+  <div class="sub">{' &middot; '.join(bits)}</div></div>
 </div>
 
 <p class="sub">{_e(finding['rationale'])}</p>
@@ -123,7 +145,7 @@ def _finding_section(finding: dict) -> str:
 {('<h3>Proof</h3>' + proofs_html) if proofs_html else ''}
 
 <table><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>
-<th>Injection hints</th><th>Budget</th><th>sqlmap</th></tr></thead>
+<th>Hints</th><th>Budget</th><th>Execution</th></tr></thead>
 <tbody>{_plan_exec_rows(plan['test_cases'], result.case_results)}</tbody></table>
 </section>"""
 
@@ -155,8 +177,19 @@ def _plan_exec_rows(test_cases: list[dict], case_results) -> str:
     return "".join(out)
 
 
-def write_report(path: Path, findings: list[dict], *, use_llm: bool, target: str) -> None:
-    """Render one combined HTML report covering every SQLi endpoint tested."""
+def write_report(
+    path: Path,
+    findings: list[dict],
+    *,
+    use_llm: bool,
+    target: str,
+    title: str = "A05 Injection — live lab verdict",
+) -> None:
+    """Render one combined HTML report covering every endpoint tested.
+
+    `findings` may mix categories (each finding optionally carries a "category"
+    label); `title` names what the run covered (SQLi, XSS, or both).
+    """
     planner = "gpt-4o" if use_llm else "deterministic"
     total = len(findings)
     confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
@@ -164,10 +197,10 @@ def write_report(path: Path, findings: list[dict], *, use_llm: bool, target: str
 
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Lab SQLi E2E Report</title><style>{_CSS}</style></head>
+<title>Lab A05 E2E Report</title><style>{_CSS}</style></head>
 <body><div class="wrap">
 <p class="eyebrow">WebSecurity SDK · M1 → M2 → M3 · {planner} planner</p>
-<h1>SQL Injection — live lab verdict</h1>
+<h1>{_e(title)}</h1>
 <p class="sub">Target <b class="mono">{_e(target)}</b></p>
 
 <div class="grid">
@@ -178,7 +211,7 @@ def write_report(path: Path, findings: list[dict], *, use_llm: bool, target: str
 
 {sections}
 
-<footer>generated by examples/run_lab_sqli_e2e.py · {_e(total)} endpoint(s),
+<footer>generated by examples/run_lab_e2e.py · {_e(total)} endpoint(s),
 {_e(confirmed)} confirmed</footer>
 </div></body></html>"""
     path.write_text(doc, encoding="utf-8")

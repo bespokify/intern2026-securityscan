@@ -13,10 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from ...domain.analysis_models import VulnerabilityCategory
-from ..contracts import SQLiSafetyPolicy, capability_fingerprint
-from .author import PROMPT_VERSION, TacticAuthor
+from ..category_spec import spec_for
+from ..contracts import SafetyPolicy, capability_fingerprint
+from .author import TacticAuthor
 from .models import (
     TACTIC_SCHEMA_VERSION,
     AdmittedTactic,
@@ -39,6 +41,9 @@ from .wstg import (
     validate_snapshot,
 )
 
+if TYPE_CHECKING:
+    from ..category_spec import CategorySpec
+
 DEFAULT_MAX_RETRIES = 2
 
 
@@ -60,16 +65,18 @@ class ResolvedTactic:
 
 def environment_fingerprint(
     category: VulnerabilityCategory,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
     *,
     wstg_version: str = EXPECTED_WSTG_VERSION,
+    spec: CategorySpec | None = None,
 ) -> EnvironmentFingerprint:
+    spec = spec or spec_for(category)
     return EnvironmentFingerprint(
         vulnerability_category=category.value,
         wstg_version=wstg_version,
         tactic_schema_version=TACTIC_SCHEMA_VERSION,
         tactic_schema_sha256=bundled_schema_sha256(),
-        capability_fingerprint=capability_fingerprint(),
+        capability_fingerprint=capability_fingerprint(spec.capability_set),
         safety_policy_fingerprint=safety_policy.fingerprint(),
     )
 
@@ -80,13 +87,15 @@ def resolve_tactic(
     registry: TacticRegistry,
     author: TacticAuthor,
     adapter: WstgAdapter,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
     model_name: str,
     max_retries: int = DEFAULT_MAX_RETRIES,
     now: datetime | None = None,
+    spec: CategorySpec | None = None,
 ) -> ResolvedTactic:
+    spec = spec or spec_for(category)
     trace: list[str] = []
-    env_fp = environment_fingerprint(category, safety_policy)
+    env_fp = environment_fingerprint(category, safety_policy, spec=spec)
 
     active = registry.get_active(category.value)
     if active is not None and active.metadata.environment_fingerprint == env_fp.value():
@@ -105,7 +114,11 @@ def resolve_tactic(
     for attempt in range(max_retries + 1):
         try:
             candidate = author.author(
-                snapshot, safety_policy=safety_policy, attempt=attempt, feedback=feedback
+                snapshot,
+                safety_policy=safety_policy,
+                attempt=attempt,
+                feedback=feedback,
+                spec=spec,
             )
         except Exception as exc:
             trace.append(f"author: attempt {attempt} raised {type(exc).__name__}")
@@ -113,7 +126,9 @@ def resolve_tactic(
             feedback = last_report
             continue
 
-        violations = admit_tactic(candidate, snapshot=snapshot, safety_policy=safety_policy)
+        violations = admit_tactic(
+            candidate, snapshot=snapshot, safety_policy=safety_policy, spec=spec
+        )
         if not violations:
             admitted = _publish(
                 candidate,
@@ -125,6 +140,7 @@ def resolve_tactic(
                 model_name=model_name,
                 attempts=attempt + 1,
                 now=now or datetime.now(UTC),
+                spec=spec,
             )
             trace.append(f"publish: {admitted.metadata.tactic_version}")
             return ResolvedTactic(
@@ -169,19 +185,21 @@ def _publish(
     snapshot: WstgSnapshot,
     env_fp: EnvironmentFingerprint,
     category: VulnerabilityCategory,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
     registry: TacticRegistry,
     model_name: str,
     attempts: int,
     now: datetime,
+    spec: CategorySpec | None = None,
 ) -> AdmittedTactic:
+    spec = spec or spec_for(category)
     compatibility = CompatibilityFingerprint(
         vulnerability_category=category.value,
         wstg_version=snapshot.wstg_version,
         wstg_content_sha256=snapshot.content_hash(),
         tactic_schema_version=TACTIC_SCHEMA_VERSION,
         tactic_schema_sha256=bundled_schema_sha256(),
-        capability_fingerprint=capability_fingerprint(),
+        capability_fingerprint=capability_fingerprint(spec.capability_set),
         safety_policy_fingerprint=safety_policy.fingerprint(),
     )
     version = registry.next_version(category.value)
@@ -198,7 +216,7 @@ def _publish(
         wstg_requested_id=snapshot.requested_id,
         wstg_version=snapshot.wstg_version,
         authoring_model=model_name,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=spec.author_prompt_version,
         authoring_attempts=attempts,
         created_at=now,
     )
