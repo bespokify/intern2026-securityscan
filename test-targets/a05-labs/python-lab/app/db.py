@@ -47,3 +47,27 @@ class _InMemoryCollection:
 
 
 COLLECTION = _InMemoryCollection()
+
+
+def escape_filter_chars(value: str) -> str:
+    """Strip LDAP filter metacharacters for negative-control endpoints."""
+    for ch in ("\\", "*", "(", ")", "\x00"):
+        value = value.replace(ch, "")
+    return value
+
+
+class _InMemoryLDAPClient:
+    """Lightweight in-memory LDAP directory stub for A05 LDAPi lab testing."""
+
+    def __init__(self) -> None:
+        self._entries = [
+            {"dn": "uid=alice,dc=lab,dc=local", "uid": "alice"},
+            {"dn": "uid=bob,dc=lab,dc=local", "uid": "bob"},
+        ]
+
+    def search(self, base: str, flt: str) -> list[dict[str, str]]:
+        _ = base
+        return [e for e in self._entries if e["uid"] in flt or "*" in flt]
+
+
+LDAP_CLIENT = _InMemoryLDAPClient()

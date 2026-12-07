@@ -25,10 +25,10 @@ Usage: ./scripts/kali-test.sh <command> [extra args...]
 
 Commands:
   doctor      Verify .venv, .env, and installed security tool binaries
-  unit        Run full offline pytest suite (M1, M2, tools, tactics)
+  unit        Run full offline pytest suite (M1, M2, tools, triage, tactics)
   rules       Run live Opengrep CLI tests against curated A05 rulesets
   cf          Run live Cloudflare M1->M2 integration & envelope capture
-  labs-eval   Evaluate M1->M2 Precision/Recall against Tier 1 Docker labs
+  labs-eval   Evaluate Whitebox (M1->M2) + Blackbox (Canary) on Tier 1 labs
   labs-up     Start Tier 1 labs via local Docker Compose (if Docker on Kali)
   labs-down   Stop Tier 1 labs via local Docker Compose
   all         Run doctor -> unit -> rules -> labs-eval
@@ -59,7 +59,7 @@ case "$cmd" in
 
   unit)
     cd "$REPO_ROOT"
-    "$PYTHON_BIN" -m pytest tests/test_pipeline.py tests/test_analysis tests/test_tools tests/test_tactics -v "$@"
+    "$PYTHON_BIN" -m pytest tests/test_pipeline.py tests/test_analysis tests/test_tools tests/test_triage tests/test_tactic_planning -v "$@"
     ;;
 
   rules)

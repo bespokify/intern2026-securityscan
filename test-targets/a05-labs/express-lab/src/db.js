@@ -69,9 +69,26 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+function escapeLDAP(value) {
+  return String(value || "").replace(/[\\*()\0]/g, "");
+}
+
+const ldapClient = {
+  search(_base, opts, cb) {
+    const filter = (opts && opts.filter) || "";
+    const matched = USERS.filter((u) => filter.includes(u.username) || filter.includes("*"));
+    if (typeof cb === "function") {
+      cb(null, matched);
+    }
+    return matched;
+  },
+};
+
 module.exports = {
   initDatabases,
   db,
   usersCollection,
   escapeHtml,
+  escapeLDAP,
+  ldapClient,
 };

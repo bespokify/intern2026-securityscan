@@ -129,6 +129,42 @@ const OPENAPI_DOC = {
         responses: { "200": { description: "OK" } },
       },
     },
+    "/api/v1/redirect": {
+      get: {
+        parameters: [{ name: "next", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/api/v1/grep": {
+      get: {
+        parameters: [{ name: "flag", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/api/v1/ldap": {
+      get: {
+        parameters: [{ name: "user", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/api/v1/safe/redirect": {
+      get: {
+        parameters: [{ name: "next", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/api/v1/safe/grep": {
+      get: {
+        parameters: [{ name: "flag", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/api/v1/safe/ldap": {
+      get: {
+        parameters: [{ name: "user", in: "query", schema: { type: "string" } }],
+        responses: { "200": { description: "OK" } },
+      },
+    },
   },
 };
 
