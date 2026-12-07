@@ -25,7 +25,8 @@ from ...domain.analysis_models import (
 from ...domain.enums import TechnologyCategory
 from ...hypothesis.generate import GenerationResult
 from ...hypothesis.guard import HypothesisGuardError, enforce
-from ..contracts import SQLiSafetyPolicy
+from ..category_spec import spec_for
+from ..contracts import SafetyPolicy
 from ..stage_a.author import TacticAuthor
 from ..stage_a.registry import TacticRegistry
 from ..stage_a.resolver import TacticResolutionError, resolve_tactic
@@ -40,7 +41,6 @@ from .models import (
     TacticRef,
 )
 from .planner import (
-    PROMPT_VERSION,
     DefaultRequestTemplateResolver,
     Planner,
     RequestTemplateResolver,
@@ -55,18 +55,41 @@ def prepare_sql_injection_plan(
     hypothesis_id: str,
     envelope: Module2CorrelationEnvelope,
     request: Module2AnalysisRequest,
+    **kwargs,
+) -> PlanningPreparationResult:
+    """Back-compat wrapper: plan a SQL injection hypothesis.
+
+    Equivalent to ``prepare_validation_plan(..., category=SQL_INJECTION)``.
+    """
+    return prepare_validation_plan(
+        generation,
+        hypothesis_id,
+        envelope,
+        request,
+        category=VulnerabilityCategory.SQL_INJECTION,
+        **kwargs,
+    )
+
+
+def prepare_validation_plan(
+    generation: GenerationResult,
+    hypothesis_id: str,
+    envelope: Module2CorrelationEnvelope,
+    request: Module2AnalysisRequest,
     *,
+    category: VulnerabilityCategory,
     registry: TacticRegistry,
     author: TacticAuthor,
     planner: Planner,
     wstg_adapter: WstgAdapter,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
     model_name: str,
     request_resolver: RequestTemplateResolver | None = None,
     max_tactic_retries: int = 2,
     max_plan_retries: int = DEFAULT_MAX_PLAN_RETRIES,
     now: datetime | None = None,
 ) -> PlanningPreparationResult:
+    spec = spec_for(category)
     now = now or datetime.now(UTC)
     request_resolver = request_resolver or DefaultRequestTemplateResolver()
     trace: list[str] = []
@@ -94,13 +117,14 @@ def prepare_sql_injection_plan(
         )
     trace.append("guard: hypothesis re-validated against the sealed envelope")
 
-    if hypothesis.vulnerability_category != VulnerabilityCategory.SQL_INJECTION:
+    if hypothesis.vulnerability_category != category:
         return _fail(
             hypothesis_id,
             PlanningStatus.UNSUPPORTED,
             PlanningStage.CONTEXT_BINDING,
             "E_CATEGORY_UNSUPPORTED",
-            f"the SQLi MVP does not support {hypothesis.vulnerability_category.value}",
+            f"planning for {category.value} cannot accept a "
+            f"{hypothesis.vulnerability_category.value} hypothesis",
             trace,
         )
 
@@ -109,15 +133,16 @@ def prepare_sql_injection_plan(
             hypothesis_id,
             PlanningStatus.POLICY_BLOCKED,
             PlanningStage.CONTEXT_BINDING,
-            "E_SQLI_NOT_AUTHORIZED",
-            "active SQLi testing is not authorized (SQLiSafetyPolicy.enabled is false)",
+            spec.not_authorized_code,
+            f"active {category.value} testing is not authorized "
+            "(safety policy enabled is false)",
             trace,
         )
 
     # --- Stage A: resolve or author the tactic ------------------------------ #
     try:
         resolved = resolve_tactic(
-            VulnerabilityCategory.SQL_INJECTION,
+            category,
             registry=registry,
             author=author,
             adapter=wstg_adapter,
@@ -125,6 +150,7 @@ def prepare_sql_injection_plan(
             model_name=model_name,
             max_retries=max_tactic_retries,
             now=now,
+            spec=spec,
         )
     except WstgRetrievalError as exc:
         return _fail(
@@ -189,11 +215,12 @@ def prepare_sql_injection_plan(
             draft,
             context,
             model_name=model_name,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=spec.planner_prompt_version,
             attempts=attempt + 1,
             now=now,
+            spec=spec,
         )
-        violations = validate_plan(plan, context)
+        violations = validate_plan(plan, context, spec)
         if not violations:
             trace.append(f"plan: admitted {plan.plan_id} with {len(plan.test_cases)} case(s)")
             return PlanningPreparationResult(
@@ -252,7 +279,7 @@ def _bind_context(
     envelope: Module2CorrelationEnvelope,
     request: Module2AnalysisRequest,
     tactic,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
     request_resolver: RequestTemplateResolver,
     trace: list[str],
 ) -> tuple[PlanningContext | None, PlanningPreparationResult | None]:

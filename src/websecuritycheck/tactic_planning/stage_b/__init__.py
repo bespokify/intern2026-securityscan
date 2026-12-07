@@ -7,7 +7,7 @@ explaining why no plan was produced.
 
 from __future__ import annotations
 
-from .coordinator import prepare_sql_injection_plan
+from .coordinator import prepare_sql_injection_plan, prepare_validation_plan
 from .handoff import build_m3_handoff, render_report_html
 from .models import (
     ExecutionLimits,
@@ -66,6 +66,7 @@ __all__ = [
     "build_m3_handoff",
     "format_test_plan",
     "prepare_sql_injection_plan",
+    "prepare_validation_plan",
     "prompt_for",
     "render_report_html",
     "validate_plan",

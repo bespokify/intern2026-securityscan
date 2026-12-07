@@ -219,6 +219,7 @@ async def _run(use_llm: bool, report_path: Path) -> int:
         )
         findings.append(
             {
+                "category": "SQL Injection",
                 "handoff": handoff,
                 "result": result,
                 "sink_code": sink_obj.code_window if sink_obj else None,
@@ -229,7 +230,13 @@ async def _run(use_llm: bool, report_path: Path) -> int:
     if not findings:
         print("no plan reached execution")
         return 1
-    write_report(report_path, findings, use_llm=use_llm, target=LAB_URL)
+    write_report(
+        report_path,
+        findings,
+        use_llm=use_llm,
+        target=LAB_URL,
+        title="SQL Injection — live lab verdict",
+    )
     confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
     print(f"\n[report] {len(findings)} endpoint(s), {confirmed} CONFIRMED -> {report_path}")
     return 0

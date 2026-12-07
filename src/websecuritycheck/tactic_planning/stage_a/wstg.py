@@ -29,9 +29,10 @@ from typing import Protocol, runtime_checkable
 from ...domain.analysis_models import VulnerabilityCategory
 from .models import WstgSnapshot, WstgSnapshotMetadata
 
-#: The one authoritative mapping for the MVP. (bare_id, versioned_id).
+#: The authoritative category -> WSTG id mapping. (bare_id, versioned_id).
 CATEGORY_TO_WSTG: dict[VulnerabilityCategory, tuple[str, str]] = {
     VulnerabilityCategory.SQL_INJECTION: ("WSTG-INPV-05", "WSTG-v42-INPV-05"),
+    VulnerabilityCategory.XSS: ("WSTG-INPV-01", "WSTG-v42-INPV-01"),
 }
 
 EXPECTED_WSTG_VERSION = "v42"
@@ -46,6 +47,10 @@ WSTG_DOC_PATHS: dict[str, str] = {
     "WSTG-INPV-05": (
         "document/4-Web_Application_Security_Testing/"
         "07-Input_Validation_Testing/05-Testing_for_SQL_Injection.md"
+    ),
+    "WSTG-INPV-01": (
+        "document/4-Web_Application_Security_Testing/"
+        "07-Input_Validation_Testing/01-Testing_for_Reflected_Cross_Site_Scripting.md"
     ),
 }
 

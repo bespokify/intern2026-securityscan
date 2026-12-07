@@ -19,9 +19,16 @@ identifier, and code owns admission.
 
 from __future__ import annotations
 
+from .category_spec import (
+    CategorySpec,
+    UnsupportedCategoryError,
+    spec_for,
+    supported_categories,
+)
 from .contracts import (
     CAPABILITY_CONTRACTS,
     RiskProfile,
+    SafetyPolicy,
     SQLiSafetyPolicy,
     SQLiTechnique,
     capability_fingerprint,
@@ -29,8 +36,13 @@ from .contracts import (
 
 __all__ = [
     "CAPABILITY_CONTRACTS",
+    "CategorySpec",
     "RiskProfile",
     "SQLiSafetyPolicy",
     "SQLiTechnique",
+    "SafetyPolicy",
+    "UnsupportedCategoryError",
     "capability_fingerprint",
+    "spec_for",
+    "supported_categories",
 ]
