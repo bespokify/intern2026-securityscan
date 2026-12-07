@@ -28,7 +28,13 @@ from .analysis.correlation import (
     build_correlation_envelope,
     correlate_evidence,
 )
-from .analysis.cve import extract_cve_candidates
+from .analysis.cve import (
+    AsyncVulnerabilityKnowledgePort,
+    VulnerabilityKnowledgeProvider,
+    aextract_cve_candidates,
+    extract_cve_candidates,
+    seed_manifest_technologies,
+)
 from .analysis.inputs import extract_input_candidates
 from .analysis.opengrep_adapter import AsyncSourceAnalysisPort
 from .analysis.route_binding import extract_route_bindings, seed_source_routes
@@ -310,6 +316,8 @@ async def run_module2(
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
     include_source_routes: bool = False,
+    cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
+    include_dependency_manifests: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run the Module 2 analysis pipeline over `request` and seal the envelope.
 
@@ -323,20 +331,39 @@ async def run_module2(
     `DiscoverySource.SOURCE_CODE` before input/route extraction and capped at
     `<= MEDIUM` confidence (`SOURCE_CODE_SEEDED_CAP`) during correlation.
 
+    When `include_dependency_manifests=True` (opt-in, default `False`), exact-version
+    dependencies from authorized repo manifests are grounded into
+    `TargetModel.technologies` before CVE extraction.
+
     `validate_module2_handoff` runs before the envelope is built: every ID the
     output references is checked back against the request, failing closed.
     """
     effective_request = request
-    seed_limitations: tuple[str, ...] = ()
-    seed_warnings: tuple[str, ...] = ()
+    seed_limitations: list[str] = []
+    seed_warnings: list[str] = []
     if include_source_routes:
-        seed_res = seed_source_routes(request)
+        seed_res = seed_source_routes(effective_request)
         effective_request = seed_res.seeded_request
-        seed_limitations = seed_res.limitations
-        seed_warnings = seed_res.warnings
+        seed_limitations.extend(seed_res.limitations)
+        seed_warnings.extend(seed_res.warnings)
+
+    if include_dependency_manifests:
+        manifest_res = seed_manifest_technologies(effective_request)
+        effective_request = manifest_res.seeded_request
+        seed_limitations.extend(manifest_res.limitations)
+        seed_warnings.extend(manifest_res.warnings)
 
     input_result = extract_input_candidates(effective_request)
-    cve_result = extract_cve_candidates(effective_request)
+    if cve_provider is not None and hasattr(cve_provider, "aquery_by_product"):
+        cve_result = await aextract_cve_candidates(
+            effective_request,
+            provider=cve_provider,  # type: ignore[arg-type]
+        )
+    else:
+        cve_result = extract_cve_candidates(
+            effective_request,
+            provider=cve_provider,  # type: ignore[arg-type]
+        )
     sink_result = await aextract_sink_candidates(
         effective_request,
         analyzer=analyzer,
@@ -428,6 +455,8 @@ async def run_pipeline(
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
     include_source_routes: bool = False,
+    cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
+    include_dependency_manifests: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run M1 recon then M2 analysis end to end, returning the sealed envelope."""
     request = await collect_m1(
@@ -443,6 +472,8 @@ async def run_pipeline(
         analyzer=analyzer,
         opengrep_payload=opengrep_payload,
         include_source_routes=include_source_routes,
+        cve_provider=cve_provider,
+        include_dependency_manifests=include_dependency_manifests,
     )
 
 
@@ -506,6 +537,9 @@ def build_multi_source_recon_steps(
     include_openapi: bool | None = None,
     include_browser: bool | None = None,
     include_zap_crawl: bool | None = None,
+    include_js_bundles: bool = False,
+    include_graphql: bool = False,
+    graphql_path: str = "/graphql",
     auth: ReconAuthConfig | None = None,
     openapi_paths: Sequence[str] = OPENAPI_PATHS,
     browser_max_pages: int = 10,
@@ -516,10 +550,18 @@ def build_multi_source_recon_steps(
     Combines passive HTTP probing, optional WhatWeb technology fingerprinting
     (populates `TargetModel.technologies` without ever passing credentials on
     CLI argv), optional OpenAPI discovery, optional/required Playwright browser
-    exploration, and optional ZAP crawling.
+    exploration, optional JS bundle surface extraction, optional read-only
+    GraphQL introspection, and optional ZAP crawling.
     """
     from mcp_servers.websec_tools import probes
-    from mcp_servers.websec_tools.recon import browser, openapi, whatweb, zap
+    from mcp_servers.websec_tools.recon import (
+        browser,
+        graphql,
+        js_bundle,
+        openapi,
+        whatweb,
+        zap,
+    )
 
     resolved_profile = ReconProfile(profile) if isinstance(profile, str) else profile
     def_openapi, def_browser, def_zap = _PROFILE_DEFAULTS[resolved_profile]
@@ -587,6 +629,29 @@ def build_multi_source_recon_steps(
                 "ZAP_CRAWL",
                 url,
                 lambda: zap.crawl_web(url),
+                optional=True,
+            )
+        )
+
+    if include_js_bundles:
+        steps.append(
+            ReconStep(
+                "extract_js_bundle_surface",
+                "JS_BUNDLE_SURFACE",
+                url,
+                lambda h=http_headers: js_bundle.extract_js_bundle_surface(url, headers=h),
+                optional=True,
+            )
+        )
+
+    if include_graphql:
+        gql_url = url.rstrip("/") + "/" + graphql_path.lstrip("/")
+        steps.append(
+            ReconStep(
+                "introspect_graphql",
+                "GRAPHQL_INTROSPECTION",
+                gql_url,
+                lambda u=gql_url, h=http_headers: graphql.introspect_graphql(u, headers=h),
                 optional=True,
             )
         )

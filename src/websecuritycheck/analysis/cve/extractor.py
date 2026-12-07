@@ -389,6 +389,31 @@ def extract_cve_candidates(
     )
 
 
+class _PreloadedSyncProvider:
+    """Bridge awaited AsyncVulnerabilityKnowledgePort results into sync extractor."""
+
+    def __init__(
+        self,
+        *,
+        is_complete_source: bool,
+        resolved: dict[
+            tuple[str, TechnologyCategory], tuple[ProductMatchKind, CPEProductEntry | None]
+        ],
+        advisories: dict[tuple[str, str], tuple[CVEAdvisoryRecord, ...]],
+    ) -> None:
+        self.is_complete_source = is_complete_source
+        self._resolved = resolved
+        self._advisories = advisories
+
+    def resolve_product(
+        self, normalized_name: str, category: TechnologyCategory
+    ) -> tuple[ProductMatchKind, CPEProductEntry | None]:
+        return self._resolved.get((normalized_name, category), (ProductMatchKind.UNMAPPED, None))
+
+    def query_by_product(self, vendor: str, product: str) -> tuple[CVEAdvisoryRecord, ...]:
+        return self._advisories.get((vendor, product), ())
+
+
 async def aextract_cve_candidates(
     request: Module2AnalysisRequest,
     *,
@@ -398,6 +423,45 @@ async def aextract_cve_candidates(
     caller_asserted_observation_ids: frozenset[ObservationId] | set[ObservationId] | None = None,
 ) -> CVEExtractionResult:
     """Asynchronous wrapper for CVE candidate extraction."""
+    if (
+        provider is not None
+        and hasattr(provider, "aresolve_product")
+        and hasattr(provider, "aquery_by_product")
+    ):
+        resolved_cache: dict[
+            tuple[str, TechnologyCategory], tuple[ProductMatchKind, CPEProductEntry | None]
+        ] = {}
+        advisories_cache: dict[tuple[str, str], tuple[CVEAdvisoryRecord, ...]] = {}
+        for tech in request.target_model.technologies:
+            if not tech.version or not tech.version.strip():
+                continue
+            norm_name, _norm_ver = normalize_technology_fingerprint(tech.name, tech.version)
+            res_key = (norm_name, tech.category)
+            if res_key not in resolved_cache:
+                resolved_cache[res_key] = await provider.aresolve_product(norm_name, tech.category)
+            match_kind, prod_entry = resolved_cache[res_key]
+            if (
+                match_kind not in (ProductMatchKind.UNMAPPED, ProductMatchKind.AMBIGUOUS)
+                and prod_entry is not None
+            ):
+                adv_key = (prod_entry.vendor, prod_entry.product)
+                if adv_key not in advisories_cache:
+                    advisories_cache[adv_key] = tuple(
+                        await provider.aquery_by_product(prod_entry.vendor, prod_entry.product)
+                    )
+        sync_provider: VulnerabilityKnowledgeProvider = _PreloadedSyncProvider(
+            is_complete_source=provider.is_complete_source,
+            resolved=resolved_cache,
+            advisories=advisories_cache,
+        )
+        return extract_cve_candidates(
+            request,
+            provider=sync_provider,
+            scope_policy=scope_policy,
+            caller_asserted_evidence_ids=caller_asserted_evidence_ids,
+            caller_asserted_observation_ids=caller_asserted_observation_ids,
+        )
+
     return extract_cve_candidates(
         request,
         provider=provider,  # type: ignore[arg-type]
@@ -408,4 +472,3 @@ async def aextract_cve_candidates(
 
 
 __all__ = ["aextract_cve_candidates", "extract_cve_candidates"]
-

@@ -460,3 +460,80 @@ app.get("/hidden-admin", (req, res) => {
         assert len(collected.request.target_model.endpoints) == ep_count_before
         assert len(env_double.correlation.records) == 2
 
+
+def test_build_multi_source_recon_steps_optional_js_bundle_and_graphql() -> None:
+    steps = build_multi_source_recon_steps(
+        "https://x.lab.local",
+        profile=ReconProfile.SPA,
+        include_js_bundles=True,
+        include_graphql=True,
+    )
+    by_id = {s.tool_id: s for s in steps}
+    assert "extract_js_bundle_surface" in by_id
+    assert by_id["extract_js_bundle_surface"].optional is True
+    assert by_id["extract_js_bundle_surface"].result_type == "JS_BUNDLE_SURFACE"
+    assert "introspect_graphql" in by_id
+    assert by_id["introspect_graphql"].optional is True
+    assert by_id["introspect_graphql"].result_type == "GRAPHQL_INTROSPECTION"
+    assert by_id["introspect_graphql"].target == "https://x.lab.local/graphql"
+
+
+@async_test
+async def test_run_module2_dependency_manifests_and_cached_osv_cve_correlation():
+    import tempfile
+    from pathlib import Path
+
+    from test_analysis.fixtures import make_endpoint, make_evidence_record
+
+    from websecuritycheck.analysis import CachedOSVCVEProvider, CorrelationKind
+    from websecuritycheck.domain.enums import DiscoverySource, TestingMode
+    from websecuritycheck.domain.models import TargetModel
+
+    with tempfile.TemporaryDirectory(prefix="m2_pipe_cve_") as td:
+        repo = Path(td).resolve()
+        (repo / "requirements.txt").write_text("Django==3.2.12\n", encoding="utf-8")
+        (repo / "package.json").write_text(
+            '{"dependencies": {"vm2": "3.9.17"}}', encoding="utf-8"
+        )
+        _init_git_repo(repo)
+
+        evd = make_evidence_record("EVD-001")
+        ep = make_endpoint(
+            origin="https://shop.lab.local",
+            path="/health",
+            method="GET",
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            evidence_refs=["EVD-001"],
+        )
+        req = Module2AnalysisRequest(
+            target_model=TargetModel(
+                target_id="TGT-001",
+                assessment_id="ASM-001",
+                last_updated=evd.captured_at,
+                scope_rules=make_scope_rules(
+                    testing_mode=TestingMode.WHITEBOX,
+                    source_repository_ref=str(repo),
+                ),
+                endpoints=[ep],
+            ),
+            evidence_records=[evd],
+            source_repo_path=str(repo),
+        )
+        policy = make_test_trust_policy()
+
+        # Default (include_dependency_manifests=False): no manifest CVE candidates
+        env_default = await run_module2(req, trust_policy=policy)
+        assert env_default.output.cve_candidates == []
+
+        # Opt-in manifest seeding + CachedOSVCVEProvider: detects A05 CVEs and seals cleanly
+        env_cve = await run_module2(
+            req,
+            trust_policy=policy,
+            cve_provider=CachedOSVCVEProvider(),
+            include_dependency_manifests=True,
+        )
+        assert len(env_cve.output.cve_candidates) >= 1
+        assert any(
+            rec.kind == CorrelationKind.CVE_TECHNOLOGY for rec in env_cve.correlation.records
+        )
+
