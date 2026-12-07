@@ -53,8 +53,10 @@ src = ["src", "mcp_servers", "examples"]
 select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-# The HTML/CSS report template has long, unbreakable template lines.
+# The HTML/CSS report templates have long, unbreakable template lines and use a
+# few typographic glyphs (e.g. the sink marker) on purpose.
 "src/websecuritycheck/tactic_planning/stage_b/handoff.py" = ["E501"]
+"examples/lab_report.py" = ["E501", "RUF001"]
 
 [tool.ruff.lint.isort]
 # `_builders` is the test suite's own helper module, not a dependency.

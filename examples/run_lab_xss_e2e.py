@@ -38,7 +38,7 @@ from test_tactic_planning._factories import (  # noqa: E402
     xss_tactic_document,
 )
 
-from lab_report import write_report  # noqa: E402
+from lab_report import render_pdf, write_report  # noqa: E402
 from websecuritycheck.analysis import (  # noqa: E402
     DEFAULT_A05_RULESETS_DIR,
     LocalOpengrepAdapter,
@@ -251,15 +251,23 @@ async def _run(use_llm: bool, report_path: Path) -> int:
     if not findings:
         print("no plan reached execution")
         return 1
-    write_report(
+    now = datetime.now()
+    generated = (
+        now.strftime("%b ") + str(now.day) + now.strftime(", %Y · ")
+        + now.strftime("%I:%M %p").lstrip("0")
+    )
+    html_text = write_report(
         report_path,
         findings,
         use_llm=use_llm,
         target=LAB_URL,
         title="Cross-Site Scripting — live lab verdict",
+        generated=generated,
     )
     confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
     print(f"\n[report] {len(findings)} endpoint(s), {confirmed} CONFIRMED -> {report_path}")
+    if await render_pdf(html_text, report_path.with_suffix(".pdf")):
+        print(f"[pdf] {report_path.with_suffix('.pdf')}")
     return 0
 
 
