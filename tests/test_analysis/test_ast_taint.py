@@ -927,3 +927,276 @@ def test_accessor_grammar_supports_fastapi_request_alias_and_dom() -> None:
     assert acc_dom.resolution == AccessorResolution.RESOLVED
     assert acc_dom.parameter_name == "hash"
     assert InputLocation.DOM in acc_dom.locations
+
+
+def test_header_output_sink_taint_spec_registered_without_naive_sanitizers() -> None:
+    from websecuritycheck.analysis.ast_taint.models import SINK_TAINT_SPECS
+
+    spec = SINK_TAINT_SPECS[SinkKind.HEADER_OUTPUT]
+    assert {"setHeader", "header", "redirect"}.issubset(spec.sink_methods)
+    assert spec.sanitizers == frozenset()
+
+
+def test_ast_taint_1hop_return_value_and_local_import_js_ts(tmp_path: Path) -> None:
+    # 1. Same-file return-value helper + sanitized negative control + 2-hop / recursion guard
+    app_js = tmp_path / "app.js"
+    app_js.write_text(
+        """function buildSql(x) {
+  return "SELECT * FROM t WHERE a='" + x + "'";
+}
+
+function runSafe(id) {
+  db.query("SELECT * FROM t WHERE id=" + id);
+}
+
+function h2(z) {
+  db.query("SELECT * FROM deep WHERE z='" + z + "'");
+}
+
+function h1(y) {
+  h2(y);
+}
+
+function rec(x) {
+  if (x) { return rec(x); }
+  db.query("SELECT * FROM rec WHERE x='" + x + "'");
+}
+
+app.get("/ret", (req, res) => {
+  const sql = buildSql(req.query.q);
+  db.query(sql);
+});
+
+app.get("/safe", (req, res) => {
+  runSafe(parseInt(req.query.id));
+});
+
+app.get("/deep", (req, res) => {
+  h1(req.query.q);
+});
+""",
+        encoding="utf-8",
+    )
+
+    res_ret = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.js", sink_line=24, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_ret.has_taint_flow is True
+    assert res_ret.resolved_sources[0].parameter_name == "q"
+    assert res_ret.resolved_sources[0].location == InputLocation.QUERY
+
+    res_safe = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.js", sink_line=6, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_safe.has_taint_flow is False
+    assert res_safe.is_sanitized_or_parameterized is True
+
+    res_2hop = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.js", sink_line=10, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_2hop.has_taint_flow is False
+
+    res_rec = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.js", sink_line=19, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_rec.has_taint_flow is False
+
+    # 2. Cross-file local import 1-hop helper (routes/search.js -> helpers/db.js)
+    (tmp_path / "helpers").mkdir()
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "helpers" / "db.js").write_text(
+        """function runQuery(term) {
+  db.query("SELECT * FROM items WHERE name = '" + term + "'");
+}
+module.exports = { runQuery };
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "routes" / "search.js").write_text(
+        """const { runQuery } = require("../helpers/db");
+app.get("/search", (req, res) => {
+  runQuery(req.query.term);
+});
+""",
+        encoding="utf-8",
+    )
+
+    res_cross = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="helpers/db.js", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_cross.has_taint_flow is True
+    assert res_cross.resolved_sources[0].source_file == "routes/search.js"
+    assert res_cross.resolved_sources[0].parameter_name == "term"
+    assert res_cross.resolved_sources[0].location == InputLocation.QUERY
+
+
+def test_ast_taint_1hop_return_value_and_local_import_python(tmp_path: Path) -> None:
+    app_py = tmp_path / "app.py"
+    app_py.write_text(
+        """import html
+
+def build_sql(x):
+    return f"SELECT * FROM t WHERE a='{x}'"
+
+def run_safe(uid):
+    cursor.execute(f"SELECT * FROM t WHERE id={uid}")
+
+def render_safe(name):
+    return Markup(f"<p>{name}</p>")
+
+@app.route("/ret")
+def ret_route():
+    sql = build_sql(request.args.get("q"))
+    cursor.execute(sql)
+
+@app.route("/safe-int")
+def safe_int_route():
+    run_safe(int(request.args.get("id")))
+
+@app.route("/safe-html")
+def safe_html_route():
+    return render_safe(html.escape(request.args.get("name")))
+""",
+        encoding="utf-8",
+    )
+
+    res_ret = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.py", sink_line=15, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_ret.has_taint_flow is True
+    assert res_ret.resolved_sources[0].parameter_name == "q"
+    assert res_ret.resolved_sources[0].location == InputLocation.QUERY
+
+    res_safe_int = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.py", sink_line=7, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_safe_int.has_taint_flow is False
+    assert res_safe_int.is_sanitized_or_parameterized is True
+
+    res_safe_html = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="app.py", sink_line=10, sink_kind=SinkKind.HTML_OUTPUT
+    )
+    assert res_safe_html.has_taint_flow is False
+    assert res_safe_html.is_sanitized_or_parameterized is True
+
+    # Cross-file local import 1-hop helper (routes/search.py -> helpers/db.py)
+    (tmp_path / "helpers").mkdir(exist_ok=True)
+    (tmp_path / "routes").mkdir(exist_ok=True)
+    (tmp_path / "helpers" / "db.py").write_text(
+        """def run_query(term):
+    cursor.execute(f"SELECT * FROM items WHERE name = '{term}'")
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "routes" / "search.py").write_text(
+        """from helpers.db import run_query
+
+@app.route("/search")
+def search():
+    run_query(request.args.get("term"))
+""",
+        encoding="utf-8",
+    )
+
+    res_cross = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="helpers/db.py", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_cross.has_taint_flow is True
+    assert res_cross.resolved_sources[0].source_file == "routes/search.py"
+    assert res_cross.resolved_sources[0].parameter_name == "term"
+    assert res_cross.resolved_sources[0].location == InputLocation.QUERY
+
+
+def test_ast_taint_cross_file_precision_empty_keys_and_path_normalization(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "helpers").mkdir()
+    (tmp_path / "routes").mkdir()
+
+    # 1. Python cross-file false-match prevention: routes/items.py imports Session (not search)
+    #    and calls es.search(...) -> MUST NOT match helpers/db.py:search
+    (tmp_path / "helpers" / "db.py").write_text(
+        """class Session:
+    pass
+
+def search(term):
+    cursor.execute(f"SELECT * FROM items WHERE name = '{term}'")
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "routes" / "items.py").write_text(
+        """from helpers.db import Session
+
+@app.route("/items")
+def items():
+    return es.search(request.args.get("q"))
+""",
+        encoding="utf-8",
+    )
+    res_py_fp = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="./helpers/db.py", sink_line=5, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_py_fp.has_taint_flow is False
+
+    # 2. JS mod.runQuery(...) positive + unrelated import negative + backslash path norm
+    (tmp_path / "helpers" / "jsdb.js").write_text(
+        """function runQuery(term) {
+  db.query("SELECT * FROM items WHERE name = '" + term + "'");
+}
+module.exports = { runQuery };
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "routes" / "unrelated.js").write_text(
+        """const { otherFn } = require("../helpers/jsdb");
+function runQuery(x) { return x; }
+app.get("/u", (req, res) => {
+  runQuery(req.query.unrelated);
+});
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "routes" / "mod_caller.js").write_text(
+        """const jsdb = require("../helpers/jsdb");
+app.get("/m", (req, res) => {
+  jsdb.runQuery(req.query.term);
+});
+""",
+        encoding="utf-8",
+    )
+    res_js_mod = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="helpers\\jsdb.js", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_js_mod.has_taint_flow is True
+    sources_by_file = {(s.source_file, s.parameter_name) for s in res_js_mod.resolved_sources}
+    assert ("routes/mod_caller.js", "term") in sources_by_file
+    assert ("routes/unrelated.js", "unrelated") not in sources_by_file
+
+    # 3. Empty-string accessor keys must not crash with ValidationError (JS & Python)
+    (tmp_path / "empty_keys.js").write_text(
+        """app.get("/e", (req, res) => {
+  const x = req.query[""];
+  db.query("SELECT * FROM t WHERE a='" + x + "'");
+});
+""",
+        encoding="utf-8",
+    )
+    res_empty_js = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="empty_keys.js", sink_line=3, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_empty_js.has_taint_flow is False
+
+    (tmp_path / "empty_keys.py").write_text(
+        """@app.route("/e")
+def empty_route():
+    a = request.args.get("")
+    b = request.args[""]
+    cursor.execute(f"SELECT * FROM t WHERE a='{a}' AND b='{b}'")
+""",
+        encoding="utf-8",
+    )
+    res_empty_py = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="empty_keys.py", sink_line=5, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert res_empty_py.has_taint_flow is False
+

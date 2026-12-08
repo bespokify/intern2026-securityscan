@@ -1,0 +1,73 @@
+{
+  "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
+  "target": "dvna",
+  "display_name": "DVNA (Damn Vulnerable NodeJS Application)",
+  "default_port": 9090,
+  "stack": "nodejs-express",
+  "health_path": "/login",
+  "whitebox_expected": [
+    {
+      "id": "DV-WB-01",
+      "method": "POST",
+      "path_contains": "/app/usersearch",
+      "injection_subtype": "SQL_INJECTION",
+      "notes": "Sequelize raw SQL query concatenation"
+    },
+    {
+      "id": "DV-WB-02",
+      "method": "POST",
+      "path_contains": "/app/ping",
+      "injection_subtype": "OS_COMMAND_INJECTION",
+      "notes": "child_process.exec with user-controlled address"
+    },
+    {
+      "id": "DV-WB-03",
+      "method": "POST",
+      "path_contains": "/app/products",
+      "injection_subtype": "XSS",
+      "notes": "Unescaped product search reflection in EJS view"
+    },
+    {
+      "id": "DV-WB-04",
+      "method": "POST",
+      "path_contains": "/app/calc",
+      "injection_subtype": "CODE_INJECTION",
+      "notes": "eval() on arithmetic expression input"
+    }
+  ],
+  "blackbox_expected": [
+    {
+      "id": "DV-BB-01",
+      "method": "POST",
+      "path_contains": "/app/usersearch",
+      "vulnerability_category": "SQL_INJECTION",
+      "notes": "MySQL/Sequelize syntax error differential"
+    },
+    {
+      "id": "DV-BB-02",
+      "method": "POST",
+      "path_contains": "/app/products",
+      "vulnerability_category": "XSS",
+      "notes": "Unencoded XSS marker reflected in HTML response"
+    }
+  ],
+  "expected_cve_packages": [
+    "sequelize",
+    "ejs",
+    "lodash"
+  ],
+  "negative_controls": [
+    {
+      "method": "GET",
+      "path": "/login"
+    },
+    {
+      "method": "GET",
+      "path": "/register"
+    },
+    {
+      "method": "GET",
+      "path": "/forgotpw"
+    }
+  ]
+}

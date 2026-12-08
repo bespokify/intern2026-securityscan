@@ -54,10 +54,35 @@ from .policy import (
 from .stage_grounding import (
     _check_revision_alignment,
     _compute_caps_and_independence,
+    _is_source_code_only_endpoint,
+    _is_source_code_only_input,
     correlation_identity_key,
     evaluate_correlation_confidence,
 )
 from .verifiers import verify_route_binding_artifact
+
+_SOURCE_CODE_SEEDED_CAP = "SOURCE_CODE_SEEDED_CAP"
+_SOURCE_CODE_SEEDED_RATIONALE_SUFFIX = (
+    "; SOURCE_CODE_SEEDED_CAP "
+    "(route/input seeded from static source code, not runtime-observed in M1)"
+)
+
+
+def _apply_source_code_seed_guard(
+    applied_caps: tuple[str, ...],
+    rationale: str,
+    *,
+    is_source_seeded: bool,
+) -> tuple[tuple[str, ...], str]:
+    """Ensure SOURCE_CODE_SEEDED_CAP is always audited in caps and rationale."""
+    if not is_source_seeded:
+        return applied_caps, rationale
+    caps_out = (
+        applied_caps
+        if _SOURCE_CODE_SEEDED_CAP in applied_caps
+        else (*applied_caps, _SOURCE_CODE_SEEDED_CAP)
+    )
+    return caps_out, f"{rationale}{_SOURCE_CODE_SEEDED_RATIONALE_SUFFIX}"
 
 
 def _endpoint_handler_context(
@@ -277,11 +302,29 @@ def _stage3_correlate_sinks(
 
                     if len(candidate_inputs) == 1:
                         matched_inp = candidate_inputs[0]
+                        matched_ep = endpoint_map.get(matched_b.endpoint_id)
+                        is_src_seeded = _is_source_code_only_endpoint(
+                            matched_ep
+                        ) or _is_source_code_only_input(matched_inp)
+                        eff_caps = [(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps]
+                        if is_src_seeded and not any(
+                            label == _SOURCE_CODE_SEEDED_CAP for _, label in eff_caps
+                        ):
+                            eff_caps.append((ConfidenceLevel.MEDIUM, _SOURCE_CODE_SEEDED_CAP))
                         conf, applied_caps = evaluate_correlation_confidence(
                             CorrelationKind.INPUT_SINK,
                             CorrelationStatus.VERIFIED,
                             base_confidence=ConfidenceLevel.HIGH,
-                            caps=[(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps],
+                            caps=eff_caps,
+                        )
+                        base_rationale = (
+                            "Verified static taint flow from "
+                            f"{matched_b.endpoint_id} parameter "
+                            f"'{matched_inp.parameter_name}' to sink {snk.sink_id} "
+                            f"({snk.file_path}:{snk.start_line})"
+                        )
+                        applied_caps, rationale = _apply_source_code_seed_guard(
+                            applied_caps, base_rationale, is_source_seeded=is_src_seeded
                         )
                         key = correlation_identity_key(
                             CorrelationKind.INPUT_SINK,
@@ -326,17 +369,14 @@ def _stage3_correlate_sinks(
                                 independent_relation_source_count=ind_assess.distinct_execution_count,
                                 independence=ind_assess,
                                 confidence_caps_applied=applied_caps,
-                                rationale=(
-                                    "Verified static taint flow from "
-                                    f"{matched_b.endpoint_id} parameter "
-                                    f"'{matched_inp.parameter_name}' to sink {snk.sink_id} "
-                                    f"({snk.file_path}:{snk.start_line})"
-                                ),
+                                rationale=rationale,
                             )
                         )
                         correlated_any = True
                         continue
 
+                matched_ep = endpoint_map.get(matched_b.endpoint_id)
+                is_src_seeded_ep = _is_source_code_only_endpoint(matched_ep)
                 conf, applied_caps = evaluate_correlation_confidence(
                     CorrelationKind.ENDPOINT_SINK,
                     CorrelationStatus.PARTIAL,
@@ -346,6 +386,14 @@ def _stage3_correlate_sinks(
                         else ConfidenceLevel.LOW
                     ),
                     caps=[(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps],
+                )
+                base_partial_rationale = (
+                    f"Partial endpoint correlation between {matched_b.endpoint_id} "
+                    f"and sink {snk.sink_id}; input parameter unresolved "
+                    f"({eff_accessor.resolution.value})"
+                )
+                applied_caps, partial_rationale = _apply_source_code_seed_guard(
+                    applied_caps, base_partial_rationale, is_source_seeded=is_src_seeded_ep
                 )
                 key = correlation_identity_key(
                     CorrelationKind.ENDPOINT_SINK,
@@ -396,11 +444,7 @@ def _stage3_correlate_sinks(
                         confidence_caps_applied=applied_caps,
                         candidate_input_names_in_handler=cand_names,
                         handler_code_slice=code_slice,
-                        rationale=(
-                            f"Partial endpoint correlation between {matched_b.endpoint_id} "
-                            f"and sink {snk.sink_id}; input parameter unresolved "
-                            f"({eff_accessor.resolution.value})"
-                        ),
+                        rationale=partial_rationale,
                     )
                 )
                 correlated_any = True
@@ -463,11 +507,23 @@ def _stage3_correlate_sinks(
                         rel_evd, ind_assess, caps = _compute_caps_and_independence(
                             evd, man, matched_b, all_request_evd, endpoint_map
                         )
+                        matched_ep = endpoint_map.get(matched_b.endpoint_id)
                         conf, applied_caps = evaluate_correlation_confidence(
                             CorrelationKind.ENDPOINT_SINK,
                             CorrelationStatus.PARTIAL,
                             base_confidence=ConfidenceLevel.LOW,
                             caps=[(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps],
+                        )
+                        base_unverified_rationale = (
+                            f"Verified sink {snk.sink_id} falls within route "
+                            f"{matched_b.endpoint_id} handler ({matched_b.file_path}:"
+                            f"{matched_b.start_line}-{matched_b.end_line}) "
+                            "but lacks dataflow trace"
+                        )
+                        applied_caps, unverified_rationale = _apply_source_code_seed_guard(
+                            applied_caps,
+                            base_unverified_rationale,
+                            is_source_seeded=_is_source_code_only_endpoint(matched_ep),
                         )
                         key = correlation_identity_key(
                             CorrelationKind.ENDPOINT_SINK,
@@ -507,12 +563,7 @@ def _stage3_correlate_sinks(
                                 confidence_caps_applied=applied_caps,
                                 candidate_input_names_in_handler=cand_names,
                                 handler_code_slice=code_slice,
-                                rationale=(
-                                    f"Verified sink {snk.sink_id} falls within route "
-                                    f"{matched_b.endpoint_id} handler ({matched_b.file_path}:"
-                                    f"{matched_b.start_line}-{matched_b.end_line}) "
-                                    "but lacks dataflow trace"
-                                ),
+                                rationale=unverified_rationale,
                             )
                         )
                         correlated_any = True

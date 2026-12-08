@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from websecuritycheck.domain.analysis_models import SinkKind
 from websecuritycheck.domain.enums import InputLocation
 
+from ..opengrep_adapter import _IGNORED_DIRS
 from .js_ts_ast_utils import (
     _js_collect_active_defs_and_guards,
     _js_extract_fn_name_and_params,
     _js_find_helper_call_sites,
+    _js_find_local_function,
+    _js_find_return_exprs,
     _js_find_scopes,
     _js_find_sink_call,
     _js_is_static_expr,
@@ -25,13 +30,21 @@ from .js_ts_ast_utils import (
     _JsDefEntry,
 )
 from .models import (
+    _JS_SUFFIXES,
     _NUMERIC_COERCION_FUNCS,
     _STRING_PROPAGATOR_METHODS,
+    _TS_SUFFIXES,
     SINK_TAINT_SPECS,
     AstTaintTraceResult,
     ResolvedTaintInput,
+    _resolve_repo_file,
     _route_path_params,
     deduplicate_resolved_inputs,
+)
+
+_MAX_CROSS_FILE_SCAN = 200
+_JS_IMPORT_SPEC_RE = re.compile(
+    r"""(?:require\(\s*['"]([^'"]+)['"]\s*\)|from\s+['"]([^'"]+)['"])"""
 )
 
 
@@ -139,7 +152,9 @@ def _js_match_direct_source(
 
             if root_txt in {"req", "request"} and len(str_chain) >= 2:
                 bucket = str_chain[0]
-                param = ".".join(str_chain[1:])
+                param = ".".join(p for p in str_chain[1:] if p)
+                if not param or not param.strip():
+                    return None
                 loc_map = {
                     "query": InputLocation.QUERY,
                     "params": InputLocation.PATH,
@@ -182,7 +197,9 @@ def _js_match_direct_source(
                 )
 
             if root_n.type == "call_expression" and re.search(r"\.(?:json)\(\)\s*$", root_txt):
-                param = ".".join(str_chain)
+                param = ".".join(p for p in str_chain if p)
+                if not param or not param.strip():
+                    return None
                 return ResolvedTaintInput(
                     location=InputLocation.JSON_BODY,
                     parameter_name=param,
@@ -262,6 +279,237 @@ class _JsTraceContext:
     helper_name: str | None = None
     helper_params: tuple[str, ...] = ()
     helper_depth: int = 0
+    repo_root: Path | None = None
+    param_bindings: dict[str, tuple[Any, _JsTraceContext, int]] | None = None
+
+
+def _js_import_targets_file(caller_rel: str, specifier: str, target_rel: str) -> bool:
+    if not specifier.startswith("."):
+        return False
+    base_dir = posixpath.dirname(caller_rel)
+    joined = posixpath.normpath(posixpath.join(base_dir, specifier))
+    if joined.startswith(".."):
+        return False
+    if joined == target_rel:
+        return True
+    for ext in (*_JS_SUFFIXES, *_TS_SUFFIXES):
+        if f"{joined}{ext}" == target_rel or f"{joined}/index{ext}" == target_rel:
+            return True
+    return False
+
+
+def _js_extract_imported_bindings(
+    root_node: Any,
+    caller_rel: str,
+    target_rel: str,
+    helper_name: str,
+    content_bytes: bytes,
+) -> tuple[set[str], set[str]]:
+    """Return `(direct_fn_aliases, module_aliases)` imported from `target_rel` via AST."""
+    direct_aliases: set[str] = set()
+    module_aliases: set[str] = set()
+
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "import_statement":
+            src_n = node.child_by_field_name("source")
+            spec = _js_string_literal(src_n, content_bytes) if src_n else None
+            if spec and _js_import_targets_file(caller_rel, spec, target_rel):
+                for ch in node.named_children:
+                    if ch.type == "import_clause":
+                        for clause_ch in ch.named_children:
+                            if clause_ch.type == "identifier":
+                                name = _js_text(clause_ch, content_bytes)
+                                module_aliases.add(name)
+                                if name == helper_name:
+                                    direct_aliases.add(name)
+                            elif clause_ch.type == "namespace_import":
+                                for ns_ch in clause_ch.named_children:
+                                    if ns_ch.type == "identifier":
+                                        module_aliases.add(_js_text(ns_ch, content_bytes))
+                            elif clause_ch.type == "named_imports":
+                                for spec_n in clause_ch.named_children:
+                                    if spec_n.type == "import_specifier":
+                                        orig_n = spec_n.child_by_field_name("name")
+                                        alias_n = spec_n.child_by_field_name("alias")
+                                        orig = _js_text(orig_n, content_bytes) if orig_n else ""
+                                        local = (
+                                            _js_text(alias_n, content_bytes) if alias_n else orig
+                                        )
+                                        if orig == helper_name and local:
+                                            direct_aliases.add(local)
+            continue
+
+        if node.type == "variable_declarator":
+            name_n = node.child_by_field_name("name")
+            val_n = node.child_by_field_name("value")
+            if name_n and val_n and val_n.type == "call_expression":
+                fn_n = val_n.child_by_field_name("function")
+                args_n = val_n.child_by_field_name("arguments")
+                if (
+                    fn_n
+                    and _js_text(fn_n, content_bytes) == "require"
+                    and args_n
+                    and args_n.named_children
+                ):
+                    spec = _js_string_literal(args_n.named_children[0], content_bytes)
+                    if spec and _js_import_targets_file(caller_rel, spec, target_rel):
+                        if name_n.type == "identifier":
+                            mod_name = _js_text(name_n, content_bytes)
+                            module_aliases.add(mod_name)
+                            if mod_name == helper_name:
+                                direct_aliases.add(mod_name)
+                        elif name_n.type == "object_pattern":
+                            for pat in name_n.named_children:
+                                if pat.type == "shorthand_property_identifier_pattern":
+                                    p_txt = _js_text(pat, content_bytes)
+                                    if p_txt == helper_name:
+                                        direct_aliases.add(p_txt)
+                                elif pat.type == "pair_pattern":
+                                    k_n = pat.child_by_field_name("key")
+                                    v_n = pat.child_by_field_name("value")
+                                    if (
+                                        k_n
+                                        and v_n
+                                        and _js_text(k_n, content_bytes) == helper_name
+                                        and v_n.type == "identifier"
+                                    ):
+                                        direct_aliases.add(_js_text(v_n, content_bytes))
+            continue
+
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+
+    return direct_aliases, module_aliases
+
+
+def _js_find_imported_call_sites(
+    root_node: Any,
+    helper_name: str,
+    direct_aliases: set[str],
+    module_aliases: set[str],
+    content_bytes: bytes,
+) -> list[tuple[Any, int, list[Any]]]:
+    """Find calls to `direct_alias(...)` or `module_alias.helper_name(...)`."""
+    sites: list[tuple[Any, int, list[Any]]] = []
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "call_expression":
+            fn = node.child_by_field_name("function")
+            matched = False
+            if fn is not None and fn.type == "identifier":
+                matched = _js_text(fn, content_bytes) in direct_aliases
+            elif fn is not None and fn.type == "member_expression":
+                obj = fn.child_by_field_name("object")
+                prop = fn.child_by_field_name("property")
+                if (
+                    obj is not None
+                    and prop is not None
+                    and obj.type == "identifier"
+                    and _js_text(obj, content_bytes) in module_aliases
+                    and _js_text(prop, content_bytes) == helper_name
+                ):
+                    matched = True
+            if matched:
+                call_line = _js_lines(node, content_bytes)[0]
+                args_n = node.child_by_field_name("arguments")
+                args = list(args_n.named_children) if args_n is not None else []
+                sites.append((node, call_line, args))
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return sites
+
+
+def _js_trace_local_import_callers(
+    ctx: _JsTraceContext,
+    param_idx: int,
+    param_name: str,
+    trail: tuple[str, ...],
+    in_where: bool,
+) -> tuple[list[ResolvedTaintInput], bool]:
+    """Bounded 1-hop cross-file local-import caller search for `ctx.helper_name`."""
+    if ctx.repo_root is None or not ctx.helper_name:
+        return [], False
+    helper_name = ctx.helper_name
+    hop_found: list[ResolvedTaintInput] = []
+    hop_san = False
+    scanned = 0
+
+    for cand in sorted(ctx.repo_root.rglob("*")):
+        if scanned >= _MAX_CROSS_FILE_SCAN:
+            break
+        if not cand.is_file():
+            continue
+        suffix = cand.suffix.lower()
+        if suffix not in _JS_SUFFIXES and suffix not in _TS_SUFFIXES:
+            continue
+        try:
+            rel_posix = cand.relative_to(ctx.repo_root).as_posix()
+        except ValueError:
+            continue
+        if rel_posix == ctx.file_path or any(
+            part in _IGNORED_DIRS for part in Path(rel_posix).parts
+        ):
+            continue
+        safe_path = _resolve_repo_file(ctx.repo_root, rel_posix)
+        if safe_path is None:
+            continue
+        scanned += 1
+        try:
+            caller_bytes = safe_path.read_bytes()
+        except OSError:
+            continue
+        caller_text = caller_bytes.decode("utf-8", errors="replace")
+        if helper_name not in caller_text:
+            continue
+        specs = [m.group(1) or m.group(2) for m in _JS_IMPORT_SPEC_RE.finditer(caller_text)]
+        if not any(_js_import_targets_file(rel_posix, sp, ctx.file_path) for sp in specs if sp):
+            continue
+
+        caller_tree = _js_parse(caller_bytes, is_ts=suffix in _TS_SUFFIXES)
+        if caller_tree is None:
+            continue
+        direct_aliases, module_aliases = _js_extract_imported_bindings(
+            caller_tree.root_node, rel_posix, ctx.file_path, helper_name, caller_bytes
+        )
+        if not direct_aliases and not module_aliases:
+            continue
+        sites = _js_find_imported_call_sites(
+            caller_tree.root_node, helper_name, direct_aliases, module_aliases, caller_bytes
+        )
+        for _c_node, c_line, c_args in sites:
+            if param_idx >= len(c_args):
+                continue
+            caller_scope, _ = _js_find_scopes(caller_tree.root_node, caller_bytes, c_line, None)
+            c_defs, c_guards = _js_collect_active_defs_and_guards(
+                caller_scope, caller_bytes, c_line
+            )
+            hop_step = f"{rel_posix}:{c_line} (call_arg: {helper_name}({param_name}))"
+            caller_ctx = _JsTraceContext(
+                file_path=rel_posix,
+                content_bytes=caller_bytes,
+                defs=c_defs,
+                guards=c_guards,
+                route_params=ctx.route_params,
+                sink_kind=ctx.sink_kind,
+                root_node=caller_tree.root_node,
+                scope_node=caller_scope,
+                helper_depth=1,
+            )
+            res, san = _js_resolve_expr(
+                c_args[param_idx],
+                caller_ctx,
+                use_line=c_line,
+                visited=frozenset(),
+                trail=(hop_step, *trail),
+                in_where=in_where,
+            )
+            hop_found.extend(res)
+            hop_san = hop_san or san
+
+    return hop_found, hop_san and not hop_found
 
 
 def _js_is_sink_sanitizer(fn_txt: str, sink_kind: SinkKind | None, *, in_where: bool) -> bool:
@@ -397,13 +645,73 @@ def _js_resolve_expr(
                 return _rec(obj)
         if fn_txt == "String" and args and args.named_children:
             return _rec(args.named_children[0])
+        # Bounded 1-hop same-file return-value helper tracing
+        if (
+            ctx.helper_depth == 0
+            and ctx.root_node is not None
+            and fn is not None
+            and fn.type == "identifier"
+            and args is not None
+        ):
+            local_fn = _js_find_local_function(ctx.root_node, fn_txt, content_bytes)
+            if local_fn is not None:
+                fn_node, fn_params = local_fn
+                ret_exprs = _js_find_return_exprs(fn_node, content_bytes)
+                call_args = list(args.named_children)
+                if ret_exprs and fn_params:
+                    bindings: dict[str, tuple[Any, _JsTraceContext, int]] = {}
+                    for idx, p_name in enumerate(fn_params):
+                        if idx < len(call_args):
+                            bindings[p_name] = (
+                                call_args[idx],
+                                replace(ctx, helper_depth=1),
+                                use_line,
+                            )
+                    ret_found: list[ResolvedTaintInput] = []
+                    ret_san = False
+                    for ret_line, ret_expr in ret_exprs:
+                        h_defs, h_guards = _js_collect_active_defs_and_guards(
+                            fn_node, content_bytes, ret_line
+                        )
+                        helper_ctx = replace(
+                            ctx,
+                            defs=h_defs,
+                            guards=h_guards,
+                            scope_node=fn_node,
+                            helper_name=None,
+                            helper_params=(),
+                            helper_depth=1,
+                            param_bindings=bindings,
+                        )
+                        hop_step = f"{ctx.file_path}:{ret_line} (return_helper: {fn_txt})"
+                        res, san = _js_resolve_expr(
+                            ret_expr,
+                            helper_ctx,
+                            use_line=ret_line,
+                            visited=frozenset(),
+                            trail=(hop_step, *trail),
+                            in_where=in_where,
+                        )
+                        ret_found.extend(res)
+                        ret_san = ret_san or san
+                    return ret_found, ret_san and not ret_found
 
     if unwrapped.type in {"identifier", "shorthand_property_identifier"}:
         if expr_txt in visited:
             return [], False
         d = _js_latest_def(expr_txt, ctx.defs, use_line)
         if d is None:
-            # Bounded 1-hop intra-file helper parameter tracing.
+            if ctx.param_bindings and expr_txt in ctx.param_bindings:
+                arg_node, caller_ctx, call_line = ctx.param_bindings[expr_txt]
+                return _js_resolve_expr(
+                    arg_node,
+                    caller_ctx,
+                    use_line=call_line,
+                    visited=frozenset(),
+                    trail=trail,
+                    in_where=in_where,
+                )
+            # Bounded 1-hop intra-file (or local-import) helper parameter tracing.
             if (
                 ctx.helper_depth == 0
                 and ctx.root_node is not None
@@ -445,6 +753,10 @@ def _js_resolve_expr(
                     )
                     hop_found.extend(res)
                     hop_san = hop_san or san
+                if not sites and ctx.repo_root is not None:
+                    return _js_trace_local_import_callers(
+                        ctx, param_idx, expr_txt, trail, in_where
+                    )
                 return hop_found, hop_san and not hop_found
             return [], False
 
@@ -585,6 +897,7 @@ def _analyze_js_ts_sink(
     is_ts: bool,
     handler_span: tuple[int, int] | None,
     route_path: str | None,
+    repo_root: Path | None = None,
 ) -> AstTaintTraceResult:
     text_lines = content_bytes.decode("utf-8", errors="replace").splitlines()
     raw_line = text_lines[sink_line - 1].strip() if 1 <= sink_line <= len(text_lines) else None
@@ -650,6 +963,7 @@ def _analyze_js_ts_sink(
         helper_name=helper_name,
         helper_params=tuple(helper_params_list),
         helper_depth=0,
+        repo_root=repo_root,
     )
     all_resolved: list[ResolvedTaintInput] = []
     any_guard_sanitized = False

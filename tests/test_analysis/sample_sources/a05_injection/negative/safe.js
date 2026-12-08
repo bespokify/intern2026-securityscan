@@ -38,3 +38,25 @@ app.post("/sequelize-orm-safe", async (req, res) => {
   const items = await ItemModel.find({ where: { category: req.query.cat } });
   res.json({ user, items });
 });
+
+app.get("/crlf-safe", (req, res) => {
+  const cleaned = String(req.query.next || "").replace(/[\r\n]/g, "");
+  res.setHeader("X-Custom", cleaned);
+  res.setHeader("Content-Type", "application/json");
+  res.redirect("/dashboard");
+});
+
+app.get("/dom-safe", () => {
+  const hash = window.location.hash;
+  document.getElementById("out").textContent = hash;
+});
+
+app.get("/arg-safe", (req, res) => {
+  const ref = req.query.ref;
+  childProcess.execFile("git", ["show", "--", ref]);
+});
+
+app.get("/ldap-safe", (req, res) => {
+  const uid = escapeLDAP(req.query.uid);
+  ldapClient.search("dc=lab,dc=local", { filter: `(uid=${uid})` });
+});

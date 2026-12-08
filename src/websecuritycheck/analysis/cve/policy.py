@@ -19,6 +19,7 @@ DIRECT_INJECTION_CWES: Mapping[str, InjectionSubtype] = {
     "CWE-564": InjectionSubtype.ORM_QUERY_INJECTION,
     "CWE-77": InjectionSubtype.OS_COMMAND_INJECTION,
     "CWE-78": InjectionSubtype.OS_COMMAND_INJECTION,
+    "CWE-88": InjectionSubtype.OS_COMMAND_INJECTION,
     "CWE-943": InjectionSubtype.NOSQL_INJECTION,
     "CWE-90": InjectionSubtype.LDAP_INJECTION,
     "CWE-91": InjectionSubtype.XPATH_INJECTION,
@@ -27,6 +28,8 @@ DIRECT_INJECTION_CWES: Mapping[str, InjectionSubtype] = {
     "CWE-94": InjectionSubtype.CODE_INJECTION,
     "CWE-95": InjectionSubtype.CODE_INJECTION,
     "CWE-917": InjectionSubtype.CODE_INJECTION,
+    "CWE-93": InjectionSubtype.CRLF_INJECTION,
+    "CWE-113": InjectionSubtype.CRLF_INJECTION,
     "CWE-79": InjectionSubtype.XSS,
     "CWE-80": InjectionSubtype.XSS,
 }

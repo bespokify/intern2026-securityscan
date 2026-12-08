@@ -33,6 +33,7 @@ from .models import (
     _normalize_path_segments as _normalize_path_segments,
 )
 from .python_extractor import _extract_python_routes as _extract_python_routes
+from .seeder import SourceRouteSeedingResult, seed_source_routes
 
 __all__ = [
     "METHOD_CLOUDFLARE_WORKER",
@@ -50,7 +51,9 @@ __all__ = [
     "RouteBindingArtifactRef",
     "RouteBindingExtractionResult",
     "RouterMount",
+    "SourceRouteSeedingResult",
     "TrustedRouteProducer",
     "extract_route_bindings",
     "join_route_prefix",
+    "seed_source_routes",
 ]

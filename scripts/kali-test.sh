@@ -25,12 +25,15 @@ Usage: ./scripts/kali-test.sh <command> [extra args...]
 
 Commands:
   doctor      Verify .venv, .env, and installed security tool binaries
-  unit        Run full offline pytest suite (M1, M2, tools, tactics)
+  unit        Run full offline pytest suite (M1, M2, tools, triage, tactics)
   rules       Run live Opengrep CLI tests against curated A05 rulesets
   cf          Run live Cloudflare M1->M2 integration & envelope capture
-  labs-eval   Evaluate M1->M2 Precision/Recall against Tier 1 Docker labs
+  labs-eval   Evaluate Whitebox (M1->M2) + Blackbox (Canary) on Tier 1 labs
   labs-up     Start Tier 1 labs via local Docker Compose (if Docker on Kali)
   labs-down   Stop Tier 1 labs via local Docker Compose
+  benchmark   Evaluate real-world target: benchmark <juiceshop|pygoat|dvna> [args...]
+  m3-sqli     Run live M3 SQLi validation regression (RUN_LIVE_M3=1)
+  milestone-report  Aggregate Stage 9 & Stage 10 JSON reports into Markdown
   all         Run doctor -> unit -> rules -> labs-eval
 EOF
 }
@@ -59,7 +62,7 @@ case "$cmd" in
 
   unit)
     cd "$REPO_ROOT"
-    "$PYTHON_BIN" -m pytest tests/test_pipeline.py tests/test_analysis tests/test_tools tests/test_tactics -v "$@"
+    "$PYTHON_BIN" -m pytest tests/test_pipeline.py tests/test_analysis tests/test_tools tests/test_triage tests/test_tactic_planning -v "$@"
     ;;
 
   rules)
@@ -88,6 +91,32 @@ case "$cmd" in
 
   labs-down)
     docker compose -f "$REPO_ROOT/test-targets/a05-labs/docker-compose.yml" down "$@"
+    ;;
+
+  benchmark)
+    target="${1:-}"
+    shift || true
+    case "$target" in
+      juiceshop|pygoat|dvna)
+        cd "$REPO_ROOT"
+        WEBSEC_OPENGREP_RULESET="$REPO_ROOT/config/opengrep_rules" \
+        "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_${target}_a05.py" "$@"
+        ;;
+      *)
+        echo "Usage: ./scripts/kali-test.sh benchmark <juiceshop|pygoat|dvna> [args...]" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  m3-sqli)
+    cd "$REPO_ROOT"
+    RUN_LIVE_M3=1 "$PYTHON_BIN" -m pytest tests/test_validation/test_live_m3_sqli.py -v -s "$@"
+    ;;
+
+  milestone-report)
+    cd "$REPO_ROOT"
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/generate_a05_milestone_report.py" "$@"
     ;;
 
   all)

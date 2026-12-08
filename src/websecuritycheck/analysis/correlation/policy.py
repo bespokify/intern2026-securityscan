@@ -99,19 +99,21 @@ SUBTYPE_TO_CATEGORY: dict[InjectionSubtype, VulnerabilityCategory | None] = {
     InjectionSubtype.XPATH_INJECTION: VulnerabilityCategory.LDAP_XPATH_ORM_INJECTION,
     InjectionSubtype.ORM_QUERY_INJECTION: VulnerabilityCategory.LDAP_XPATH_ORM_INJECTION,
     InjectionSubtype.SSTI: VulnerabilityCategory.SSTI,
-    InjectionSubtype.CODE_INJECTION: None,
+    InjectionSubtype.CODE_INJECTION: VulnerabilityCategory.CODE_INJECTION,
+    InjectionSubtype.CRLF_INJECTION: VulnerabilityCategory.CRLF_INJECTION,
     InjectionSubtype.XSS: VulnerabilityCategory.XSS,
 }
 
 SINK_KIND_INJECTION_CWES: dict[SinkKind, frozenset[str]] = {
     SinkKind.SQL_QUERY: frozenset({"CWE-89"}),
     SinkKind.ORM_QUERY: frozenset({"CWE-564", "CWE-89"}),
-    SinkKind.OS_COMMAND: frozenset({"CWE-77", "CWE-78"}),
+    SinkKind.OS_COMMAND: frozenset({"CWE-77", "CWE-78", "CWE-88"}),
     SinkKind.NOSQL_QUERY: frozenset({"CWE-943"}),
     SinkKind.LDAP_OR_XPATH: frozenset({"CWE-90", "CWE-91", "CWE-643"}),
     SinkKind.TEMPLATE_RENDER: frozenset({"CWE-1336"}),
     SinkKind.CODE_EVAL: frozenset({"CWE-94", "CWE-95", "CWE-917"}),
     SinkKind.HTML_OUTPUT: frozenset({"CWE-79", "CWE-80"}),
+    SinkKind.HEADER_OUTPUT: frozenset({"CWE-93", "CWE-113"}),
     SinkKind.PATH_ACCESS: frozenset(),
 }
 

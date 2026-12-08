@@ -306,8 +306,12 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
         "ssti-template-injection",
         "ldap-injection",
         "xpath-injection",
+        "xpath-xml-injection",
         "code-injection",
         "xss-html-output",
+        "dom-xss",
+        "crlf-injection",
+        "argument-injection",
     }
     pos_findings = [*_scan("positive/app.py"), *_scan("positive/app.js")]
     pos_rule_ids = {f.get("rule_id", "").split(".")[-1] for f in pos_findings}

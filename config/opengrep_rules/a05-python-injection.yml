@@ -223,6 +223,9 @@ rules:
           - pattern: Template($TPL, ...)
           - focus-metavariable: $TPL
       - patterns:
+          - pattern: mako.template.Template($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
           - pattern: $ENV.from_string($TPL, ...)
           - focus-metavariable: $TPL
 
@@ -273,6 +276,7 @@ rules:
       owasp:
         - "A05:2025 - Injection"
       cwe:
+        - "CWE-91: XML Injection (aka Blind XPath Injection)"
         - "CWE-643: Improper Neutralization of Data within XPath Expressions"
       technology:
         - python
@@ -294,6 +298,12 @@ rules:
           - focus-metavariable: $EXPR
       - patterns:
           - pattern: $TREE.eval_xpath($EXPR, ...)
+          - focus-metavariable: $EXPR
+      - patterns:
+          - pattern: $TREE.find($EXPR)
+          - focus-metavariable: $EXPR
+      - patterns:
+          - pattern: $TREE.findall($EXPR)
           - focus-metavariable: $EXPR
 
   - id: websec.py.a05.code-injection
@@ -370,3 +380,95 @@ rules:
       - pattern: HTMLResponse($HTML, ...)
       - pattern: HttpResponse($HTML, ...)
       - pattern: make_response($HTML, ...)
+      - patterns:
+          - pattern: format_html($FMT, ...)
+          - focus-metavariable: $FMT
+
+  - id: websec.py.a05.crlf-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into an HTTP response header or redirect without stripping CR/LF characters.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-93: Improper Neutralization of CRLF Sequences ('CRLF Injection')"
+        - "CWE-113: Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Request/Response Splitting')"
+      technology:
+        - python
+        - flask
+        - fastapi
+        - django
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+      - pattern: request.query_params[...]
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: $X.replace("\r", ...)
+      - pattern: $X.replace("\n", ...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $RESP.headers[$NAME] = $VAL
+          - focus-metavariable: $VAL
+      - patterns:
+          - pattern: $RESP[$NAME] = $VAL
+          - focus-metavariable: $VAL
+      - patterns:
+          - pattern: redirect($TARGET, ...)
+          - focus-metavariable: $TARGET
+
+  - id: websec.py.a05.argument-injection
+    languages:
+      - python
+    mode: taint
+    message: Untrusted request input flows into subprocess argv list without an option-terminator separator.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-88: Improper Neutralization of Argument Delimiters in a Command ('Argument Injection')"
+      technology:
+        - python
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.args[...]
+      - pattern: request.form.get(...)
+      - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
+      - pattern: request.POST.get(...)
+      - pattern: request.query_params.get(...)
+    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: shlex.quote(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: subprocess.run($ARGS, ...)
+          - pattern-not: subprocess.run([..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: subprocess.Popen($ARGS, ...)
+          - pattern-not: subprocess.Popen([..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: subprocess.call($ARGS, ...)
+          - pattern-not: subprocess.call([..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: subprocess.check_output($ARGS, ...)
+          - pattern-not: subprocess.check_output([..., "--", ...], ...)
+          - focus-metavariable: $ARGS

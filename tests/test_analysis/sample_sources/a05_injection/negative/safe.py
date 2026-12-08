@@ -40,3 +40,25 @@ def ldap_safe():
 def xss_safe():
     safe = html.escape(request.args.get("name"))
     return Markup(f"<p>{safe}</p>")
+
+
+@app.route("/crlf-safe")
+def crlf_safe():
+    clean = request.args.get("next", "").replace("\r", "").replace("\n", "")
+    resp = make_response("ok")
+    resp.headers["X-Next"] = clean
+    resp.headers["Content-Type"] = "text/plain"
+    return redirect("/home")
+
+
+@app.route("/arg-safe")
+def arg_safe():
+    ref = request.args.get("ref")
+    subprocess.run(["git", "show", "--", ref], shell=False)
+
+
+@app.route("/django-safe")
+def django_safe():
+    name = request.GET.get("name")
+    queryset.raw("SELECT * FROM items WHERE name = %s", [name])
+    return format_html("<p>{}</p>", name)

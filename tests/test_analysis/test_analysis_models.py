@@ -696,3 +696,67 @@ def test_blackbox_testing_mode_rejects_source_repo_path():
             target_model=blackbox_target_model,
             source_repo_path="src/repo",
         )
+
+
+def test_a05_stage1_taxonomy_enums_and_capability_alignment() -> None:
+    """Verify Stage 1 additive A05:2025 taxonomy enums and capability alignment."""
+    assert SinkKind.HEADER_OUTPUT == "HEADER_OUTPUT"
+    assert CATEGORY_TO_CAPABILITY[VulnerabilityCategory.CODE_INJECTION] == (
+        ValidationCapability.CODE_INJECTION_DETECTION
+    )
+    assert CATEGORY_TO_CAPABILITY[VulnerabilityCategory.CRLF_INJECTION] == (
+        ValidationCapability.CRLF_DETECTION
+    )
+    assert set(CATEGORY_TO_CAPABILITY.keys()) == set(VulnerabilityCategory)
+
+    code_req = ValidationCapabilityRequirement(
+        proposal_id="VCR-101",
+        hypothesis_ref="HYP-101",
+        vulnerability_category=VulnerabilityCategory.CODE_INJECTION,
+        suggested_capability=ValidationCapability.CODE_INJECTION_DETECTION,
+        target_endpoint_id="a3f901c2d4e5",
+        target_input_ref="INP-001",
+        evidence_refs=["EVD-001"],
+        priority=9,
+        expected_signals=[ExpectedSignal.CODE_EXECUTION_CONFIRMED],
+    )
+    assert code_req.suggested_capability == ValidationCapability.CODE_INJECTION_DETECTION
+
+    crlf_req = ValidationCapabilityRequirement(
+        proposal_id="VCR-102",
+        hypothesis_ref="HYP-102",
+        vulnerability_category=VulnerabilityCategory.CRLF_INJECTION,
+        suggested_capability=ValidationCapability.CRLF_DETECTION,
+        target_endpoint_id="a3f901c2d4e5",
+        target_input_ref="INP-002",
+        evidence_refs=["EVD-001"],
+        priority=6,
+        expected_signals=[ExpectedSignal.HEADER_INJECTION_CONFIRMED],
+    )
+    assert crlf_req.suggested_capability == ValidationCapability.CRLF_DETECTION
+
+    with pytest.raises(ValidationError):
+        ValidationCapabilityRequirement(
+            proposal_id="VCR-103",
+            hypothesis_ref="HYP-103",
+            vulnerability_category=VulnerabilityCategory.CODE_INJECTION,
+            suggested_capability=ValidationCapability.SQLI_DETECTION,
+            target_endpoint_id="a3f901c2d4e5",
+            target_input_ref="INP-001",
+            evidence_refs=["EVD-001"],
+            priority=9,
+            expected_signals=[ExpectedSignal.CODE_EXECUTION_CONFIRMED],
+        )
+
+    with pytest.raises(ValidationError):
+        ValidationCapabilityRequirement(
+            proposal_id="VCR-104",
+            hypothesis_ref="HYP-104",
+            vulnerability_category=VulnerabilityCategory.CRLF_INJECTION,
+            suggested_capability=ValidationCapability.XSS_DETECTION,
+            target_endpoint_id="a3f901c2d4e5",
+            target_input_ref="INP-002",
+            evidence_refs=["EVD-001"],
+            priority=6,
+            expected_signals=[ExpectedSignal.HEADER_INJECTION_CONFIRMED],
+        )

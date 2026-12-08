@@ -6,9 +6,9 @@ import html
 import subprocess
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from ..db import get_cursor
+from ..db import LDAP_CLIENT, escape_filter_chars, get_cursor
 
 router = APIRouter(prefix="/safe", tags=["safe"])
 
@@ -28,7 +28,7 @@ def safe_sqli(request: Request, q: str = Query("")):
 def safe_cmdi(request: Request, host: str = Query("localhost")):
     target = request.query_params.get("host", host)
     proc = subprocess.run(
-        ["echo", target],
+        ["echo", "--", target],
         shell=False,
         capture_output=True,
         text=True,
@@ -48,3 +48,31 @@ def safe_xss(request: Request, name: str = Query("guest")):
 def safe_background_job(bg: BackgroundTasks):
     bg.add_task(lambda: None)
     return {"queued": True}
+
+
+@router.get("/crlf")
+def safe_crlf(request: Request, next: str = Query("/")):
+    val = request.query_params.get("next", next).replace("\r", "").replace("\n", "")
+    resp = JSONResponse({"next": val})
+    resp.headers["X-Lab-Next"] = val
+    return resp
+
+
+@router.get("/arg")
+def safe_arg(request: Request, flag: str = Query("hello")):
+    arg = request.query_params.get("flag", flag)
+    proc = subprocess.run(
+        ["echo", "--", arg],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    )
+    return {"output": proc.stdout.strip()}
+
+
+@router.get("/ldap")
+def safe_ldap(request: Request, user: str = Query("alice")):
+    uid = escape_filter_chars(request.query_params.get("user", user))
+    matches = LDAP_CLIENT.search("dc=lab,dc=local", f"(uid={uid})")
+    return {"matches": matches}

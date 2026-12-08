@@ -1,0 +1,43 @@
+services:
+  juiceshop:
+    image: bkimminich/juice-shop:latest
+    container_name: a05-bench-juiceshop
+    profiles: ["juiceshop"]
+    ports:
+      - "0.0.0.0:3000:3000"
+    restart: unless-stopped
+
+  pygoat:
+    image: pygoat/pygoat:latest
+    container_name: a05-bench-pygoat
+    profiles: ["pygoat"]
+    ports:
+      - "0.0.0.0:8000:8000"
+    restart: unless-stopped
+
+  dvna-mysql:
+    image: mysql:5.7
+    container_name: a05-bench-dvna-mysql
+    profiles: ["dvna"]
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: dvna
+      MYSQL_USER: dvna
+      MYSQL_PASSWORD: dvnapassword
+    restart: unless-stopped
+
+  dvna:
+    image: appsecco/dvna:latest
+    container_name: a05-bench-dvna
+    profiles: ["dvna"]
+    depends_on:
+      - dvna-mysql
+    environment:
+      MYSQL_HOST: dvna-mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: dvna
+      MYSQL_PASSWORD: dvnapassword
+      MYSQL_DATABASE: dvna
+    ports:
+      - "0.0.0.0:9090:9090"
+    restart: unless-stopped

@@ -7,10 +7,10 @@ from typing import Any
 
 import jinja2
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
-from ..db import COLLECTION, XML_TREE, get_cursor
+from ..db import COLLECTION, LDAP_CLIENT, XML_TREE, get_cursor
 
 router = APIRouter(prefix="/vuln", tags=["vulnerable"])
 
@@ -75,3 +75,31 @@ def code_eval(request: Request, expr: str = Query("1+1")):
 def xss(request: Request, name: str = Query("guest")):
     user_name = request.query_params.get("name", name)
     return HTMLResponse(f"<html><body><p>Hello {user_name}</p></body></html>")
+
+
+@router.get("/crlf")
+def crlf(request: Request, next: str = Query("/")):
+    val = request.query_params.get("next", next)
+    resp = JSONResponse({"next": val})
+    resp.headers["X-Lab-Next"] = val
+    return resp
+
+
+@router.get("/arg")
+def argument_injection(request: Request, flag: str = Query("hello")):
+    arg = request.query_params.get("flag", flag)
+    proc = subprocess.run(
+        ["echo", arg],
+        capture_output=True,
+        text=True,
+        timeout=2,
+        check=False,
+    )
+    return {"output": proc.stdout.strip()}
+
+
+@router.get("/ldap")
+def ldap_search(request: Request, user: str = Query("alice")):
+    uid = request.query_params.get("user", user)
+    matches = LDAP_CLIENT.search("dc=lab,dc=local", f"(uid={uid})")
+    return {"matches": matches}
