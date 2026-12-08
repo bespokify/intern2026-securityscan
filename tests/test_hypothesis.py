@@ -34,6 +34,8 @@ from websecuritycheck.domain.analysis_models import (
 )
 from websecuritycheck.domain.enums import TechnologyCategory
 from websecuritycheck.hypothesis import (
+    CAPABILITY_FOR,
+    SIGNALS_FOR,
     HypothesisGuardError,
     InputChoice,
     SelectionRequest,
@@ -163,6 +165,42 @@ def test_traced_flow_uses_the_recorded_input_not_the_selector():
     assert hypothesis.input_ref == "INP-001"
     assert hypothesis.sink_relationship == SinkRelationship.STATIC_TAINT_FLOW_FOUND
     assert hypothesis.confidence == ConfidenceLevel.HIGH
+
+
+@pytest.mark.parametrize("category", list(VulnerabilityCategory))
+def test_every_category_has_a_capability_and_signals(category):
+    # Module 2 may emit any category; a missing key here is a KeyError at
+    # proposal time, not a skipped hypothesis.
+    assert category in CAPABILITY_FOR
+    assert SIGNALS_FOR.get(category)
+
+
+@pytest.mark.parametrize(
+    ("subtype", "category", "capability"),
+    [
+        (
+            InjectionSubtype.CODE_INJECTION,
+            VulnerabilityCategory.CODE_INJECTION,
+            ValidationCapability.CODE_INJECTION_DETECTION,
+        ),
+        (
+            InjectionSubtype.CRLF_INJECTION,
+            VulnerabilityCategory.CRLF_INJECTION,
+            ValidationCapability.CRLF_DETECTION,
+        ),
+    ],
+)
+def test_new_a05_categories_become_hypotheses(subtype, category, capability):
+    output = Module2Output.model_validate(_minimal_output())
+    record = _record(injection_subtype=subtype, vulnerability_category=category)
+
+    result = generate_hypotheses(output, [record])
+
+    assert len(result.hypotheses) == 1
+    proposal = result.hypotheses[0].validation_proposals[0]
+    assert proposal.vulnerability_category == category
+    assert proposal.suggested_capability == capability
+    assert check_hypotheses(result.hypotheses, output, [record], result.provenance) == []
 
 
 def test_cve_relation_becomes_known_cve_without_endpoint_or_sink():
