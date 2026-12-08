@@ -116,7 +116,9 @@ h1.big .hl{color:var(--sqli)}
 .finding.sqli .fhead .idx{background:var(--sqli)}.finding.xss .fhead .idx{background:var(--xss)}
 .fhead h3{font-size:19px;margin:0;font-weight:800;letter-spacing:-.01em}
 .fhead .cwe{border:1px solid #3a4152;border-radius:6px;padding:2px 7px;font:700 10px/1.4 ui-monospace,monospace;color:#c3cad8}
-.fhead .verdict{border-radius:999px;padding:4px 11px;font:700 10.5px/1 ui-monospace,monospace;background:#1f7a46;color:#c8f3da}
+.fhead .verdict{border-radius:999px;padding:4px 11px;font:700 10.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8}
+.fhead .verdict.confirmed{background:#1f7a46;color:#c8f3da}
+.fhead .verdict.inconclusive{background:#5c4500;color:#fcd97a}
 .fhead .where{margin-left:auto;font-size:12.5px;color:#aeb6c7}
 .fhead .where b{color:#fff}.fhead .m{font:700 9.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8;padding:3px 6px;border-radius:5px;margin-right:6px}
 .fbody{padding:18px 20px 22px}
@@ -209,10 +211,10 @@ table.sum .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);colo
 table.sum a{color:var(--accent);text-decoration:none;font-weight:600;white-space:nowrap}
 .tag{display:inline-block;border-radius:999px;padding:3px 10px;font:700 10px/1.3 ui-monospace,monospace;
   letter-spacing:.03em;white-space:nowrap}
-.tag.confirmed{background:var(--sqli);color:#fff}
-.tag.notconfirmed{background:var(--good-bg);color:var(--good)}
+.tag.confirmed{background:var(--good);color:#fff}
+.tag.notconfirmed{background:#e4e8ee;color:var(--mut)}
 .tag.inconclusive{background:var(--warn-bg);color:var(--warn)}
-.tag.notvalidated{background:#eef1f5;color:var(--mut)}
+.tag.notvalidated{background:transparent;border:1px dashed #b9c0cc;color:var(--faint)}
 .rv .rh .where{font-size:12.5px;color:var(--mut)}
 .rv .rh .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);color:var(--mut);
   padding:3px 6px;border-radius:5px;margin-right:6px}
@@ -562,7 +564,7 @@ def _finding_detail(d: dict, n: int) -> str:
     return f"""<section class="finding {d['cls']}" id="f{n}">
   <div class="fhead"><div class="idx">{n:02d}</div>
     <h3>{_e(d['kind_label'])}</h3><span class="cwe">{_e(d['cwe'])}</span>
-    <span class="verdict">&#9679; {_e(d['outcome'])}</span>
+    <span class="verdict {_VERDICT_TAG.get(d['outcome'], ('',))[0]}">&#9679; {_e(d['outcome'].replace('_', ' '))}</span>
     <div class="where"><span class="m">{_e(ep.get('method'))}</span><b class="mono">{_e(ep.get('url'))}</b></div>
   </div>
   <div class="fbody">
