@@ -37,6 +37,7 @@ __all__ = [
     "CheckResult",
     "ErrorInfo",
     "Finding",
+    "InjectionScanner",
     "RunDiff",
     "SQLiteTargetStore",
     "SecurityChecker",
@@ -44,3 +45,17 @@ __all__ = [
     "TraceStep",
     "__version__",
 ]
+
+
+def __getattr__(name: str):
+    """Lazy export of the injection vertical.
+
+    ``InjectionScanner`` pulls in the full M1->M3 pipeline (and heavy optional
+    deps: strands, tree-sitter, opengrep adapters). Importing the package for
+    the passive checks must not pay that cost, so it is resolved on first use.
+    """
+    if name == "InjectionScanner":
+        from .vertical import InjectionScanner
+
+        return InjectionScanner
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
