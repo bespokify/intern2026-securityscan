@@ -79,6 +79,14 @@ ENV WEBSEC_OPENGREP_PATH=/usr/local/bin/opengrep \
     PYTHONPATH=/app/src:/app \
     PYTHONUNBUFFERED=1
 
+# OCI metadata — GHCR's package page renders these (description + links to the
+# repo and the usage docs) and auto-shows the `docker pull` command. Kept last
+# so editing it never invalidates the heavy tool/dep layers above.
+LABEL org.opencontainers.image.title="websec-injection" \
+      org.opencontainers.image.description="A05 injection vertical (SQLi/XSS, white-box): one docker run — opengrep taint + sqlmap/dalfox live validation, HTML/PDF report." \
+      org.opencontainers.image.source="https://github.com/bespokify/intern2026-securityscan" \
+      org.opencontainers.image.documentation="https://github.com/bespokify/intern2026-securityscan/blob/main/deploy/e2e/README.md"
+
 WORKDIR /app
 # `docker run <image> scan --target ... --source /src ...`
 ENTRYPOINT ["python3", "-m", "websecuritycheck"]
