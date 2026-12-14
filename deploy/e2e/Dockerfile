@@ -1,5 +1,6 @@
-# Reproducible runtime for the A05 injection vertical (M1 recon -> M2 opengrep
-# taint -> M3 sqlmap/dalfox -> HTML/PDF report).
+# Self-contained runtime for the A05 injection vertical (M1 recon -> M2 opengrep
+# taint -> M3 sqlmap/dalfox -> HTML/PDF report). The SDK code is COPYed IN, so a
+# user runs `docker run <image> scan ...` and only mounts THEIR source + output.
 #
 # The vertical depends on external binaries that are painful to install and
 # VERSION-SENSITIVE. Those versions are a contract here, not a convenience:
@@ -8,11 +9,12 @@
 #                        CLI; v3 renamed/removed flags (--no-spinner,
 #                        --skip-headless, --only-poc) and breaks it. Do NOT bump
 #                        to v3 without updating mcp_servers/.../validation/dalfox.py.
-#   - sqlmap   (git)     SQLI_DETECTION (M3). TODO: pin to a release tag.
+#   - sqlmap   1.10.12   SQLI_DETECTION (M3), pinned to a release tag.
 #   - chromium (pw)      headless PDF render in results report
 #
-# Build:  docker build -t websec-e2e deploy/e2e
-# Run:    see deploy/e2e/README.md
+# Build context is the REPO ROOT (needs src/ tests/ examples/ config/ tactics/):
+#   docker build -t websec-injection -f deploy/e2e/Dockerfile .
+# Run: see deploy/e2e/README.md
 
 FROM python:3.12-slim
 
@@ -28,8 +30,9 @@ RUN curl -fsSL -o /usr/local/bin/opengrep \
     && chmod +x /usr/local/bin/opengrep \
     && /usr/local/bin/opengrep --version
 
-# sqlmap (M3 SQLI_DETECTION) — pure python, wrapped as a binary named `sqlmap`
-RUN git clone --depth 1 https://github.com/sqlmapproject/sqlmap /opt/sqlmap \
+# sqlmap (M3 SQLI_DETECTION) — pure python, wrapped as a binary named `sqlmap`.
+# Pinned to a release tag (was floating `master`).
+RUN git clone --depth 1 --branch 1.10.12 https://github.com/sqlmapproject/sqlmap /opt/sqlmap \
     && printf '#!/bin/sh\nexec python3 /opt/sqlmap/sqlmap.py "$@"\n' > /usr/local/bin/sqlmap \
     && chmod +x /usr/local/bin/sqlmap
 
@@ -55,14 +58,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 RUN playwright install --with-deps chromium
 
-# Opengrep provenance snapshot shells out to git on the mounted repo.
+# Opengrep provenance snapshot shells out to git on the (user-mounted) source.
 RUN git config --global --add safe.directory '*'
 
-COPY launch_e2e.py /launch_e2e.py
+# The SDK itself, COPYed IN so the image is self-contained. The runtime resolves
+# tests/ and examples/ relative to src/ (parents[3]), so the tree must mirror the
+# repo layout under /app. tests/ + examples/ are still here only because the
+# default wiring + report renderer import them (transitional; milestones 2-3
+# move them into src/, after which both COPYs drop).
+COPY src/         /app/src/
+COPY mcp_servers/ /app/mcp_servers/
+COPY config/      /app/config/
+COPY tactics/     /app/tactics/
+COPY tests/       /app/tests/
+COPY examples/    /app/examples/
 
 ENV WEBSEC_OPENGREP_PATH=/usr/local/bin/opengrep \
     WEBSEC_SQLMAP_PATH=/usr/local/bin/sqlmap \
-    WEBSEC_DALFOX_PATH=/usr/local/bin/dalfox
+    WEBSEC_DALFOX_PATH=/usr/local/bin/dalfox \
+    PYTHONPATH=/app/src:/app \
+    PYTHONUNBUFFERED=1
 
-WORKDIR /work
-ENTRYPOINT ["python3", "/launch_e2e.py"]
+WORKDIR /app
+# `docker run <image> scan --target ... --source /src ...`
+ENTRYPOINT ["python3", "-m", "websecuritycheck"]
+CMD ["--help"]
