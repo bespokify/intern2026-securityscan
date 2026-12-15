@@ -271,6 +271,65 @@
         "dos/fuzzing/headless/code templates",
         "-severity info/low broad spray"
       ]
+    },
+    {
+      "id": "SAFE_HTTP_VERIFY",
+      "underlying_tool": "httpx_safe_verify_adapter",
+      "purpose": "Single-step location-aware non-destructive HTTP verification for SSTI, CRLF, NoSQLi, and benign arithmetic code evaluation",
+      "contract_ref": "docs/CAPABILITY_CONTRACTS.md#7-safe_http_verify",
+      "wstg_ids": [
+        "WSTG-v42-INPV-11",
+        "WSTG-v42-INPV-15",
+        "WSTG-v42-INPV-18"
+      ],
+      "vulnerability_categories": [
+        "SSTI",
+        "CRLF_INJECTION",
+        "NOSQL_INJECTION",
+        "CODE_INJECTION"
+      ],
+      "supported_input_locations": [
+        "QUERY",
+        "FORM",
+        "JSON_BODY",
+        "HEADER",
+        "PATH"
+      ],
+      "allowed_inputs": [
+        "target_url",
+        "method",
+        "parameter_name",
+        "parameter_location",
+        "verify_mode",
+        "payload_candidates",
+        "expected_marker",
+        "auth_ref",
+        "max_requests",
+        "timeout_seconds",
+        "risk_profile"
+      ],
+      "output_fields": [
+        "execution_status",
+        "detection_status",
+        "verify_mode",
+        "requests_sent",
+        "proofs",
+        "artifact_refs",
+        "last_http_status",
+        "last_response_excerpt",
+        "error_code"
+      ],
+      "tool_handled_automatically": [
+        "Location-aware parameter injection",
+        "ScopeGuard and redaction enforcement",
+        "Physical response/header proof matching"
+      ],
+      "forbidden_operations": [
+        "DELETE/PUT/PATCH methods",
+        "OS command execution or file writes",
+        "interactsh/OOB callbacks",
+        "More than 5 payload_candidates or 10 max_requests"
+      ]
     }
   ]
 }

@@ -88,3 +88,41 @@ def test_build_predeploy_report_aggregates_m3_confirmed_canary_and_config(tmp_pa
     sarif_data = json.loads(paths["sarif"].read_text(encoding="utf-8"))
     assert sarif_data["version"] == "2.1.0"
     assert len(sarif_data["runs"][0]["results"]) == 1
+
+
+def test_predeploy_report_exit_codes_for_clean_and_error_states() -> None:
+    from websecuritycheck.results.predeploy import (
+        ConfigFinding,
+        PotentialFinding,
+        PreDeployScanReport,
+    )
+
+    clean_report = PreDeployScanReport(
+        target_url="https://staging.app.test",
+        potential_findings=[
+            PotentialFinding(
+                finding_id="POT-001",
+                category="SQL_INJECTION",
+                source="M2_STATIC",
+                endpoint="GET /search",
+                parameter="q",
+                confidence="MEDIUM",
+                rationale="Static sink candidate",
+            )
+        ],
+        config_findings=[
+            ConfigFinding(
+                check="headers",
+                severity="LOW",
+                title="Missing X-Frame-Options",
+                detail="Header not set",
+            )
+        ],
+    )
+    assert clean_report.exit_code == 0
+
+    err_report = PreDeployScanReport(
+        target_url="https://staging.app.test",
+        operational_errors=["Target unreachable"],
+    )
+    assert err_report.exit_code == 1

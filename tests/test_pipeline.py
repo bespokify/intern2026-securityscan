@@ -537,3 +537,46 @@ async def test_run_module2_dependency_manifests_and_cached_osv_cve_correlation()
             rec.kind == CorrelationKind.CVE_TECHNOLOGY for rec in env_cve.correlation.records
         )
 
+
+def test_bootstrap_recon_auth_json_cookie_and_scope_guard() -> None:
+    import httpx
+
+    from websecuritycheck.pipeline import bootstrap_recon_auth
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/user/login":
+            return httpx.Response(200, json={"authentication": {"token": "jwt-token-abc123"}})
+        if request.url.path == "/login":
+            return httpx.Response(302, headers={"Set-Cookie": "sessionid=sess_xyz; Path=/; HttpOnly"})
+        return httpx.Response(404)
+
+    auth_jwt = asyncio.run(
+        bootstrap_recon_auth(
+            login_url="https://app.test/rest/user/login",
+            authorized_scope=["https://app.test"],
+            json_body={"email": "dev@app.test", "password": "secret"},
+            token_json_path="authentication.token",
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert auth_jwt.headers["Authorization"] == "Bearer jwt-token-abc123"
+
+    auth_cookie = asyncio.run(
+        bootstrap_recon_auth(
+            login_url="https://app.test/login",
+            authorized_scope=["https://app.test"],
+            form_body={"username": "dev", "password": "secret"},
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert auth_cookie.cookies["sessionid"] == "sess_xyz"
+
+    with pytest.raises(ValueError, match="outside authorized_scope"):
+        asyncio.run(
+            bootstrap_recon_auth(
+                login_url="https://other.test/login",
+                authorized_scope=["https://app.test"],
+                json_body={"email": "a", "password": "b"},
+            )
+        )
+

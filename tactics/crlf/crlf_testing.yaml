@@ -45,7 +45,7 @@ capabilities:
     contract_ref: "docs/CAPABILITY_CONTRACTS.md#2-http_request"
     role: "required"
   - id: "SAFE_HTTP_VERIFY"
-    contract_ref: "docs/PARTNER_HANDOFF_PREDEPLOY_CORE.md"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#7-safe_http_verify"
     role: "required"
 
 safety_rules:

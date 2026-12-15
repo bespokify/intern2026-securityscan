@@ -215,3 +215,10 @@ Chạy kiểm chứng không phá hoại các `KNOWN_CVE` bằng danh sách temp
 4. **Tính toàn vẹn của phép đối chứng**: Nếu `target_stable == false`, `rate_limited == true`, hoặc `auth_failure_detected == true` làm sai lệch đối chứng → kết luận bắt buộc là `INCONCLUSIVE`.
 5. **Điều kiện riêng cho `TIME`**: Bằng chứng `TIME` chỉ được chấp nhận `verified == true` khi `target_stable == true`, `repeatable == true` và độ trễ vượt biến thiên nền qua nhiều cặp đo control/test.
 6. **Quan hệ với Domain Models của SDK**: Mọi `artifact_refs` phát sinh ở Module 3 đều lưu qua `EvidenceArtifactRecord` (`HTTP_RAW_EXCHANGE`, `TOOL_RAW_OUTPUT`) gắn với `ToolExecutionResult` trong hợp đồng hiện tại của [`domain/models.py`](../src/websecuritycheck/domain/models.py).
+
+---
+
+## 7. `SAFE_HTTP_VERIFY`
+- **Mục đích:** Xác minh đơn bước, nhận biết vị trí tham số (`QUERY`, `FORM`, `JSON_BODY`, `HEADER`, `PATH`) và không phá hủy cho `SSTI_ARITHMETIC`, `CRLF_HEADER_INJECTION`, `NOSQL_OPERATOR_DIFF`, và `CODE_EVAL_ARITHMETIC`.
+- **Ràng buộc an toàn:** Chỉ cho phép `GET`/`POST`, `risk_profile=LOW`, tối đa `5` `payload_candidates`, tối đa `10` `max_requests`, đi qua `ScopeGuard` và `policy/redaction.py`.
+
