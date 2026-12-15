@@ -412,16 +412,21 @@ async def test_e2e_confirmed_stops_early_on_verified_proof(tmp_path: Path):
 
 @async_test
 async def test_e2e_stops_immediately_when_baseline_not_ready(tmp_path: Path):
-    handoff = _build_handoff(tmp_path, sample_count=1)  # sample_count=1 -> baseline_ready=False
+    handoff = _build_handoff(tmp_path, sample_count=2)
     detect_fn, calls = _sqli_result(findings=[])
     materializer = InMemoryRequestMaterializer()
     scope = ["https://api-target.7an6rando.workers.dev"]
+    statuses = iter([200, 503])
+
+    async def _unstable_probe(url, method="GET", headers=None, body=None):
+        return await _probe_ok(status=next(statuses))(url, method=method, headers=headers, body=body)
+
     executor = ValidationPlanExecutor(
         materializer=materializer,
         http_adapter=HttpBaselineAdapter(
             authorized_scope=scope,
             materializer=materializer,
-            probe_fn=_probe_ok(status=200),
+            probe_fn=_unstable_probe,
         ),
         sqli_adapter=SqlmapDetectionAdapter(
             authorized_scope=scope,

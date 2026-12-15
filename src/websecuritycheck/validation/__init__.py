@@ -19,6 +19,11 @@ from .models import (
     PlanExecutionResult,
     ReflectionContext,
     RiskProfile,
+    SafeHttpProof,
+    SafeHttpVerifyCapabilityInput,
+    SafeHttpVerifyCapabilityOutput,
+    SafeHttpVerifyMode,
+    SingleStepRefinementFeedback,
     SqliDetectionCapabilityInput,
     SqliDetectionCapabilityOutput,
     SQLiProof,
@@ -32,6 +37,7 @@ from .models import (
 )
 from .nuclei_adapter import NucleiCveAdapter
 from .playwright_adapter import PlaywrightXssAdapter
+from .registry import CapabilityHandler, CapabilityRegistry
 from .resolvers import (
     InMemoryRequestMaterializer,
     MaterializedRequest,
@@ -54,6 +60,8 @@ __all__ = [
     "BrowserInteractionCapabilityInput",
     "BrowserInteractionCapabilityOutput",
     "CapabilityExecutionStatus",
+    "CapabilityHandler",
+    "CapabilityRegistry",
     "CveSafeCheckCapabilityInput",
     "CveSafeCheckCapabilityOutput",
     "DalfoxDetectionAdapter",
@@ -72,6 +80,11 @@ __all__ = [
     "RiskProfile",
     "SQLiProof",
     "SQLiTechnique",
+    "SafeHttpProof",
+    "SafeHttpVerifyCapabilityInput",
+    "SafeHttpVerifyCapabilityOutput",
+    "SafeHttpVerifyMode",
+    "SingleStepRefinementFeedback",
     "SqliDetectionCapabilityInput",
     "SqliDetectionCapabilityOutput",
     "SqlmapDetectionAdapter",
