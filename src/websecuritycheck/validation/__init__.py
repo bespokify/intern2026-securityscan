@@ -44,6 +44,7 @@ from .resolvers import (
     RequestMaterializerProtocol,
     ResolvedAuthContext,
 )
+from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
 from .verifier import (
     verify_browser_xss_proofs,
@@ -55,6 +56,7 @@ from .verifier import (
 __all__ = [
     "SUPPORTED_BROWSER_XSS_LOCATIONS",
     "SUPPORTED_CVE_LOCATIONS",
+    "SUPPORTED_SAFE_HTTP_LOCATIONS",
     "SUPPORTED_SQLI_LOCATIONS",
     "SUPPORTED_XSS_DETECTION_LOCATIONS",
     "BrowserInteractionCapabilityInput",
@@ -81,6 +83,7 @@ __all__ = [
     "SQLiProof",
     "SQLiTechnique",
     "SafeHttpProof",
+    "SafeHttpVerifyAdapter",
     "SafeHttpVerifyCapabilityInput",
     "SafeHttpVerifyCapabilityOutput",
     "SafeHttpVerifyMode",

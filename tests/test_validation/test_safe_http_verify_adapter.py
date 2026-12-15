@@ -1,0 +1,234 @@
+"""Unit tests for SafeHttpVerifyAdapter (CRLF, Code Eval, SSTI, NoSQLi) and executor wiring."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from urllib.parse import parse_qs
+
+import httpx
+
+from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.validation.executor import ValidationPlanExecutor
+from websecuritycheck.validation.models import (
+    DetectionStatus,
+    SafeHttpVerifyCapabilityInput,
+    SafeHttpVerifyMode,
+    ValidationOutcome,
+)
+from websecuritycheck.validation.safe_http_verify_adapter import SafeHttpVerifyAdapter
+
+
+def test_safe_http_verify_crlf_on_302_redirect_and_safe_negative() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        nxt = parse_qs(request.url.query.decode("utf-8")).get("next", [""])[0]
+        if request.url.path == "/redirect" and "\r\nX-WebSec-Verify:" in nxt:
+            val = nxt.split("X-WebSec-Verify:", 1)[1].strip()
+            return httpx.Response(
+                302,
+                headers={"Location": "/home", "X-WebSec-Verify": val},
+                text="",
+            )
+        return httpx.Response(302, headers={"Location": "/home"}, text="")
+
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    out_pos = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/redirect?next=/home",
+                method="GET",
+                parameter_name="next",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CRLF_HEADER_INJECTION,
+                payload_candidates=["/home\r\nX-WebSec-Verify: wsc-crlf-1"],
+                expected_marker="wsc-crlf-1",
+            )
+        )
+    )
+    assert out_pos.detection_status == DetectionStatus.CONFIRMED
+    assert len(out_pos.proofs) == 1
+    assert out_pos.proofs[0].verified is True
+
+    out_neg = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/safe/redirect?next=/home",
+                method="GET",
+                parameter_name="next",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CRLF_HEADER_INJECTION,
+                payload_candidates=["/home\r\nX-WebSec-Verify: wsc-crlf-1"],
+                expected_marker="wsc-crlf-1",
+            )
+        )
+    )
+    assert out_neg.detection_status == DetectionStatus.NOT_DETECTED
+    assert out_neg.proofs == []
+
+
+def test_safe_http_verify_code_eval_json_body_and_safe_negative() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8") or "{}")
+        expr = str(body.get("expr") or "")
+        if request.url.path == "/api/v1/calc":
+            if expr == "137*73":
+                return httpx.Response(200, json={"result": 10001})
+            return httpx.Response(200, json={"result": 2})
+        return httpx.Response(200, json={"echo": expr})
+
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    out_pos = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/calc",
+                method="POST",
+                parameter_name="expr",
+                parameter_location=InputLocation.JSON_BODY,
+                verify_mode=SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC,
+                payload_candidates=["137*73"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert out_pos.detection_status == DetectionStatus.CONFIRMED
+    assert len(out_pos.proofs) == 1
+    assert out_pos.proofs[0].verified is True
+
+    out_neg = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/safe/calc",
+                method="POST",
+                parameter_name="expr",
+                parameter_location=InputLocation.JSON_BODY,
+                verify_mode=SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC,
+                payload_candidates=["137*73"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert out_neg.detection_status == DetectionStatus.NOT_DETECTED
+    assert out_neg.proofs == []
+
+
+def test_safe_http_verify_ssti_and_nosqli_modes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raw_q = request.url.query.decode("utf-8")
+        if request.url.path == "/render":
+            tpl = parse_qs(raw_q).get("tpl", [""])[0]
+            if tpl == "{{137*73}}":
+                return httpx.Response(200, text="Output: 10001")
+            return httpx.Response(200, text=f"Output: {tpl}")
+        if request.url.path == "/users":
+            if "$ne" in raw_q or "%24ne" in raw_q:
+                return httpx.Response(
+                    200,
+                    json={"users": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]},
+                )
+            return httpx.Response(200, json={"users": []})
+        return httpx.Response(404)
+
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    ssti_out = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/render",
+                method="GET",
+                parameter_name="tpl",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.SSTI_ARITHMETIC,
+                payload_candidates=["{{137*73}}"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert ssti_out.detection_status == DetectionStatus.CONFIRMED
+
+    nosqli_out = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/users",
+                method="GET",
+                parameter_name="user",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.NOSQL_OPERATOR_DIFF,
+                payload_candidates=["[$ne]=__websec_never__"],
+            )
+        )
+    )
+    assert nosqli_out.detection_status == DetectionStatus.CONFIRMED
+
+
+def test_safe_http_verify_scope_guard_and_executor_wiring() -> None:
+    adapter = SafeHttpVerifyAdapter(authorized_scope=["https://app.test"])
+    blocked = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://evil.other/calc",
+                method="POST",
+                parameter_name="expr",
+                parameter_location=InputLocation.JSON_BODY,
+                verify_mode=SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC,
+                payload_candidates=["137*73"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert blocked.error_code == "E_SCOPE"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/calc":
+            body = json.loads(request.content.decode("utf-8") or "{}")
+            if body.get("expr") == "137*73":
+                return httpx.Response(200, json={"result": 10001})
+        return httpx.Response(200, json={"result": 0})
+
+    executor = ValidationPlanExecutor(
+        authorized_scope=["https://app.test"],
+        safe_http_adapter=SafeHttpVerifyAdapter(
+            authorized_scope=["https://app.test"],
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+    handoff = {
+        "plan": {
+            "plan_id": "PLAN-SAFE-1",
+            "hypothesis_ref": "HYP-001",
+            "execution_limits": {"aggregate_max_requests": 20},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "code_eval",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "dependencies": [],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND"],
+                    "max_requests": 6,
+                    "capability_arguments": {
+                        "verify_mode": "CODE_EVAL_ARITHMETIC",
+                        "payload_candidates": ["137*73"],
+                        "expected_marker": "10001",
+                    },
+                }
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": "https://app.test/api/v1/calc", "method": "POST"},
+            "input": {"parameter": "expr", "location": "JSON_BODY"},
+        },
+    }
+    res = asyncio.run(executor.execute_handoff(handoff))
+    assert res.outcome == ValidationOutcome.CONFIRMED
+    assert res.stop_reason == "VERIFIED_PROOF_FOUND"
+    assert len(res.proofs) == 1

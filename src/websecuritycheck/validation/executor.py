@@ -46,6 +46,9 @@ from .models import (
     HttpRequestCapabilityOutput,
     PlanExecutionResult,
     RiskProfile,
+    SafeHttpVerifyCapabilityInput,
+    SafeHttpVerifyCapabilityOutput,
+    SafeHttpVerifyMode,
     SqliDetectionCapabilityInput,
     SQLiProof,
     SQLiTechnique,
@@ -63,6 +66,7 @@ from .resolvers import (
     RequestMaterializerProtocol,
     latest_candidate_payload_ref_from_materializer,
 )
+from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
 
 
@@ -159,6 +163,11 @@ def _validate_plan_location(
             return f"UNSUPPORTED_LOCATION:{param_location.value}"
         return None
 
+    if "SAFE_HTTP_VERIFY" in plan_caps:
+        if param_location not in SUPPORTED_SAFE_HTTP_LOCATIONS:
+            return f"UNSUPPORTED_LOCATION:{param_location.value}"
+        return None
+
     if param_location not in SUPPORTED_SQLI_LOCATIONS:
         return f"UNSUPPORTED_LOCATION:{param_location.value}"
     return None
@@ -178,6 +187,7 @@ class ValidationPlanExecutor:
         xss_adapter: DalfoxDetectionAdapter | None = None,
         browser_adapter: PlaywrightXssAdapter | None = None,
         cve_adapter: NucleiCveAdapter | None = None,
+        safe_http_adapter: SafeHttpVerifyAdapter | None = None,
         capability_registry: CapabilityRegistry | None = None,
     ) -> None:
         self._materializer = materializer or InMemoryRequestMaterializer()
@@ -206,6 +216,11 @@ class ValidationPlanExecutor:
             policy=policy,
             materializer=self._materializer,
         )
+        self._safe_http_adapter = safe_http_adapter or SafeHttpVerifyAdapter(
+            authorized_scope=authorized_scope,
+            policy=policy,
+            materializer=self._materializer,
+        )
         registry = (
             capability_registry.copy()
             if capability_registry is not None
@@ -217,6 +232,7 @@ class ValidationPlanExecutor:
             ("XSS_DETECTION", self._execute_xss_detection),
             ("BROWSER_INTERACTION", self._execute_browser_interaction),
             ("CVE_SAFE_CHECK", self._execute_cve_safe_check),
+            ("SAFE_HTTP_VERIFY", self._execute_safe_http_verify),
         ):
             if registry.get(cap_id) is None:
                 registry.register(cap_id, handler)
@@ -721,5 +737,64 @@ class ValidationPlanExecutor:
             return True
         if cve_out.execution_status != CapabilityExecutionStatus.COMPLETED:
             ctx.stop_reason = cve_out.error_code or "CVE_SAFE_CHECK_FAILED"
+            return True
+        return False
+
+    async def _execute_safe_http_verify(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
+        tc_id = str(case["test_case_id"])
+        step_ref = str(case.get("tactic_step_ref") or "")
+        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
+        case_max_req = int(case.get("max_requests") or 6)
+        cap_args = dict(case.get("capability_arguments") or {})
+
+        safe_in = SafeHttpVerifyCapabilityInput(
+            target_url=ctx.target_url,
+            method="POST" if ctx.method == "POST" else "GET",
+            parameter_name=ctx.param_name,
+            parameter_location=ctx.param_location or InputLocation.QUERY,
+            verify_mode=SafeHttpVerifyMode(str(cap_args["verify_mode"])),
+            payload_candidates=[str(p) for p in (cap_args.get("payload_candidates") or [])],
+            expected_marker=cap_args.get("expected_marker"),
+            auth_ref=ctx.auth_ref,
+            max_requests=min(10, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
+            risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
+        )
+        safe_out: SafeHttpVerifyCapabilityOutput = await self._safe_http_adapter.execute(safe_in)
+        ctx.budget_used += safe_out.requests_sent or safe_in.max_requests
+        _append_unique(ctx.all_artifacts, safe_out.artifact_refs)
+        ctx.all_proofs.extend(safe_out.proofs)
+        if safe_out.error_code:
+            ctx.error_codes.append(safe_out.error_code)
+
+        triggered: list[str] = []
+        if "VERIFIED_PROOF_FOUND" in stop_conds and any(p.verified for p in safe_out.proofs):
+            triggered.append("VERIFIED_PROOF_FOUND")
+        if safe_out.error_code == "E_RATE_LIMITED" and "RATE_LIMITED" in stop_conds:
+            triggered.append("RATE_LIMITED")
+        if safe_out.error_code == "E_AUTH_EXPIRED" and "AUTH_FAILURE" in stop_conds:
+            triggered.append("AUTH_FAILURE")
+
+        ctx.case_results.append(
+            TestCaseExecutionRecord(
+                test_case_id=tc_id,
+                tactic_step_ref=step_ref,
+                capability_id="SAFE_HTTP_VERIFY",
+                status="EXECUTED",
+                safe_http_output=safe_out,
+                triggered_stop_conditions=triggered,
+            )
+        )
+        if safe_out.execution_status == CapabilityExecutionStatus.COMPLETED:
+            ctx.executed_ok.add(tc_id)
+            ctx.capabilities_executed += 1
+        if safe_out.error_code == "E_SCOPE":
+            ctx.stop_reason = "E_SCOPE"
+            return True
+        if triggered:
+            ctx.stop_reason = triggered[0]
+            return True
+        if safe_out.execution_status != CapabilityExecutionStatus.COMPLETED:
+            ctx.stop_reason = safe_out.error_code or "SAFE_HTTP_VERIFY_FAILED"
             return True
         return False
