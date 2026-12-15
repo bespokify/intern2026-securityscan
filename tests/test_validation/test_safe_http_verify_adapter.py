@@ -29,7 +29,13 @@ def test_safe_http_verify_crlf_on_302_redirect_and_safe_negative() -> None:
                 headers={"Location": "/home", "X-WebSec-Verify": val},
                 text="",
             )
-        return httpx.Response(302, headers={"Location": "/home"}, text="")
+        # Safe endpoint strips CR/LF and reflects into an existing header value
+        cleaned = nxt.replace("\r", "").replace("\n", "")
+        return httpx.Response(
+            302,
+            headers={"Location": "/home", "X-Lab-Next": cleaned},
+            text="",
+        )
 
     adapter = SafeHttpVerifyAdapter(
         authorized_scope=["https://app.test"],

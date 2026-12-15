@@ -202,21 +202,17 @@ class SafeHttpVerifyAdapter:
         probe: httpx.Response,
     ) -> SafeHttpProof | None:
         if mode == SafeHttpVerifyMode.CRLF_HEADER_INJECTION:
-            base_header_keys = {k.casefold(): v for k, v in baseline.headers.items()}
+            base_header_keys = {k.casefold() for k in baseline.headers}
             for hk, hv in probe.headers.items():
                 low = hk.casefold()
-                base_val = base_header_keys.get(low, "")
-                is_new_or_changed = low not in base_header_keys or (
-                    bool(expected_marker)
-                    and expected_marker in hv
-                    and expected_marker not in base_val
-                )
+                if low in base_header_keys:
+                    continue
                 marker_matched = (
                     expected_marker is None
                     or expected_marker in hv
                     or expected_marker in hk
                 )
-                if is_new_or_changed and marker_matched:
+                if marker_matched:
                     return SafeHttpProof(
                         verify_mode=mode,
                         matched_payload=redact_text(payload, max_chars=240),
