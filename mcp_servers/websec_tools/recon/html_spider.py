@@ -6,6 +6,7 @@ import re
 from collections import deque
 from collections.abc import Mapping
 from html.parser import HTMLParser
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
