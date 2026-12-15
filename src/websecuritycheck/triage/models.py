@@ -59,6 +59,7 @@ class CanaryConfig(StrictModel):
     destructive_path_tokens: tuple[str, ...] = DEFAULT_DESTRUCTIVE_PATH_TOKENS
     extra_headers: dict[str, str] = Field(default_factory=dict)
     default_form_fields: dict[str, str] = Field(default_factory=dict)
+    follow_same_origin_post_redirect: bool = False
 
     @field_validator("extra_headers")
     @classmethod

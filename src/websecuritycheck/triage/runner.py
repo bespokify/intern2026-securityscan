@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -28,6 +29,7 @@ from .models import (
 
 _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
+_PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
 
 
 class CanaryBudgetExhaustedError(RuntimeError):
@@ -216,6 +218,37 @@ class CanaryProbeClient:
             headers=merged_headers or None,
             follow_redirects=False,
         )
+
+        if (
+            self._config.follow_same_origin_post_redirect
+            and method.upper().strip() == "POST"
+            and resp.status_code in {302, 303}
+            and self.remaining_total_budget > 0
+            and self.remaining_input_budget > 0
+        ):
+            location = resp.headers.get("location")
+            if location:
+                redirect_url = urljoin(str(resp.url), location)
+                orig_parts = urlsplit(str(resp.url))
+                redir_parts = urlsplit(redirect_url)
+                same_origin = (
+                    orig_parts.scheme.lower() == redir_parts.scheme.lower()
+                    and orig_parts.netloc.lower() == redir_parts.netloc.lower()
+                )
+                redir_path = (redir_parts.path or "/").casefold()
+                if (
+                    same_origin
+                    and _is_url_allowed(redirect_url, self._scope, self._excluded_scope)
+                    and not any(tok in redir_path for tok in _PRG_BLOCKED_PATH_TOKENS)
+                ):
+                    self._total_sent += 1
+                    self._input_sent += 1
+                    resp = await self._http.request(
+                        "GET",
+                        redirect_url,
+                        headers=merged_headers or None,
+                        follow_redirects=False,
+                    )
 
         raw_resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
         body_text = resp.text or ""

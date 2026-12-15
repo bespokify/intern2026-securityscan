@@ -47,6 +47,12 @@ _SQLI_UNAMBIGUOUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("ORA-", re.compile(r"\bORA-\d{4,5}\b", re.IGNORECASE)),
     ("SequelizeDatabaseError", re.compile(r"SequelizeDatabaseError", re.IGNORECASE)),
+    ("SequelizeBaseError", re.compile(r"SequelizeBaseError", re.IGNORECASE)),
+    ("ER_PARSE_ERROR", re.compile(r"\bER_PARSE_ERROR\b", re.IGNORECASE)),
+    (
+        "SQL syntax; check the manual",
+        re.compile(r"SQL syntax;\s*check the manual", re.IGNORECASE),
+    ),
     ("syntax error at or near", re.compile(r"syntax error at or near", re.IGNORECASE)),
     ("unclosed quotation mark", re.compile(r"unclosed quotation mark", re.IGNORECASE)),
     ("MySQLSyntaxErrorException", re.compile(r"MySQLSyntaxErrorException", re.IGNORECASE)),
@@ -297,7 +303,11 @@ class XSSCanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
-        if baseline.content_type is not None and not _is_html_content_type(baseline.content_type):
+        if (
+            baseline.status_code < 300
+            and baseline.content_type is not None
+            and not _is_html_content_type(baseline.content_type)
+        ):
             return ()
 
         resp = await _send_input_probe(

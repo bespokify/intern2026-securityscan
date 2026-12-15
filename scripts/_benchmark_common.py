@@ -436,6 +436,7 @@ async def _run_blackbox_benchmark(
         max_total_requests=max_requests,
         max_consecutive_auth_failures=200,
         extra_headers=auth_headers,
+        follow_same_origin_post_redirect=True,
     )
     canary_res = await run_blackbox_canary_triage(
         collected.request.target_model,

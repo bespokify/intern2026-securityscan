@@ -728,3 +728,145 @@ def test_detectors_skip_sensitive_headers_and_avoid_signal_id_collisions() -> No
     )
     assert len(result_ids.signals) == 2
     assert len({s.signal_id for s in result_ids.signals}) == 2
+
+
+def test_canary_prg_post_redirect_follows_same_origin_once_and_blocks_login_redirect() -> None:
+    ep_search = make_endpoint(method="POST", path="/app/usersearch")
+    ep_protected = make_endpoint(method="POST", path="/app/protected")
+    target = _make_target((ep_search, ep_protected))
+    inputs = (
+        _make_input(
+            input_id="INP-001",
+            endpoint_id=ep_search.endpoint_id,
+            name="login",
+            location=InputLocation.FORM,
+        ),
+        _make_input(
+            input_id="INP-002",
+            endpoint_id=ep_protected.endpoint_id,
+            name="login",
+            location=InputLocation.FORM,
+        ),
+    )
+    flash_error = False
+    login_hits = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal flash_error, login_hits
+        if request.url.path == "/login":
+            login_hits += 1
+            return httpx.Response(200, text="<html>Login</html>")
+        if request.url.path == "/app/usersearch":
+            if request.method == "POST":
+                body = request.content.decode("utf-8")
+                flash_error = "%27" in body or "'" in body
+                return httpx.Response(302, headers={"Location": "/app/usersearch"})
+            if flash_error:
+                return httpx.Response(
+                    200,
+                    headers={"Content-Type": "text/html"},
+                    text="<p>ER_PARSE_ERROR: near '''</p>",
+                )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                text="<p>Not found</p>",
+            )
+        if request.url.path == "/app/protected":
+            return httpx.Response(302, headers={"Location": "/login"})
+        return httpx.Response(404)
+
+    result = asyncio.run(
+        run_blackbox_canary_triage(
+            target,
+            inputs,
+            config=CanaryConfig(
+                enable_blackbox_canary=True,
+                max_requests_per_input=10,
+                follow_same_origin_post_redirect=True,
+            ),
+            detectors=(SQLiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert len(result.signals) == 1
+    assert result.signals[0].endpoint_id == ep_search.endpoint_id
+    assert result.signals[0].vulnerability_category == VulnerabilityCategory.SQL_INJECTION
+    assert login_hits == 0
+
+
+def test_sqli_canary_ignores_er_parse_error_if_present_in_baseline() -> None:
+    ep = make_endpoint(method="GET", path="/docs/mysql-errors")
+    target = _make_target((ep,))
+    inputs = (_make_input(input_id="INP-001", endpoint_id=ep.endpoint_id, name="q"),)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = parse_qs(request.url.query.decode("utf-8")).get("q", [""])[0]
+        return httpx.Response(
+            200,
+            text=f"MySQL guide: ER_PARSE_ERROR explanation (query={q})",
+        )
+
+    result = asyncio.run(
+        run_blackbox_canary_triage(
+            target,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True, max_requests_per_input=5),
+            detectors=(SQLiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert result.signals == ()
+
+
+def test_xss_canary_probes_when_baseline_is_302_and_blocks_json_fp() -> None:
+    ep_html = make_endpoint(method="POST", path="/app/products")
+    ep_json = make_endpoint(method="POST", path="/api/products")
+    target = _make_target((ep_html, ep_json))
+    inputs = (
+        _make_input(
+            input_id="INP-001",
+            endpoint_id=ep_html.endpoint_id,
+            name="name",
+            location=InputLocation.FORM,
+        ),
+        _make_input(
+            input_id="INP-002",
+            endpoint_id=ep_json.endpoint_id,
+            name="name",
+            location=InputLocation.FORM,
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode("utf-8")
+        if "wsc_baseline_1" in body:
+            return httpx.Response(
+                302,
+                headers={"Content-Type": "text/plain", "Location": "/app/products"},
+                text="Found. Redirecting to /app/products",
+            )
+        if request.url.path == "/app/products":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html; charset=utf-8"},
+                text="<div>Results for wsc9x4k<'\"></div>",
+            )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            json={"echo": "wsc9x4k<'\">"},
+        )
+
+    result = asyncio.run(
+        run_blackbox_canary_triage(
+            target,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True, max_requests_per_input=5),
+            detectors=(XSSCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert len(result.signals) == 1
+    assert result.signals[0].endpoint_id == ep_html.endpoint_id
+    assert result.signals[0].vulnerability_category == VulnerabilityCategory.XSS
