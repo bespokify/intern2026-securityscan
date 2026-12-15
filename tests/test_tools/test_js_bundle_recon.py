@@ -70,6 +70,27 @@ def test_extract_endpoints_from_js_handles_template_literals_and_binary_noise() 
     assert "currency" in by_key[("GET", "/api/baskets/{param}/items")]["query_params"]
 
 
+def test_js_bundle_extracts_angular_rest_query_and_post_json_params() -> None:
+    sample_js = """
+    this.http.get(this.host + '/rest/products/search?q=' + criteria);
+    this.http.post(this.host + '/rest/user/login', { email: user.email, password: user.password });
+    this.http.get(`${this.hostServer}/rest/track-order/${id}?format=json`);
+    const logo = '/assets/logo.png';
+    """
+    items = extract_endpoints_from_js(sample_js, base_origin="http://127.0.0.1:3000")
+    by_key = {(i["method"], i["path"]): i for i in items}
+
+    assert ("GET", "/rest/products/search") in by_key
+    assert "q" in by_key[("GET", "/rest/products/search")]["query_params"]
+
+    assert ("POST", "/rest/user/login") in by_key
+    assert {"email", "password"}.issubset(set(by_key[("POST", "/rest/user/login")]["body_params"]))
+
+    assert ("GET", "/rest/track-order/{param}") in by_key
+    assert "format" in by_key[("GET", "/rest/track-order/{param}")]["query_params"]
+    assert all(not i["path"].endswith(".png") for i in items)
+
+
 def test_extract_js_bundle_surface_enforces_same_origin_and_size_caps() -> None:
     requested_urls: list[str] = []
 
