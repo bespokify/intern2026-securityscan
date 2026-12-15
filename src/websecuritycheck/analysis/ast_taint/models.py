@@ -124,6 +124,7 @@ _NOSQL_SINK_METHODS = frozenset(
         "findMany",
         "find_many",
         "aggregate",
+        "update",
         "updateOne",
         "update_one",
         "updateMany",

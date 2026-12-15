@@ -352,3 +352,10 @@ def test_python_a05_ruleset_includes_django_subscript_sources_and_unsafe_yaml() 
     assert "yaml.load(" in code_raw
     assert "SafeLoader" in code_raw
     assert "pickle.loads(" in code_raw
+
+
+def test_js_ts_a05_ruleset_includes_legacy_nosql_update_and_member_eval() -> None:
+    js_path = DEFAULT_A05_RULESETS_DIR / "a05-js-ts-injection.yml"
+    raw = js_path.read_text(encoding="utf-8")
+    assert "$COL.update($FILTER, ...)" in raw
+    assert "$OBJ.eval($CODE)" in raw
