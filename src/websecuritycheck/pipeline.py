@@ -657,3 +657,65 @@ def build_multi_source_recon_steps(
         )
 
     return steps
+
+
+def _extract_json_dot_path(payload: Any, path: str) -> str | None:
+    current: Any = payload
+    for segment in path.split("."):
+        if not segment or not isinstance(current, Mapping):
+            return None
+        current = current.get(segment)
+    return str(current) if isinstance(current, (str, int, float)) and str(current).strip() else None
+
+
+async def bootstrap_recon_auth(
+    *,
+    login_url: str,
+    authorized_scope: Sequence[str],
+    json_body: Mapping[str, Any] | None = None,
+    form_body: Mapping[str, str] | None = None,
+    token_json_path: str | None = None,
+    token_header_name: str = "Authorization",
+    token_prefix: str = "Bearer ",
+    timeout_seconds: float = 15.0,
+    transport: Any = None,
+) -> ReconAuthConfig:
+    """Authenticate against an in-scope login endpoint and return in-memory ReconAuthConfig."""
+    import httpx
+
+    from .policy.scope_guard import in_scope, normalize_scope
+
+    scope_entries = normalize_scope(list(authorized_scope))
+    if not in_scope(login_url, scope_entries):
+        raise ValueError(f"login_url {login_url!r} is outside authorized_scope")
+
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout_seconds,
+        "follow_redirects": False,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        if json_body is not None:
+            resp = await client.post(login_url, json=dict(json_body))
+        elif form_body is not None:
+            resp = await client.post(login_url, data=dict(form_body))
+        else:
+            raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
+
+    headers: dict[str, str] = {}
+    cookies: dict[str, str] = dict(resp.cookies.items())
+
+    if token_json_path:
+        try:
+            body_json = resp.json()
+        except Exception as exc:
+            msg = f"login response was not valid JSON (status {resp.status_code})"
+            raise ValueError(msg) from exc
+        token = _extract_json_dot_path(body_json, token_json_path)
+        if not token:
+            raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
+        headers[token_header_name] = f"{token_prefix}{token}"
+
+    return ReconAuthConfig(headers=headers, cookies=cookies)

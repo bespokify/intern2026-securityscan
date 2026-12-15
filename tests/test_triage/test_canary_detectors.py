@@ -106,6 +106,32 @@ def test_sqli_canary_detects_dbms_error_and_quote_differential() -> None:
     assert sig_diff.confidence in {ConfidenceLevel.LOW, ConfidenceLevel.MEDIUM}
 
 
+def test_sqli_canary_detects_parenthesized_closing_quote() -> None:
+    ep = make_endpoint(method="GET", path="/rest/products/search")
+    target = _make_target((ep,))
+    inputs = (_make_input(input_id="INP-001", endpoint_id=ep.endpoint_id, name="q"),)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = parse_qs(request.url.query.decode("utf-8")).get("q", [""])[0]
+        if q == "'))":
+            return httpx.Response(500, text="SQLITE_ERROR: near \")\": syntax error")
+        return httpx.Response(200, json={"data": []})
+
+    result = asyncio.run(
+        run_blackbox_canary_triage(
+            target,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True, max_requests_per_input=5),
+            detectors=(SQLiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+
+    assert len(result.signals) == 1
+    assert result.signals[0].vulnerability_category == VulnerabilityCategory.SQL_INJECTION
+    assert result.signals[0].confidence == ConfidenceLevel.MEDIUM
+
+
 def test_sqli_canary_suppresses_constant_500_and_baseline_error_fp() -> None:
     ep_const = make_endpoint(method="GET", path="/safe-const-500")
     ep_base_err = make_endpoint(method="GET", path="/safe-baseline-err")
