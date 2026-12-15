@@ -789,3 +789,51 @@ urlpatterns = [
     seeded_pairs = {(ep.method, ep.path) for ep in seeded.seeded_endpoints}
     assert ("POST", "/sql_lab") in seeded_pairs
     assert ("POST", "/cmd_lab") in seeded_pairs
+
+
+def test_express_dvna_factory_mount_and_controller_middleware_binding(tmp_path: Path) -> None:
+    repo = tmp_path / "dvna_mini"
+    (repo / "routes").mkdir(parents=True)
+    (repo / "core").mkdir(parents=True)
+    (repo / "core" / "appHandler.js").write_text(
+        """module.exports.userSearch = function (req, res) {
+  const login = req.body.login;
+  return res.json({ login });
+};
+""",
+        encoding="utf-8",
+    )
+    (repo / "routes" / "app.js").write_text(
+        """const router = require('express').Router();
+const appHandler = require('../core/appHandler');
+const authHandler = require('../core/authHandler');
+
+module.exports = function () {
+  router.post('/usersearch', authHandler.isAuthenticated, appHandler.userSearch);
+  return router;
+};
+""",
+        encoding="utf-8",
+    )
+    (repo / "server.js").write_text(
+        """const express = require('express');
+const app = express();
+app.use('/app', require('./routes/app')());
+""",
+        encoding="utf-8",
+    )
+
+    ep = make_endpoint(method="POST", path="/app/usersearch")
+    request = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    request.target_model.endpoints = [ep]
+    result = extract_route_bindings(request)
+    by_ep = {
+        art.manifest.metadata["endpoint_id"]: art.manifest.metadata
+        for art in result.route_binding_artifacts
+    }
+    assert ep.endpoint_id in by_ep
+    assert by_ep[ep.endpoint_id]["file_path"] == "core/appHandler.js"
