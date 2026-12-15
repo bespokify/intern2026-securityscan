@@ -34,7 +34,7 @@ Clone vào thư mục ngoài repo (ví dụ `../benchmark-sources/`) để khôn
 ```bash
 mkdir -p ../benchmark-sources
 git clone --depth 1 https://github.com/juice-shop/juice-shop.git ../benchmark-sources/juice-shop
-git clone --depth 1 https://github.com/adeyosemanwu/pygoat.git ../benchmark-sources/pygoat
+git clone --depth 1 https://github.com/adeyosemanputra/pygoat.git ../benchmark-sources/pygoat
 git clone --depth 1 https://github.com/appsecco/dvna.git ../benchmark-sources/dvna
 ```
 

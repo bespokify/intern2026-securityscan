@@ -159,7 +159,7 @@ def score_benchmark_whitebox(
         exp_sub = str(item["path_contains"])
         exp_type = str(item["injection_subtype"])
         hit = any(
-            m == exp_method and exp_sub in p and st == exp_type
+            (exp_method == "ANY" or m == exp_method) and exp_sub in p and st == exp_type
             for (m, p, _, st) in dedup_sink_keys
         )
         if hit:
@@ -234,7 +234,7 @@ def score_benchmark_blackbox(
         exp_sub = str(item["path_contains"])
         exp_cat = str(item["vulnerability_category"])
         hit = any(
-            m == exp_method and exp_sub in p and cat == exp_cat
+            (exp_method == "ANY" or m == exp_method) and exp_sub in p and cat == exp_cat
             for (m, p, cat) in unique_triples
         )
         if hit:
@@ -303,6 +303,7 @@ async def _run_whitebox_benchmark(
         include_openapi=True,
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
+        include_html_spider=True,
         include_graphql=include_graphql,
         auth=auth,
     )
@@ -399,6 +400,7 @@ async def _run_blackbox_benchmark(
         include_openapi=True,
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
+        include_html_spider=True,
         include_graphql=include_graphql,
         auth=auth,
     )
