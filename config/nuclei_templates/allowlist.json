@@ -6,16 +6,6 @@
       "template_id": "safe-http-reachability-check",
       "file": "safe-http-reachability-check.yaml",
       "description": "Non-destructive HTTP 200 reachability and HTML/JSON check for offline and lab verification."
-    },
-    "tpl-safe-crlf-header-check": {
-      "template_id": "safe-crlf-header-check",
-      "file": "safe-crlf-header-check.yaml",
-      "description": "Non-destructive offline CRLF header injection check verifying a benign canary response header."
-    },
-    "tpl-safe-code-eval-check": {
-      "template_id": "safe-code-eval-check",
-      "file": "safe-code-eval-check.yaml",
-      "description": "Non-destructive offline arithmetic evaluation check for dynamic code evaluation sinks."
     }
   }
 }

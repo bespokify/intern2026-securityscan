@@ -10,8 +10,8 @@ scope:
     - "FORM"
     - "JSON_BODY"
   limitations:
-    - "Non-destructive offline-allowlisted arithmetic evaluation verification only"
-    - "Strictly forbids OS command execution, filesystem writes, network callbacks, or DoS payloads"
+    - "Non-destructive context-aware arithmetic evaluation verification via SAFE_HTTP_VERIFY"
+    - "Blind code injection relies on M2 static taint; strictly forbids OS command execution, filesystem writes, or OOB callbacks"
 
 references:
   - "WSTG-v42-INPV-11"
@@ -44,14 +44,14 @@ capabilities:
   - id: "HTTP_REQUEST"
     contract_ref: "docs/CAPABILITY_CONTRACTS.md#2-http_request"
     role: "required"
-  - id: "CVE_SAFE_CHECK"
-    contract_ref: "docs/CAPABILITY_CONTRACTS.md#6-cve_safe_check"
+  - id: "SAFE_HTTP_VERIFY"
+    contract_ref: "docs/PARTNER_HANDOFF_PREDEPLOY_CORE.md"
     role: "required"
 
 safety_rules:
-  - "Only execute offline-approved template tpl-safe-code-eval-check"
+  - "Only execute location-aware SAFE_HTTP_VERIFY with verify_mode=CODE_EVAL_ARITHMETIC using context-appropriate benign arithmetic candidates"
   - "Never execute OS commands, read local files, or trigger outbound interactsh/OOB traffic"
-  - "Use risk_profile=LOW and bounded max_requests/timeout_seconds"
+  - "Use risk_profile=LOW, <= 5 payload candidates, and bounded max_requests <= 10"
   - "CONFIRMED requires benign arithmetic evaluation proof with verified=true and redacted evidence_refs"
 
 steps:
@@ -89,28 +89,30 @@ steps:
         action: "INCONCLUSIVE"
         reason: "Auth failure, rate limit, or WAF blocked baseline request"
       - when: "baseline_ready"
-        action: "safe_code_eval_template_check"
-        reason: "Target reachable; proceed to allowlisted Nuclei code evaluation check"
+        action: "safe_code_eval_verify"
+        reason: "Target reachable; proceed to context-aware code evaluation verification"
 
-  - id: "safe_code_eval_template_check"
-    goal: "Run allowlisted offline Nuclei benign arithmetic evaluation check under LOW risk profile"
-    recommended_capability: "CVE_SAFE_CHECK"
+  - id: "safe_code_eval_verify"
+    goal: "Run location-aware SAFE_HTTP_VERIFY (CODE_EVAL_ARITHMETIC) tailored to redacted sink syntax"
+    recommended_capability: "SAFE_HTTP_VERIFY"
     guidance: >-
-      Invoke CVE_SAFE_CHECK with template_allowlist_refs=['tpl-safe-code-eval-check'].
+      Inspect the redacted sink code slice (language runtime, quote/parenthesis wrapper, method,
+      and input location) and invoke SAFE_HTTP_VERIFY with verify_mode=CODE_EVAL_ARITHMETIC using
+      at most 5 benign arithmetic candidates.
     suggested_inputs:
       risk_profile: "LOW"
-      max_requests: 10
-      timeout_seconds: 30
+      max_requests: 6
+      timeout_seconds: 15
     next_options:
-      - when: "template_matched_with_proof"
+      - when: "proof_matched"
         action: "finalize"
-        reason: "Allowlisted code-eval template matched; verify proof invariants"
+        reason: "Benign arithmetic marker evaluated in response; verify proof invariants"
       - when: "not_detected"
         action: "finalize"
-        reason: "Allowlisted code-eval template completed cleanly with no match"
+        reason: "SAFE_HTTP_VERIFY completed cleanly with no arithmetic evaluation"
       - when: "interrupted_or_error"
         action: "INCONCLUSIVE"
-        reason: "Rate limit, auth barrier, or template error prevented verification"
+        reason: "Rate limit, auth barrier, or transport error prevented verification"
 
   - id: "finalize"
     goal: "Evaluate code-eval template proof and evidence invariants"
