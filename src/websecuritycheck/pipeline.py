@@ -706,7 +706,7 @@ async def bootstrap_recon_auth(
     from .policy.scope_guard import in_scope, normalize_scope
 
     scope_entries = normalize_scope(list(authorized_scope))
-    if not in_scope(login_url, scope_entries):
+    if not in_scope(login_url, scope_entries).allowed:
         raise ValueError(f"login_url {login_url!r} is outside authorized_scope")
 
     client_kwargs: dict[str, Any] = {

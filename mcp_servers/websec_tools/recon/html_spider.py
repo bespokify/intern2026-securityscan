@@ -98,7 +98,7 @@ def _is_safe_crawl_target(url: str, scope_entries: Any) -> bool:
     parts = urlsplit(url)
     if parts.scheme.lower() not in {"http", "https"}:
         return False
-    if not in_scope(url, scope_entries):
+    if not in_scope(url, scope_entries).allowed:
         return False
     path_low = (parts.path or "/").casefold()
     if any(tok in path_low for tok in _SKIP_PATH_TOKENS):
@@ -148,7 +148,7 @@ async def crawl_html_surface(
                 continue
 
             final_url = _normalize_crawl_url(str(resp.url))
-            if not in_scope(final_url, scope_entries):
+            if not in_scope(final_url, scope_entries).allowed:
                 continue
 
             final_parts = urlsplit(final_url)
