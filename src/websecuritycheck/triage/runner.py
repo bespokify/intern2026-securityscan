@@ -110,9 +110,21 @@ def _is_url_allowed(
     authorized_scope: Sequence[ScopeEntry],
     excluded_scope: Sequence[ScopeEntry],
 ) -> bool:
-    return in_scope(url, authorized_scope) and not (
-        excluded_scope and in_scope(url, excluded_scope)
+    return in_scope(url, authorized_scope).allowed and not (
+        excluded_scope and in_scope(url, excluded_scope).allowed
     )
+
+
+def _extract_csrf_cookie(headers: Mapping[str, str]) -> str | None:
+    """Extract `csrftoken` value from a Cookie header (for Django double-submit CSRF)."""
+    for k, v in headers.items():
+        if k.casefold() != "cookie":
+            continue
+        for part in v.split(";"):
+            name, sep, val = part.strip().partition("=")
+            if sep and name.strip() == "csrftoken" and val.strip():
+                return val.strip()
+    return None
 
 
 class CanaryProbeClient:
@@ -174,6 +186,13 @@ class CanaryProbeClient:
         merged_headers = dict(self._config.extra_headers)
         if headers:
             merged_headers.update(headers)
+
+        if method.upper().strip() in {"POST", "PUT", "PATCH", "DELETE"} and not any(
+            k.casefold() == "x-csrftoken" for k in merged_headers
+        ):
+            csrf_token = _extract_csrf_cookie(merged_headers)
+            if csrf_token:
+                merged_headers["X-CSRFToken"] = csrf_token
 
         merged_data: Mapping[str, str] | None = data
         if (

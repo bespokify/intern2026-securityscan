@@ -429,7 +429,7 @@ async def _run_blackbox_benchmark(
         enable_blackbox_canary=True,
         max_requests_per_input=12,
         max_total_requests=max_requests,
-        max_consecutive_auth_failures=25,
+        max_consecutive_auth_failures=200,
         extra_headers=auth_headers,
     )
     canary_res = await run_blackbox_canary_triage(
@@ -600,13 +600,22 @@ def run_benchmark_cli(
     mode_results = asyncio.run(_runner())
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
+    merged_modes: dict[str, Any] = {}
+    if report_path.is_file():
+        try:
+            existing = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(existing.get("modes"), dict):
+                merged_modes.update(existing["modes"])
+        except Exception:
+            pass
+    merged_modes.update(mode_results)
     report_payload = {
         "schema": "websecuritycheck.a05_benchmark_report.v1",
         "target": target_name,
         "display_name": gt.get("display_name", target_name),
         "mode": args.mode,
         "generated_at": datetime.now(UTC).isoformat(),
-        "modes": mode_results,
+        "modes": merged_modes,
     }
     report_path.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
 

@@ -52,7 +52,7 @@
     },
     {
       "id": "PG-BB-02",
-      "method": "GET",
+      "method": "ANY",
       "path_contains": "sql",
       "vulnerability_category": "SQL_INJECTION",
       "notes": "SQLite/Django error signature or quote differential"
