@@ -539,11 +539,14 @@ def build_multi_source_recon_steps(
     include_zap_crawl: bool | None = None,
     include_js_bundles: bool = False,
     include_graphql: bool = False,
+    include_html_spider: bool = False,
     graphql_path: str = "/graphql",
     auth: ReconAuthConfig | None = None,
     openapi_paths: Sequence[str] = OPENAPI_PATHS,
     browser_max_pages: int = 10,
     browser_max_depth: int = 2,
+    html_spider_max_pages: int = 25,
+    html_spider_max_depth: int = 2,
 ) -> list[ReconStep]:
     """Build composable multi-source Module 1 recon steps.
 
@@ -557,6 +560,7 @@ def build_multi_source_recon_steps(
     from mcp_servers.websec_tools.recon import (
         browser,
         graphql,
+        html_spider,
         js_bundle,
         openapi,
         whatweb,
@@ -640,6 +644,22 @@ def build_multi_source_recon_steps(
                 "JS_BUNDLE_SURFACE",
                 url,
                 lambda h=http_headers: js_bundle.extract_js_bundle_surface(url, headers=h),
+                optional=True,
+            )
+        )
+
+    if include_html_spider:
+        steps.append(
+            ReconStep(
+                "crawl_html_surface",
+                "HTML_SPIDER",
+                url,
+                lambda h=http_headers: html_spider.crawl_html_surface(
+                    url,
+                    headers=h,
+                    max_pages=html_spider_max_pages,
+                    max_depth=html_spider_max_depth,
+                ),
                 optional=True,
             )
         )
