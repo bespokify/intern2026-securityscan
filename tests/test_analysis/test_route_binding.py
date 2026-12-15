@@ -728,3 +728,64 @@ app.get("/rest/legacy", legacyHandler());
             meta = by_ep[ep.endpoint_id]
             assert meta["file_path"] == expected_file
             assert meta["start_line"] <= sink_line <= meta["end_line"]
+
+
+def test_django_route_binding_infers_post_method_and_supports_legacy_url(tmp_path: Path) -> None:
+    repo = tmp_path / "pygoat_mini"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "views.py").write_text(
+        """def sql_lab(request):
+    if request.method == "POST":
+        q = request.POST.get("q")
+        return q
+    return "ok"
+
+def cmd_lab(request):
+    host = request.POST.get("host")
+    return host
+""",
+        encoding="utf-8",
+    )
+    (repo / "app" / "urls.py").write_text(
+        """from django.urls import path
+from django.conf.urls import url
+from . import views
+
+urlpatterns = [
+    path("sql_lab", views.sql_lab),
+    url(r"^cmd_lab$", views.cmd_lab),
+]
+""",
+        encoding="utf-8",
+    )
+    ep_sql = make_endpoint(method="POST", path="/sql_lab")
+    ep_cmd = make_endpoint(method="POST", path="/cmd_lab")
+    request = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    request.target_model.endpoints = [ep_sql, ep_cmd]
+    result = extract_route_bindings(request)
+    by_ep = {
+        art.manifest.metadata["endpoint_id"]: art.manifest.metadata
+        for art in result.route_binding_artifacts
+    }
+    assert ep_sql.endpoint_id in by_ep
+    assert ep_cmd.endpoint_id in by_ep
+    assert by_ep[ep_sql.endpoint_id]["file_path"] == "app/views.py"
+    assert by_ep[ep_cmd.endpoint_id]["file_path"] == "app/views.py"
+
+    # Also verify Source Route Seeding produces POST endpoints for Django POST views
+    from websecuritycheck.analysis.route_binding import seed_source_routes
+
+    empty_req = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    empty_req.target_model.endpoints = []
+    seeded = seed_source_routes(empty_req)
+    seeded_pairs = {(ep.method, ep.path) for ep in seeded.seeded_endpoints}
+    assert ("POST", "/sql_lab") in seeded_pairs
+    assert ("POST", "/cmd_lab") in seeded_pairs
