@@ -412,7 +412,16 @@ async def test_e2e_confirmed_stops_early_on_verified_proof(tmp_path: Path):
 
 @async_test
 async def test_e2e_stops_immediately_when_baseline_not_ready(tmp_path: Path):
+    # Stage B refuses to plan a baseline with fewer than 2 samples, so build a
+    # valid plan and degrade the handoff afterwards: M3 must still stop on its
+    # own when one sample cannot establish a baseline.
     handoff = _build_handoff(tmp_path, sample_count=2)
+    baseline_cases = [
+        case for case in handoff["plan"]["test_cases"] if case["capability_id"] == "HTTP_REQUEST"
+    ]
+    assert baseline_cases, "the plan should start with an HTTP_REQUEST baseline"
+    for case in baseline_cases:
+        case["capability_arguments"]["sample_count"] = 1  # -> baseline_ready=False
     detect_fn, calls = _sqli_result(findings=[])
     materializer = InMemoryRequestMaterializer()
     scope = ["https://api-target.7an6rando.workers.dev"]

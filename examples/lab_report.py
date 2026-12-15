@@ -70,7 +70,7 @@ h1.big .hl{color:var(--sqli)}
 .console .tag.sqli{background:#3a1f22;color:#f0888c}.console .tag.xss{background:#3a2a17;color:#eab070}
 
 /* stat row --------------------------------------------------------------- */
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:-28px 0 34px;position:relative}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:-28px 0 34px;position:relative}
 .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:15px 16px;
   box-shadow:0 6px 24px -14px rgba(16,20,40,.5)}
 .stat.hot{background:var(--sqli);border-color:var(--sqli-d);color:#fff}
@@ -116,7 +116,9 @@ h1.big .hl{color:var(--sqli)}
 .finding.sqli .fhead .idx{background:var(--sqli)}.finding.xss .fhead .idx{background:var(--xss)}
 .fhead h3{font-size:19px;margin:0;font-weight:800;letter-spacing:-.01em}
 .fhead .cwe{border:1px solid #3a4152;border-radius:6px;padding:2px 7px;font:700 10px/1.4 ui-monospace,monospace;color:#c3cad8}
-.fhead .verdict{border-radius:999px;padding:4px 11px;font:700 10.5px/1 ui-monospace,monospace;background:#1f7a46;color:#c8f3da}
+.fhead .verdict{border-radius:999px;padding:4px 11px;font:700 10.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8}
+.fhead .verdict.confirmed{background:#1f7a46;color:#c8f3da}
+.fhead .verdict.inconclusive{background:#5c4500;color:#fcd97a}
 .fhead .where{margin-left:auto;font-size:12.5px;color:#aeb6c7}
 .fhead .where b{color:#fff}.fhead .m{font:700 9.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8;padding:3px 6px;border-radius:5px;margin-right:6px}
 .fbody{padding:18px 20px 22px}
@@ -183,6 +185,43 @@ table.plan td.cap b{display:block}table.plan td.cap .sub{color:var(--mut);font-s
 .planh .bars{display:flex;gap:3px;margin-left:auto}
 .planh .bars i{width:16px;height:7px;border-radius:2px;background:var(--line)}
 .planh .bars i.on{background:var(--good)}
+.stat.review{background:var(--warn-bg);border-color:#efdca8}
+.stat.review .l{color:var(--warn)}
+.review-intro{background:var(--warn-bg);border:1px solid #efdca8;border-radius:10px;padding:12px 15px;
+  font-size:13px;color:#5c4500;margin-bottom:14px}
+.rv{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:12px;
+  margin:0 0 14px;overflow:hidden;break-inside:avoid}
+.rv .rh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 16px;border-bottom:1px solid var(--line2)}
+.rv .rh .idx{font:800 12px/1 ui-monospace,monospace;color:var(--warn)}
+.rv .rh .cat{font-weight:800;font-size:14px}
+.rv .rh .cwe{font:700 10.5px/1 ui-monospace,monospace;color:var(--mut)}
+.rv .rh .st{margin-left:auto;background:var(--warn-bg);color:var(--warn);border-radius:999px;
+  padding:3px 10px;font:700 10.5px/1.3 ui-monospace,monospace}
+table.sum{width:100%;border-collapse:separate;border-spacing:0;background:var(--card);border:1px solid var(--line);
+  border-radius:12px;overflow:hidden;font-size:12.5px}
+table.sum th{font:700 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
+  text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);background:#fbfcfe}
+table.sum td{padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.sum tr:last-child td{border-bottom:0}
+table.sum tr{break-inside:avoid}
+table.sum td.n{font:700 11px/1 ui-monospace,monospace;color:var(--faint)}
+table.sum td.cat b{display:block}table.sum td.cat .sub{color:var(--faint);font:700 10px/1.4 ui-monospace,monospace}
+table.sum .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);color:var(--mut);padding:3px 6px;
+  border-radius:5px;margin-right:6px}
+table.sum a{color:var(--accent);text-decoration:none;font-weight:600;white-space:nowrap}
+.tag{display:inline-block;border-radius:999px;padding:3px 10px;font:700 10px/1.3 ui-monospace,monospace;
+  letter-spacing:.03em;white-space:nowrap}
+.tag.confirmed{background:var(--good);color:#fff}
+.tag.notconfirmed{background:#e4e8ee;color:var(--mut)}
+.tag.inconclusive{background:var(--warn-bg);color:var(--warn)}
+.tag.notvalidated{background:transparent;border:1px dashed #b9c0cc;color:var(--faint)}
+.rv .rh .where{font-size:12.5px;color:var(--mut)}
+.rv .rh .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);color:var(--mut);
+  padding:3px 6px;border-radius:5px;margin-right:6px}
+.rv .rb{padding:12px 16px}
+.rv .rb .why{font-size:12.5px;color:var(--mut);margin:0 0 10px}
+.rv .rb .why b{color:var(--ink)}
+.rv .rb ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--mut)}
 footer{margin-top:40px;color:var(--mut);font-size:12px;border-top:1px solid var(--line);padding-top:16px;
   display:flex;flex-wrap:wrap;gap:6px 18px}
 footer b{color:var(--ink)}
@@ -192,6 +231,10 @@ footer b{color:var(--ink)}
   .hero{margin:0 -10px}.hero-in{max-width:100%}
   .stats{margin-top:-24px}
   .ac,.stat,.codebox,.proof,.flow .node,.callout{break-inside:avoid}
+  /* Each finding opens on its own page, and its header never splits or
+     strands at the bottom of a page away from its body. */
+  .finding{break-before:page}
+  .fhead{break-inside:avoid;break-after:avoid}
   .finding{box-shadow:none}
   h1.big{font-size:38px}
 }
@@ -207,7 +250,18 @@ def _e(v: object) -> str:
 # --------------------------------------------------------------------------- #
 
 _CWE = {"SQL_INJECTION": "CWE-89", "XSS": "CWE-79", "OS_COMMAND_INJECTION": "CWE-78",
-        "SSTI": "CWE-1336", "NOSQL_INJECTION": "CWE-943"}
+        "SSTI": "CWE-1336", "NOSQL_INJECTION": "CWE-943", "CODE_INJECTION": "CWE-94",
+        "CRLF_INJECTION": "CWE-93", "LDAP_XPATH_ORM_INJECTION": "CWE-90",
+        "PATH_TRAVERSAL": "CWE-22"}
+
+_CATEGORY_LABEL = {
+    "SQL_INJECTION": "SQL Injection", "XSS": "Cross-site Scripting",
+    "OS_COMMAND_INJECTION": "OS Command Injection", "SSTI": "Server-side Template Injection",
+    "NOSQL_INJECTION": "NoSQL Injection", "CODE_INJECTION": "Code Injection",
+    "CRLF_INJECTION": "CRLF / Header Injection",
+    "LDAP_XPATH_ORM_INJECTION": "LDAP / XPath / ORM Injection",
+    "PATH_TRAVERSAL": "Path Traversal", "KNOWN_CVE": "Known CVE",
+}
 
 _STEP_LABEL = {
     "HTTP_REQUEST": "Baseline",
@@ -421,27 +475,66 @@ def _plan_table(d: dict) -> str:
     )
 
 
-def _attack_card(d: dict, n: int) -> str:
-    ep = d["endpoint"]
-    sink = d["sink"]
-    url = ep.get("url") or ""
-    path = "/" + url.split("/", 3)[-1] if url.count("/") >= 3 else url
-    accent = "xss" if d["is_xss"] else "sqli"
-    return f"""<div class="ac {accent}">
-  <div class="cap"><div class="n">{n:02d}</div>
-    <div class="k">{'XSS' if d['is_xss'] else 'SQLi'}</div>
-    <div class="sub">{_e(d['kind_label'])} &middot; {_e(d['cwe'])}</div></div>
-  <div class="ep"><span class="m">{_e(ep.get('method'))}</span>
-    <span class="mono">{_e(path)}</span></div>
-  <div class="sink"><div class="lbl">sink</div>
-    <div class="v mono">{_e(sink.get('kind'))} &rarr; {_e((sink.get('file') or '').split('/')[-1])}:{_e(sink.get('line'))}</div></div>
-  <div class="mx">
-    <div class="x"><div class="num">{d['n_verified']}</div><div class="cl">verified proofs</div></div>
-    <div class="x"><div class="num">{_e(d['requests'])}</div><div class="cl">requests</div></div>
-    <div class="x"><div class="num">{d['executed']}/{d['total_cases']}</div><div class="cl">tests run</div></div>
-  </div>
-  <div class="foot"><a href="#f{n}">View finding &rarr;</a></div>
-</div>"""
+#: Verdict -> (tag css class, label, sort rank). Anything unknown sorts last.
+_VERDICT_TAG = {
+    "CONFIRMED": ("confirmed", "CONFIRMED", 0),
+    "NOT_CONFIRMED": ("notconfirmed", "NOT CONFIRMED", 1),
+    "INCONCLUSIVE": ("inconclusive", "INCONCLUSIVE", 2),
+    "NOT_VALIDATED": ("notvalidated", "NOT VALIDATED", 3),
+}
+
+
+def _verdict_tag(status: str) -> tuple[str, int]:
+    """The status pill and its sort rank. A plan that never became READY was not
+    validated either, so it shares that tag; the review entry says why."""
+    key = "NOT_VALIDATED" if status.startswith("PLANNING_") else status
+    css, label, rank = _VERDICT_TAG.get(key, ("notvalidated", key.replace("_", " "), 4))
+    return f'<span class="tag {css}" title="{_e(status)}">{_e(label)}</span>', rank
+
+
+def _summary_table(norm: list[dict], pending: list[dict]) -> str:
+    """Every hypothesis in one table - validated findings and manual-review ones -
+    each tagged with its verdict and linked to its detail."""
+    rows: list[tuple[int, int, str]] = []
+    for i, d in enumerate(norm, 1):
+        url = d["endpoint"].get("url") or ""
+        path = "/" + url.split("/", 3)[-1] if url.count("/") >= 3 else url
+        sink = d["sink"]
+        cat = d["cat_token"] or ("XSS" if d["is_xss"] else "SQL_INJECTION")
+        tag, rank = _verdict_tag(d["outcome"])
+        rows.append((rank, i, _summary_row(
+            f"{i:02d}", cat, d["endpoint"].get("method"), path,
+            d["input"].get("parameter"), sink.get("kind"),
+            (sink.get("file") or "").split("/")[-1], sink.get("line"), tag, f"#f{i}",
+        )))
+    for i, p in enumerate(pending, 1):
+        tag, rank = _verdict_tag(p.get("status") or "NOT_VALIDATED")
+        rows.append((rank, len(norm) + i, _summary_row(
+            f"R{i:02d}", p.get("category") or "", p.get("method"), p.get("path"),
+            p.get("parameter"), p.get("sink_kind"),
+            (p.get("sink_file") or "").split("/")[-1], p.get("sink_line"), tag, f"#r{i}",
+        )))
+    rows.sort(key=lambda r: (r[0], r[1]))
+    return (
+        "<table class='sum'><thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th>"
+        "<th>Parameter</th><th>Sink</th><th>Status</th><th></th></tr></thead><tbody>"
+        + "".join(r[2] for r in rows) + "</tbody></table>"
+    )
+
+
+def _summary_row(
+    ref: str, cat: str, method: object, path: object, param: object,
+    sink_kind: object, sink_file: str, sink_line: object, tag: str, anchor: str,
+) -> str:
+    sink = f"{_e(sink_kind)} &rarr; {_e(sink_file)}:{_e(sink_line)}" if sink_file else _e(sink_kind)
+    return (
+        f"<tr><td class='n'>{_e(ref)}</td>"
+        f"<td class='cat'><b>{_e(_CATEGORY_LABEL.get(cat, cat))}</b>"
+        f"<span class='sub'>{_e(_CWE.get(cat, 'CWE-20'))}</span></td>"
+        f"<td><span class='m'>{_e(method)}</span><span class='mono'>{_e(path)}</span></td>"
+        f"<td class='mono'>{_e(param)}</td><td class='mono'>{sink}</td>"
+        f"<td>{tag}</td><td><a href='{anchor}'>Details &rarr;</a></td></tr>"
+    )
 
 
 def _chips(d: dict) -> str:
@@ -471,7 +564,7 @@ def _finding_detail(d: dict, n: int) -> str:
     return f"""<section class="finding {d['cls']}" id="f{n}">
   <div class="fhead"><div class="idx">{n:02d}</div>
     <h3>{_e(d['kind_label'])}</h3><span class="cwe">{_e(d['cwe'])}</span>
-    <span class="verdict">&#9679; {_e(d['outcome'])}</span>
+    <span class="verdict {_VERDICT_TAG.get(d['outcome'], ('',))[0]}">&#9679; {_e(d['outcome'].replace('_', ' '))}</span>
     <div class="where"><span class="m">{_e(ep.get('method'))}</span><b class="mono">{_e(ep.get('url'))}</b></div>
   </div>
   <div class="fbody">
@@ -496,12 +589,68 @@ def _finding_detail(d: dict, n: int) -> str:
 </section>"""
 
 
+def _review_item(p: dict, n: int) -> str:
+    """One hypothesis M3 did not validate: where it is, why it is suspected, why untested."""
+    cat = p.get("category") or ""
+    loc = (p.get("location") or "").lower()
+    param = f"<b class='mono'>{_e(p.get('parameter'))}</b>" + (f" ({_e(loc)})" if loc else "")
+    chips = [
+        f"Parameter {param}",
+        f"Confidence <b>{_e(p.get('confidence'))}</b>",
+        f"Flow <b>{_e(p.get('relationship'))}</b>",
+    ]
+    if p.get("rule_id"):
+        chips.append(f"Rule <b class='mono'>{_e(p['rule_id'])}</b>")
+    sink_file = p.get("sink_file")
+    code = ""
+    if sink_file or p.get("sink_code"):
+        code = (
+            f'<div class="codebox"><div class="ch"><span class="dot bad"></span>SUSPECTED SINK'
+            f'<span class="rt mono">{_e(sink_file)}:{_e(p.get("sink_line"))}'
+            f' &middot; {_e(p.get("sink_kind"))}</span></div>'
+            f'{_code_block_marked(p.get("sink_code"))}</div>'
+        )
+    missing = "".join(f"<li>{_e(m)}</li>" for m in p.get("missing") or [])
+    missing_html = (
+        f'<div class="subh">Still unproven</div><ul>{missing}</ul>' if missing else ""
+    )
+    return f"""<div class="rv" id="r{n}">
+  <div class="rh"><span class="idx">R{n:02d}</span>
+    <span class="cat">{_e(_CATEGORY_LABEL.get(cat, cat))}</span>
+    <span class="cwe">{_e(_CWE.get(cat, "CWE-20"))}</span>
+    <span class="where"><span class="m">{_e(p.get('method'))}</span>
+      <b class="mono">{_e(p.get('path'))}</b></span>
+    <span class="st">{_e(p.get('status'))}</span></div>
+  <div class="rb">
+    <div class="chips">{''.join(f'<span class="chip">{c}</span>' for c in chips)}</div>
+    <p class="why"><b>Why it is suspected:</b> {_e(p.get('rationale'))}</p>
+    <p class="why"><b>Why it was not validated:</b> {_e(p.get('reason'))}</p>
+    {code}
+    {missing_html}
+  </div>
+</div>"""
+
+
+def _review_section(pending: list[dict]) -> str:
+    if not pending:
+        return ""
+    items = "".join(_review_item(p, i + 1) for i, p in enumerate(pending))
+    return f"""<div class="sec-h"><h2>Needs manual review</h2>
+    <span class="note">{len(pending)} hypotheses not validated automatically</span></div>
+  <div class="review-intro">Static analysis flagged these input&rarr;sink paths, but no live
+    test was run against them, so they are <b>neither confirmed nor ruled out</b>.
+    Check each one by hand: read the sink, then try the parameter against the endpoint.</div>
+  {items}"""
+
+
 # --------------------------------------------------------------------------- #
 # Document
 # --------------------------------------------------------------------------- #
 
 
-def _hero(norm: list[dict], *, target: str, title: str, generated: str) -> str:
+def _hero(
+    norm: list[dict], *, target: str, title: str, generated: str, n_review: int = 0
+) -> str:
     total = len(norm)
     confirmed = sum(1 for d in norm if d["outcome"] == "CONFIRMED")
     verified = sum(d["n_verified"] for d in norm)
@@ -514,6 +663,15 @@ def _hero(norm: list[dict], *, target: str, title: str, generated: str) -> str:
         seg.append(f'<span style="width:{n_sqli / total * 100:.0f}%;background:var(--sqli)"></span>')
     if n_xss:
         seg.append(f'<span style="width:{n_xss / total * 100:.0f}%;background:var(--xss)"></span>')
+    review_stat = (
+        f'<div class="stat review"><div class="l">Needs manual review</div>'
+        f'<div class="v">{n_review}</div></div>'
+        if n_review else ""
+    )
+    review_note = (
+        f" {n_review} more suspected paths were not validated and are listed for manual review."
+        if n_review else ""
+    )
     legend = []
     if n_sqli:
         legend.append(f'<span><i style="background:var(--sqli)"></i>{n_sqli} SQL Injection</span>')
@@ -529,7 +687,7 @@ def _hero(norm: list[dict], *, target: str, title: str, generated: str) -> str:
     <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
     <h1 class="big">{confirmed} of {total} endpoints<br>are <span class="hl">exploitable.</span></h1>
     <p class="lede">{_e(title)} on <code>{_e(target)}</code>. Every finding is backed by a
-      verified source-to-sink taint flow and a reproduced live proof of exploitation.</p>
+      verified source-to-sink taint flow and a reproduced live proof of exploitation.{_e(review_note)}</p>
     <div class="breakdown">{''.join(seg)}</div>
     <div class="legend">{''.join(legend)}</div>
   </div>
@@ -540,6 +698,7 @@ def _hero(norm: list[dict], *, target: str, title: str, generated: str) -> str:
   <div class="stat hot"><div class="l">Confirmed vulnerable</div><div class="v">{confirmed}</div></div>
   <div class="stat"><div class="l">Verified proofs</div><div class="v">{verified}</div></div>
   <div class="stat"><div class="l">Requests sent</div><div class="v">{requests}</div></div>
+  {review_stat}
 </div>"""
 
 
@@ -547,6 +706,7 @@ def write_report(
     path: Path,
     findings: list[dict],
     *,
+    pending: list[dict] | None = None,
     use_llm: bool,
     target: str,
     title: str = "A05 Injection — live lab verdict",
@@ -556,20 +716,32 @@ def write_report(
     norm = [_norm(f) for f in findings]
     total = len(norm)
     confirmed = sum(1 for d in norm if d["outcome"] == "CONFIRMED")
-    cards = "".join(_attack_card(d, i + 1) for i, d in enumerate(norm))
     details = "".join(_finding_detail(d, i + 1) for i, d in enumerate(norm))
+    pending = list(pending or [])
+    review = _review_section(pending)
+    summary = _summary_table(norm, pending)
+    counts: dict[str, int] = {}
+    for status in [d["outcome"] for d in norm] + [
+        "NOT_VALIDATED" for _ in pending
+    ]:
+        counts[status] = counts.get(status, 0) + 1
+    breakdown = ", ".join(
+        f"{n} {s.replace('_', ' ').lower()}" for s, n in counts.items()
+    )
 
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>A05 Injection — live lab report</title><style>{_CSS}</style></head>
 <body>
-{_hero(norm, target=target, title=title, generated=generated)}
-  <div class="sec-h"><h2>Attack surface</h2>
-    <span class="note">{total} endpoints, {confirmed} confirmed findings. Select one to jump to it.</span></div>
-  <div class="cards">{cards}</div>
+{_hero(norm, target=target, title=title, generated=generated, n_review=len(pending))}
+  <div class="sec-h"><h2>Findings summary</h2>
+    <span class="note">{total + len(pending)} suspected: {_e(breakdown)}.</span></div>
+  {summary}
   {details}
+  {review}
   <footer><span><b>WebSecurity SDK</b> &middot; OWASP A05 injection scan</span>
     <span>{total} endpoints, {confirmed} confirmed</span>
+    {f'<span>{len(pending)} for manual review</span>' if pending else ''}
     <span>Target <b class="mono">{_e(target)}</b></span>
     {f'<span>{_e(generated)}</span>' if generated else ''}</footer>
 </div></body></html>"""

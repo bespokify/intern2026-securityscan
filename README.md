@@ -39,6 +39,39 @@ result.trace      # every step the agent took
 
 ---
 
+## Injection vertical (A05) — run as a container
+
+Beyond the passive checks, the **active A05 injection vertical** (SQLi / XSS,
+white-box) ships as a self-contained image: it bundles `opengrep`, `sqlmap`,
+`dalfox` and Chromium, so there is nothing to install but Docker. It reads your
+source locally (opengrep taint), then validates each hypothesis against the
+running app and writes an HTML/PDF report.
+
+```bash
+docker run --rm \
+  -v /path/to/your/repo:/src \     # white-box source (must be a git repo)
+  -v "$PWD/out:/out" \             # where the report lands
+  -e OPENAI_API_KEY=sk-... \       # LLM planner (needed for SQLi hints)
+  ghcr.io/bespokify/websec-injection:latest scan \
+    --target https://staging.your-app.com \
+    --source /src \
+    --header "Authorization: Bearer <token>" \
+    --categories sqli,xss \
+    --report /out/report.html
+```
+
+`--deterministic` skips the model (no key; XSS still confirms, SQLi stays
+inconclusive). **`scan` sends active payloads** — only run it on a target you
+are authorized to test. Full usage, the version contract and the programmatic
+`InjectionScanner` API: [deploy/e2e/README.md](deploy/e2e/README.md) and
+[docs/WRAP_SDK_STRATEGY.md](docs/WRAP_SDK_STRATEGY.md).
+
+> The image is not published yet — build it locally with
+> `docker build -t websec-injection -f deploy/e2e/Dockerfile .` and drop the
+> `ghcr.io/bespokify/` prefix until it is pushed.
+
+---
+
 ## Checks in v0.1
 
 | Check | Method | Covers |

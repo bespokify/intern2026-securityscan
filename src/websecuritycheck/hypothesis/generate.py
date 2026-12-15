@@ -46,6 +46,8 @@ CAPABILITY_FOR: dict[VulnerabilityCategory, ValidationCapability] = {
     VulnerabilityCategory.OS_COMMAND_INJECTION: ValidationCapability.CMDI_DETECTION,
     VulnerabilityCategory.NOSQL_INJECTION: ValidationCapability.NOSQLI_DETECTION,
     VulnerabilityCategory.SSTI: ValidationCapability.SSTI_DETECTION,
+    VulnerabilityCategory.CODE_INJECTION: ValidationCapability.CODE_INJECTION_DETECTION,
+    VulnerabilityCategory.CRLF_INJECTION: ValidationCapability.CRLF_DETECTION,
     VulnerabilityCategory.LDAP_XPATH_ORM_INJECTION: (
         ValidationCapability.LDAP_XPATH_ORM_DETECTION
     ),
@@ -70,6 +72,11 @@ SIGNALS_FOR: dict[VulnerabilityCategory, tuple[ExpectedSignal, ...]] = {
         ExpectedSignal.BOOLEAN_RESPONSE_DIFF,
     ),
     VulnerabilityCategory.SSTI: (ExpectedSignal.TEMPLATE_EXPR_EVALUATED,),
+    VulnerabilityCategory.CODE_INJECTION: (
+        ExpectedSignal.CODE_EXECUTION_CONFIRMED,
+        ExpectedSignal.TIMING_DIFF,
+    ),
+    VulnerabilityCategory.CRLF_INJECTION: (ExpectedSignal.HEADER_INJECTION_CONFIRMED,),
     VulnerabilityCategory.LDAP_XPATH_ORM_INJECTION: (ExpectedSignal.BOOLEAN_RESPONSE_DIFF,),
     VulnerabilityCategory.XSS: (
         ExpectedSignal.UNENCODED_REFLECTION,
@@ -80,9 +87,13 @@ SIGNALS_FOR: dict[VulnerabilityCategory, tuple[ExpectedSignal, ...]] = {
 }
 
 #: Categories whose successful exploitation is typically the most severe,
-#: used only to break ties in `priority`.
+#: used only to break ties in `priority`. All three end in code execution.
 HEAVY_CATEGORIES = frozenset(
-    {VulnerabilityCategory.OS_COMMAND_INJECTION, VulnerabilityCategory.SSTI}
+    {
+        VulnerabilityCategory.OS_COMMAND_INJECTION,
+        VulnerabilityCategory.SSTI,
+        VulnerabilityCategory.CODE_INJECTION,
+    }
 )
 
 #: 10 is the most urgent. Fixed by the handoff's worked example, where a

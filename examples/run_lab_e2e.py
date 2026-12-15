@@ -84,6 +84,12 @@ from websecuritycheck.validation.resolvers import (  # noqa: E402
     ResolvedAuthContext,
 )
 
+#: Unvalidated categories that still go in the report for manual review. Only
+#: the two A05 categories added in this round; the rest are out of scope here.
+REVIEW_CATEGORIES = frozenset(
+    {VulnerabilityCategory.CODE_INJECTION, VulnerabilityCategory.CRLF_INJECTION}
+)
+
 LAB_URL = "http://localhost:4101"
 LAB_SOURCE = REPO_ROOT / "test-targets" / "a05-labs" / "express-lab"
 AUTH_HEADERS = {"Authorization": "Bearer lab-demo-token"}
@@ -140,6 +146,40 @@ def _categories() -> list[dict]:
             "tool": "dalfox",
         },
     ]
+
+
+def _pending_entry(hypothesis, envelope, request, *, status: str, reason: str) -> dict:
+    """A hypothesis M3 did not validate, flattened for the manual-review section."""
+    endpoint = next(
+        (e for e in request.target_model.endpoints
+         if e.endpoint_id == hypothesis.target_endpoint_id),
+        None,
+    )
+    inp = next(
+        (i for i in envelope.output.inputs if i.input_id == hypothesis.input_ref), None
+    )
+    sink = next(
+        (s for s in envelope.output.sink_candidates if s.sink_id == hypothesis.sink_ref), None
+    )
+    return {
+        "hypothesis_id": hypothesis.hypothesis_id,
+        "category": hypothesis.vulnerability_category.value,
+        "method": endpoint.method if endpoint else None,
+        "path": endpoint.path if endpoint else hypothesis.target_endpoint_id,
+        "parameter": inp.parameter_name if inp else hypothesis.input_ref,
+        "location": getattr(inp.location, "value", inp.location) if inp else None,
+        "sink_kind": getattr(sink.sink_kind, "value", sink.sink_kind) if sink else None,
+        "sink_file": sink.file_path if sink else None,
+        "sink_line": sink.start_line if sink else None,
+        "rule_id": sink.rule_id if sink else None,
+        "sink_code": sink.code_window if sink else None,
+        "confidence": hypothesis.confidence.value,
+        "relationship": hypothesis.sink_relationship.value,
+        "rationale": hypothesis.rationale,
+        "missing": list(hypothesis.missing_evidence or []),
+        "status": status,
+        "reason": reason,
+    }
 
 
 def _load_dotenv() -> None:
@@ -223,7 +263,11 @@ async def _run(use_llm: bool, report_path: Path) -> int:
 
     # --- 3. Plan + execute each category under its own spec ------------------- #
     findings: list[dict] = []
-    for cat in _categories():
+    # Every hypothesis M3 did not validate still goes in the report, for a
+    # developer to check by hand - nothing is dropped silently.
+    pending: list[dict] = []
+    categories = _categories()
+    for cat in categories:
         category = cat["category"]
         hyps = [h for h in generation.hypotheses if h.vulnerability_category == category]
         planner = shared_planner if use_llm else FakePlanner(cat["det_draft"])
@@ -246,7 +290,20 @@ async def _run(use_llm: bool, report_path: Path) -> int:
                     model_name=model_name,
                 )
             if prep.status != PlanningStatus.READY or prep.plan is None:
-                print(f"    planning not READY: {prep.status} {[e.code for e in prep.errors]}")
+                codes = [getattr(e, "code", str(e)) for e in prep.errors]
+                print(f"    planning not READY: {prep.status} {codes}")
+                status_value = getattr(prep.status, "value", str(prep.status))
+                pending.append(
+                    _pending_entry(
+                        hypothesis, envelope, request,
+                        status=f"PLANNING_{status_value}",
+                        reason=(
+                            f"The test plan did not reach READY ({status_value}"
+                            + (f": {', '.join(map(str, codes))}" if codes else "")
+                            + "), so nothing was sent to the target."
+                        ),
+                    )
+                )
                 continue
             handoff = build_m3_handoff(
                 prep.plan, envelope=envelope, request=request, hypothesis=hypothesis
@@ -269,8 +326,35 @@ async def _run(use_llm: bool, report_path: Path) -> int:
                 }
             )
 
-    if not findings:
-        print("no plan reached execution")
+    handled = {cat["category"] for cat in categories}
+    tools = " / ".join(cat["tool"] for cat in categories)
+    out_of_scope: dict[str, int] = {}
+    for hypothesis in generation.hypotheses:
+        if hypothesis.vulnerability_category in handled:
+            continue
+        if hypothesis.vulnerability_category not in REVIEW_CATEGORIES:
+            key = hypothesis.vulnerability_category.value
+            out_of_scope[key] = out_of_scope.get(key, 0) + 1
+            continue
+        pending.append(
+            _pending_entry(
+                hypothesis, envelope, request,
+                status="NOT_VALIDATED",
+                reason=(
+                    f"No automated validator is wired for "
+                    f"{hypothesis.vulnerability_category.value} yet (this run validates "
+                    f"with {tools} only), so the hypothesis was not tested."
+                ),
+            )
+        )
+    if pending:
+        print(f"\n[review] {len(pending)} hypothesis(es) not validated -> manual review section")
+    if out_of_scope:
+        skipped = ", ".join(f"{n} {cat}" for cat, n in sorted(out_of_scope.items()))
+        print(f"[scope] not in this report: {skipped}")
+
+    if not findings and not pending:
+        print("no hypothesis to report")
         return 1
     now = datetime.now()
     generated = (
@@ -280,6 +364,7 @@ async def _run(use_llm: bool, report_path: Path) -> int:
     html_text = write_report(
         report_path,
         findings,
+        pending=pending,
         use_llm=use_llm,
         target=LAB_URL,
         title="A05 Injection (SQLi + XSS) — live lab verdict",
