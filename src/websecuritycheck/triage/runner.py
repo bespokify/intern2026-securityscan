@@ -175,6 +175,14 @@ class CanaryProbeClient:
         if headers:
             merged_headers.update(headers)
 
+        merged_data: Mapping[str, str] | None = data
+        if (
+            method.upper().strip() == "POST"
+            and data is not None
+            and self._config.default_form_fields
+        ):
+            merged_data = {**self._config.default_form_fields, **data}
+
         self._total_sent += 1
         self._input_sent += 1
         self._evd_seq += 1
@@ -184,7 +192,7 @@ class CanaryProbeClient:
             method.upper().strip(),
             url,
             params=params,
-            data=data,
+            data=merged_data,
             json=json_body,
             headers=merged_headers or None,
             follow_redirects=False,

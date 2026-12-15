@@ -58,6 +58,7 @@ class CanaryConfig(StrictModel):
     max_consecutive_auth_failures: int = Field(default=3, ge=1, le=10)
     destructive_path_tokens: tuple[str, ...] = DEFAULT_DESTRUCTIVE_PATH_TOKENS
     extra_headers: dict[str, str] = Field(default_factory=dict)
+    default_form_fields: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("extra_headers")
     @classmethod
