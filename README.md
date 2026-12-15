@@ -22,22 +22,17 @@ result.errors     # failures of the SDK, a tool, or the model
 result.trace      # every step the agent took
 ```
 
-> **Status: the `headers` check runs end to end.** The two lines above work
-> today and return a typed result with findings, evidence and a trace.
+> **Status: Passive checks (`headers`, `cookies`, `tls`, `cors`), M1 Recon, M2 Static/CVE Analysis, Blackbox Canary Triage, AI Hypothesis/Tactic Planning, M3 `ValidationPlanExecutor` (`CapabilityRegistry`), and Pre-Deploy Report export (JSON/SARIF/HTML) are implemented.**
 >
 > | Working | |
 > |---|---|
-> | `check_headers` — the whole turn, start to report | `checker.py`, `engine/` |
-> | Ten security tools, served over MCP | `mcp_servers/websec_tools/` |
-> | Scope guard + tool allowlist (`BeforeToolCall`) | `policy/scope_guard.py` |
-> | Injection guard (`AfterToolCall`) | `policy/injection_guard.py` |
-> | Trace, status rules, JSON and SARIF export | `telemetry/`, `results/` |
->
-> | Not written yet | |
-> |---|---|
-> | `cookies`, `tls`, `cors` | a `Check` and a skill document each |
-> | Steering — did the answer cover every required topic? | `policy/steering.py` |
-> | Retry, the run diff, long-term memory | `policy/retry.py`, `memory/` |
+> | Passive web config checks (`headers`, `cookies`, `tls`, `cors`, `surface`) | `checker.py`, `checks/`, `engine/` |
+> | Multi-source M1 Recon + Auth bootstrap (`bootstrap_recon_auth`) | `pipeline.py`, `recon/`, `mcp_servers/websec_tools/recon/` |
+> | M2 Static & CVE Analysis (Opengrep A05, Route Binding, AST Taint, OSV CVE) | `analysis/` |
+> | Blackbox Canary Triage (SQLi, XSS, SSTI, CRLF, NoSQLi) + Canary → Hypothesis | `triage/`, `hypothesis/generate.py` |
+> | M3 `ValidationPlanExecutor` + `CapabilityRegistry` + `SingleStepRefinementFeedback` | `validation/` |
+> | Centralized redaction, Scope guard, Injection guard | `policy/redaction.py`, `policy/scope_guard.py`, `policy/injection_guard.py` |
+> | Unified Pre-Deploy Report (JSON, SARIF 2.1.0, HTML, exit codes) | `predeploy.py`, `results/predeploy.py` |
 >
 > [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) walks through a check in plain
 > language. `pytest` is 235 tests, no network and no model.
