@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Mapping
 from html.parser import HTMLParser
@@ -43,6 +44,7 @@ _STATIC_EXTENSIONS = (
     ".zip",
 )
 _MAX_HTML_BYTES = 512 * 1024
+_ONCLICK_PATH_RE = re.compile(r"location(?:\.href)?\s*=\s*['\"](/[^'\"\s<>]{1,128})['\"]")
 
 
 class _LinkAndFormParser(HTMLParser):
@@ -59,6 +61,10 @@ class _LinkAndFormParser(HTMLParser):
             href = attr_map.get("href", "").strip()
             if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
                 self.links.append(href)
+        elif tag_l == "button":
+            onclick = attr_map.get("onclick", "")
+            for match in _ONCLICK_PATH_RE.findall(onclick):
+                self.links.append(match)
         elif tag_l == "form":
             method = (attr_map.get("method") or "GET").strip().upper()
             if method not in {"GET", "POST"}:

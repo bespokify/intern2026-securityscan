@@ -304,6 +304,8 @@ async def _run_whitebox_benchmark(
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
         include_html_spider=True,
+        html_spider_max_pages=60,
+        html_spider_max_depth=3,
         include_graphql=include_graphql,
         auth=auth,
     )
@@ -401,6 +403,8 @@ async def _run_blackbox_benchmark(
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
         include_html_spider=True,
+        html_spider_max_pages=60,
+        html_spider_max_depth=3,
         include_graphql=include_graphql,
         auth=auth,
     )
@@ -425,6 +429,7 @@ async def _run_blackbox_benchmark(
         enable_blackbox_canary=True,
         max_requests_per_input=12,
         max_total_requests=max_requests,
+        max_consecutive_auth_failures=25,
         extra_headers=auth_headers,
     )
     canary_res = await run_blackbox_canary_triage(

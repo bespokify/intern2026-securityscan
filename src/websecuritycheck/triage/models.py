@@ -55,7 +55,7 @@ class CanaryConfig(StrictModel):
     max_requests_per_input: int = Field(default=5, ge=1, le=20)
     timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
     allow_unsafe_methods: bool = False
-    max_consecutive_auth_failures: int = Field(default=3, ge=1, le=10)
+    max_consecutive_auth_failures: int = Field(default=3, ge=1, le=50)
     destructive_path_tokens: tuple[str, ...] = DEFAULT_DESTRUCTIVE_PATH_TOKENS
     extra_headers: dict[str, str] = Field(default_factory=dict)
     default_form_fields: dict[str, str] = Field(default_factory=dict)
