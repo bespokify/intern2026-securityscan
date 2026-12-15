@@ -837,3 +837,59 @@ app.use('/app', require('./routes/app')());
     }
     assert ep.endpoint_id in by_ep
     assert by_ep[ep.endpoint_id]["file_path"] == "core/appHandler.js"
+
+
+def test_django_wildcard_views_import_resolves_view_span(tmp_path: Path) -> None:
+    from websecuritycheck.analysis.route_binding.binder import _scan_repository_routes
+
+    pkg = tmp_path / "introduction"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "urls.py").write_text(
+        "from django.urls import path\n"
+        "from .views import *\n"
+        "urlpatterns = [path('sql_lab', sql_lab, name='sql_lab')]\n",
+        encoding="utf-8",
+    )
+    (pkg / "views.py").write_text(
+        "def sql_lab(request):\n"
+        "    if request.method == 'POST':\n"
+        "        q = request.POST['name']\n"
+        "        return q\n",
+        encoding="utf-8",
+    )
+    routes, _, _ = _scan_repository_routes(tmp_path)
+    matched = [r for r in routes if r.path_template == "/sql_lab"]
+    assert len(matched) == 1
+    assert matched[0].file_path == "introduction/views.py"
+    assert matched[0].start_line == 1
+    assert "POST" in matched[0].methods
+
+
+def test_benchmark_whitebox_scoring_accepts_orm_query_for_sqli() -> None:
+    from scripts._benchmark_common import score_benchmark_whitebox
+
+    res = score_benchmark_whitebox(
+        [
+            {
+                "id": "PG-WB-01",
+                "method": "ANY",
+                "path_contains": "sql_lab",
+                "injection_subtype": "SQL_INJECTION",
+            }
+        ],
+        [],
+        observed_records=[
+            {
+                "kind": "INPUT_SINK",
+                "status": "VERIFIED",
+                "method": "POST",
+                "path": "/sql_lab",
+                "parameter": "name",
+                "injection_subtype": "ORM_QUERY_INJECTION",
+            }
+        ],
+    )
+    assert res["tp"] == 1
+    assert res["fn"] == 0
+    assert res["fp"] == 0

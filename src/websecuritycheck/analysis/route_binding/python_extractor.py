@@ -57,9 +57,10 @@ def _extract_python_module(
     routes: list[ExtractedRawRoute] = []
     mounts: list[RouterMount] = []
 
-    # 1. Collect top-level function spans, imports, and local router prefixes.
+    # 1. Collect top-level function spans, imports, wildcard imports, and local router prefixes.
     fn_spans: dict[str, tuple[int, int]] = {}
     imports: dict[str, tuple[str, str | None]] = {}
+    wildcard_modules: list[str] = []
     local_prefixes: dict[str, str] = {}
 
     for stmt in mod.body:
@@ -74,6 +75,8 @@ def _extract_python_module(
             base_mod = f"{prefix_dots}{stmt.module or ''}"
             for alias in stmt.names:
                 if alias.name == "*":
+                    if base_mod:
+                        wildcard_modules.append(base_mod)
                     continue
                 local = alias.asname or alias.name
                 # `from . import views` -> module is `.views`, symbol is None
@@ -255,6 +258,12 @@ def _extract_python_module(
                 elif view_arg.id in imports:
                     v_mod, sym = imports[view_arg.id]
                     v_sym = sym or view_arg.id
+                elif wildcard_modules:
+                    v_mod = next(
+                        (m for m in wildcard_modules if m.casefold().endswith("views")),
+                        wildcard_modules[0],
+                    )
+                    v_sym = view_arg.id
             elif isinstance(view_arg, ast.Attribute) and isinstance(view_arg.value, ast.Name):
                 base_name = view_arg.value.id
                 if base_name in imports:

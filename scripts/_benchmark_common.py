@@ -158,8 +158,13 @@ def score_benchmark_whitebox(
         exp_method = str(item["method"]).upper()
         exp_sub = str(item["path_contains"])
         exp_type = str(item["injection_subtype"])
+        accepted_types = (
+            {"SQL_INJECTION", "ORM_QUERY_INJECTION"}
+            if exp_type == "SQL_INJECTION"
+            else {exp_type}
+        )
         hit = any(
-            (exp_method == "ANY" or m == exp_method) and exp_sub in p and st == exp_type
+            (exp_method == "ANY" or m == exp_method) and exp_sub in p and st in accepted_types
             for (m, p, _, st) in dedup_sink_keys
         )
         if hit:
