@@ -115,7 +115,7 @@ _CMDI_SINK_METHODS = frozenset(
         "check_call",
     }
 )
-_EVAL_SINK_FUNCS = frozenset({"eval", "Function", "exec", "compile"})
+_EVAL_SINK_FUNCS = frozenset({"eval", "Function", "exec", "compile", "load", "loads"})
 _NOSQL_SINK_METHODS = frozenset(
     {
         "find",
