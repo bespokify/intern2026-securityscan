@@ -638,7 +638,6 @@ async def detect_xss(
             scan_url,
             "--silence",
             "--no-color",
-            "--no-spinner",
             "--skip-bav",
             "--skip-mining-all",
             "--skip-headless",
