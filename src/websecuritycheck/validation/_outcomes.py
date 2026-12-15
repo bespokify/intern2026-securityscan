@@ -217,6 +217,10 @@ def resolve_final_outcome(ctx: Any) -> ValidationOutcome:
             rec.cve_output is not None
             and rec.cve_output.detection_status == DetectionStatus.INCONCLUSIVE
         )
+        or (
+            rec.safe_http_output is not None
+            and rec.safe_http_output.detection_status == DetectionStatus.INCONCLUSIVE
+        )
         for rec in ctx.case_results
     )
     if has_inconclusive_detection or ctx.capabilities_executed == 0:

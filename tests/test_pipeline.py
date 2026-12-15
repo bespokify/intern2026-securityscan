@@ -547,7 +547,10 @@ def test_bootstrap_recon_auth_json_cookie_and_scope_guard() -> None:
         if request.url.path == "/rest/user/login":
             return httpx.Response(200, json={"authentication": {"token": "jwt-token-abc123"}})
         if request.url.path == "/login":
-            return httpx.Response(302, headers={"Set-Cookie": "sessionid=sess_xyz; Path=/; HttpOnly"})
+            return httpx.Response(
+                302,
+                headers={"Set-Cookie": "sessionid=sess_xyz; Path=/; HttpOnly"},
+            )
         return httpx.Response(404)
 
     auth_jwt = asyncio.run(

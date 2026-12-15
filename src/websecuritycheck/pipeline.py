@@ -724,6 +724,9 @@ async def bootstrap_recon_auth(
         else:
             raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
 
+    if resp.status_code >= 400:
+        raise ValueError(f"login endpoint rejected credentials (HTTP {resp.status_code})")
+
     headers: dict[str, str] = {}
     cookies: dict[str, str] = dict(resp.cookies.items())
 

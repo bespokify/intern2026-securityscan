@@ -61,7 +61,18 @@ def test_build_predeploy_report_aggregates_m3_confirmed_canary_and_config(tmp_pa
 
     report = build_predeploy_report(
         target_url="https://staging.app.test",
-        m3_results=[(m3_res, {"endpoint": "GET /rest/products/search", "category": "SQL_INJECTION", "cwe": "CWE-89", "file_path": "routes/search.ts", "line": 23})],
+        m3_results=[
+            (
+                m3_res,
+                {
+                    "endpoint": "GET /rest/products/search",
+                    "category": "SQL_INJECTION",
+                    "cwe": "CWE-89",
+                    "file_path": "routes/search.ts",
+                    "line": 23,
+                },
+            )
+        ],
         canary_result=canary,
         config_findings=[
             {

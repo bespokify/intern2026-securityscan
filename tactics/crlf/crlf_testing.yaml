@@ -52,22 +52,22 @@ safety_rules:
   - "Only execute location-aware SAFE_HTTP_VERIFY with verify_mode=CRLF_HEADER_INJECTION and follow_redirects=false"
   - "Never inject Set-Cookie, Location hijack, or cache-poisoning headers"
   - "Use risk_profile=LOW, <= 5 payload candidates, and bounded max_requests <= 10"
-  - "CONFIRMED requires matched canary response header proof with verified=true and redacted evidence_refs"
+  - "CONFIRMED requires matched canary response header proof via SAFE_HTTP_VERIFY with verified=true and redacted evidence_excerpt"
 
 steps:
   - id: "preflight"
-    goal: "Verify authorization, policy permission, and offline CRLF template availability"
+    goal: "Verify authorization, ExecutionPolicy permission, and supported input location"
     recommended_capability: null
     guidance: >-
-      Verify authorized scope, ExecutionPolicy permission, and that tpl-safe-crlf-header-check
-      is present in the offline allowlist before sending requests.
+      Verify authorized scope, ExecutionPolicy permission, and that parameter_location is supported
+      by SAFE_HTTP_VERIFY before sending requests.
     next_options:
       - when: "policy_denied"
         action: "POLICY_BLOCKED"
         reason: "Target is out of scope or active checks are denied by ExecutionPolicy"
-      - when: "no_approved_template"
+      - when: "unsupported_input"
         action: "UNSUPPORTED"
-        reason: "Offline CRLF template is unavailable in allowlist"
+        reason: "Input location or method is not supported by SAFE_HTTP_VERIFY"
       - when: "ready"
         action: "baseline"
         reason: "Proceed to baseline HTTP reachability check"
@@ -114,21 +114,21 @@ steps:
         reason: "Rate limit, auth barrier, or transport error prevented verification"
 
   - id: "finalize"
-    goal: "Evaluate CRLF template proof and evidence invariants"
+    goal: "Evaluate SAFE_HTTP_VERIFY CRLF proof and evidence invariants"
     recommended_capability: null
     guidance: >-
-      Confirm only when matched_template_ids includes safe-crlf-header-check, proof verified=true,
-      and redacted evidence_refs are attached.
+      Confirm only when SAFE_HTTP_VERIFY (CRLF_HEADER_INJECTION) returns a SafeHttpProof with
+      verified=true for a newly injected response header absent from baseline.
     next_options:
-      - when: "verified_template_proof"
+      - when: "verified_safe_http_proof"
         action: "CONFIRMED"
-        reason: "Allowlisted CRLF template matched with verified proof and redacted evidence"
+        reason: "SAFE_HTTP_VERIFY confirmed newly injected CRLF response header with redacted evidence"
       - when: "missing_evidence_or_ambiguous"
         action: "INCONCLUSIVE"
-        reason: "Template match lacked verified proof or redacted evidence"
+        reason: "Verification lacked verified proof or was interrupted by auth/rate-limit"
       - when: "completed_without_match"
         action: "NOT_CONFIRMED"
-        reason: "Allowlisted CRLF template completed cleanly without matching"
+        reason: "SAFE_HTTP_VERIFY completed cleanly without injecting a response header"
 
 outcomes:
   - "CONFIRMED"
@@ -140,4 +140,4 @@ outcomes:
 
 confirmation_rules:
   - "Static sink or canary signal alone is insufficient for CONFIRMED"
-  - "CONFIRMED requires safe-crlf-header-check match with verified=true and redacted evidence_refs"
+  - "CONFIRMED requires SAFE_HTTP_VERIFY CRLF_HEADER_INJECTION proof with verified=true and redacted evidence_excerpt"

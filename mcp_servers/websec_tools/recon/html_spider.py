@@ -44,6 +44,7 @@ _STATIC_EXTENSIONS = (
     ".zip",
 )
 _MAX_HTML_BYTES = 512 * 1024
+_MAX_REDIRECT_HOPS = 5
 _ONCLICK_PATH_RE = re.compile(r"location(?:\.href)?\s*=\s*['\"](/[^'\"\s<>]{1,128})['\"]")
 
 
@@ -147,7 +148,7 @@ async def crawl_html_surface(
 
     client_kwargs: dict[str, Any] = {
         "timeout": float(timeout_seconds),
-        "follow_redirects": True,
+        "follow_redirects": False,
         "headers": clean_headers,
         "cookies": cookie_jar,
     }
@@ -161,9 +162,28 @@ async def crawl_html_surface(
                 continue
             visited.add(current_url)
 
-            try:
-                resp = await client.get(current_url)
-            except httpx.HTTPError:
+            fetch_url = current_url
+            resp: httpx.Response | None = None
+            blocked_redirect = False
+            for _ in range(_MAX_REDIRECT_HOPS + 1):
+                try:
+                    resp = await client.get(fetch_url)
+                except httpx.HTTPError:
+                    resp = None
+                    break
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    location = resp.headers.get("location")
+                    if not location:
+                        break
+                    next_loc = _normalize_crawl_url(urljoin(fetch_url, location))
+                    if not _is_safe_crawl_target(next_loc, scope_entries):
+                        blocked_redirect = True
+                        break
+                    fetch_url = next_loc
+                    continue
+                break
+
+            if resp is None or blocked_redirect:
                 continue
 
             final_url = _normalize_crawl_url(str(resp.url))

@@ -120,12 +120,19 @@ def _count_json_items(payload: Any) -> int:
     if isinstance(payload, list):
         return len(payload)
     if isinstance(payload, dict):
-        total = len(payload)
-        for v in payload.values():
-            if isinstance(v, list):
-                total += len(v)
-        return total
+        return sum(len(v) for v in payload.values() if isinstance(v, list))
     return 0
+
+
+def _extract_crlf_header_names(payload: str) -> frozenset[str]:
+    names: set[str] = set()
+    lines = payload.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for line in lines[1:]:
+        hdr_name, sep, _ = line.partition(":")
+        cleaned = hdr_name.strip().casefold()
+        if sep and cleaned:
+            names.add(cleaned)
+    return frozenset(names)
 
 
 class SafeHttpVerifyAdapter:
@@ -203,15 +210,17 @@ class SafeHttpVerifyAdapter:
     ) -> SafeHttpProof | None:
         if mode == SafeHttpVerifyMode.CRLF_HEADER_INJECTION:
             base_header_keys = {k.casefold() for k in baseline.headers}
+            injected_names = _extract_crlf_header_names(payload)
+            if not expected_marker and not injected_names:
+                return None
             for hk, hv in probe.headers.items():
                 low = hk.casefold()
                 if low in base_header_keys:
                     continue
-                marker_matched = (
-                    expected_marker is None
-                    or expected_marker in hv
-                    or expected_marker in hk
-                )
+                if expected_marker:
+                    marker_matched = expected_marker in hv or expected_marker in hk
+                else:
+                    marker_matched = low in injected_names
                 if marker_matched:
                     return SafeHttpProof(
                         verify_mode=mode,
@@ -242,7 +251,7 @@ class SafeHttpVerifyAdapter:
             return None
 
         if mode == SafeHttpVerifyMode.NOSQL_OPERATOR_DIFF:
-            if probe.status_code >= 500 or probe.status_code in {401, 403, 429}:
+            if baseline.status_code >= 400 or probe.status_code >= 400:
                 return None
             try:
                 base_json = baseline.json()
@@ -326,6 +335,7 @@ class SafeHttpVerifyAdapter:
                         error_code="E_RATE_LIMITED",
                     )
 
+                probes_sent = 0
                 for payload in request.payload_candidates:
                     if requests_sent >= request.max_requests:
                         break
@@ -336,9 +346,20 @@ class SafeHttpVerifyAdapter:
                         base_headers=base_headers,
                     )
                     requests_sent += 1
+                    probes_sent += 1
                     last_status = probe.status_code
                     last_excerpt = redact_text(probe.text or "", max_chars=240)
 
+                    if probe.status_code in {401, 403}:
+                        return SafeHttpVerifyCapabilityOutput(
+                            execution_status=CapabilityExecutionStatus.FAILED,
+                            detection_status=DetectionStatus.INCONCLUSIVE,
+                            verify_mode=request.verify_mode,
+                            requests_sent=requests_sent,
+                            last_http_status=last_status,
+                            last_response_excerpt=last_excerpt,
+                            error_code="E_AUTH_EXPIRED",
+                        )
                     if probe.status_code == 429:
                         return SafeHttpVerifyCapabilityOutput(
                             execution_status=CapabilityExecutionStatus.FAILED,
@@ -388,9 +409,12 @@ class SafeHttpVerifyAdapter:
                 error_code="E_TOOL_FAILED",
             )
 
+        final_status = (
+            DetectionStatus.NOT_DETECTED if probes_sent > 0 else DetectionStatus.INCONCLUSIVE
+        )
         return SafeHttpVerifyCapabilityOutput(
             execution_status=CapabilityExecutionStatus.COMPLETED,
-            detection_status=DetectionStatus.NOT_DETECTED,
+            detection_status=final_status,
             verify_mode=request.verify_mode,
             requests_sent=requests_sent,
             last_http_status=last_status,

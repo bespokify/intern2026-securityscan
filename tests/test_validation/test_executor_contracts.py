@@ -1,4 +1,4 @@
-"""Consolidated unit tests for Module 3 CapabilityRegistry, SAFE_HTTP_VERIFY, and RefinementFeedback."""
+"""Unit tests for M3 CapabilityRegistry, SAFE_HTTP_VERIFY, and RefinementFeedback."""
 
 from __future__ import annotations
 

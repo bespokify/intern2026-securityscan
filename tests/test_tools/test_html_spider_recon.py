@@ -121,3 +121,34 @@ def test_html_spider_preserves_cookie_header_across_same_origin_redirects() -> N
     )
     forms = res["data"]["forms"]
     assert any(f["path"] == "/app/usersearch" and "login" in f["inputs"] for f in forms)
+
+
+def test_html_spider_blocks_out_of_scope_ssrf_and_logout_redirects_before_request() -> None:
+    requested_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append(str(request.url))
+        if request.url.path == "/":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                text='<a href="/to-meta">Meta</a><a href="/to-out">Out</a>',
+            )
+        if request.url.path == "/to-meta":
+            return httpx.Response(
+                302, headers={"Location": "http://169.254.169.254/latest/meta-data/"}
+            )
+        if request.url.path == "/to-out":
+            return httpx.Response(302, headers={"Location": "/logout"})
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text="ok")
+
+    asyncio.run(
+        crawl_html_surface(
+            "https://app.test/",
+            max_pages=10,
+            max_depth=2,
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert not any("169.254.169.254" in u for u in requested_urls)
+    assert not any(u.endswith("/logout") for u in requested_urls)

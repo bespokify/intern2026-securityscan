@@ -238,3 +238,73 @@ def test_safe_http_verify_scope_guard_and_executor_wiring() -> None:
     assert res.outcome == ValidationOutcome.CONFIRMED
     assert res.stop_reason == "VERIFIED_PROOF_FOUND"
     assert len(res.proofs) == 1
+
+
+def test_safe_http_verify_blocks_nosql_400_fp_crlf_none_marker_fp_and_401_probe() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/nosql-400":
+            if "wsc_baseline_1" in str(request.url):
+                return httpx.Response(200, json=[])
+            return httpx.Response(
+                400,
+                json={"error": "validation_failed", "message": "expected string"},
+            )
+        if request.url.path == "/crlf-noise":
+            if "wsc_baseline_1" in str(request.url):
+                return httpx.Response(200, text="ok")
+            return httpx.Response(200, headers={"X-Error-Id": "req-999"}, text="ok")
+        if request.url.path == "/auth-drop":
+            if "wsc_baseline_1" in str(request.url):
+                return httpx.Response(200, text="ok")
+            return httpx.Response(401, text="expired")
+        return httpx.Response(404)
+
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    nosql_fp = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/nosql-400",
+                method="GET",
+                parameter_name="user",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.NOSQL_OPERATOR_DIFF,
+                payload_candidates=["[$ne]=__websec_never__"],
+            )
+        )
+    )
+    assert nosql_fp.detection_status == DetectionStatus.NOT_DETECTED
+
+    crlf_fp = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/crlf-noise",
+                method="GET",
+                parameter_name="next",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CRLF_HEADER_INJECTION,
+                payload_candidates=["/home\r\nX-WebSec-CRLF: ok"],
+                expected_marker=None,
+            )
+        )
+    )
+    assert crlf_fp.detection_status == DetectionStatus.NOT_DETECTED
+
+    auth_drop = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/auth-drop",
+                method="GET",
+                parameter_name="q",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.SSTI_ARITHMETIC,
+                payload_candidates=["{{137*73}}"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert auth_drop.error_code == "E_AUTH_EXPIRED"
+    assert auth_drop.detection_status == DetectionStatus.INCONCLUSIVE

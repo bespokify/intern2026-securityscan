@@ -428,7 +428,8 @@ async def test_e2e_stops_immediately_when_baseline_not_ready(tmp_path: Path):
     statuses = iter([200, 503])
 
     async def _unstable_probe(url, method="GET", headers=None, body=None):
-        return await _probe_ok(status=next(statuses))(url, method=method, headers=headers, body=body)
+        probe_fn = _probe_ok(status=next(statuses))
+        return await probe_fn(url, method=method, headers=headers, body=body)
 
     executor = ValidationPlanExecutor(
         materializer=materializer,

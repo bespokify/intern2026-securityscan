@@ -236,10 +236,11 @@ class CanaryProbeClient:
                     and orig_parts.netloc.lower() == redir_parts.netloc.lower()
                 )
                 redir_path = (redir_parts.path or "/").casefold()
+                blocked_tokens = (*_PRG_BLOCKED_PATH_TOKENS, *self._config.destructive_path_tokens)
                 if (
                     same_origin
                     and _is_url_allowed(redirect_url, self._scope, self._excluded_scope)
-                    and not any(tok in redir_path for tok in _PRG_BLOCKED_PATH_TOKENS)
+                    and not any(tok.casefold() in redir_path for tok in blocked_tokens)
                 ):
                     self._total_sent += 1
                     self._input_sent += 1
