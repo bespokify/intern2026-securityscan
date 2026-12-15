@@ -484,8 +484,43 @@ def _extract_js_ts_module(
                 if not prefix.startswith("/"):
                     continue
                 for arg_node in args.named_children[1:]:
-                    if arg_node.type == "identifier":
-                        target_name = _node_text(arg_node)
+                    # Unwrap factory call: `appRouter()` or `require('./routes/app')()`
+                    unwrapped = arg_node
+                    if unwrapped.type == "call_expression":
+                        inner_fn = unwrapped.child_by_field_name("function")
+                        if inner_fn is not None and (
+                            (inner_fn.type == "identifier"
+                            and _node_text(inner_fn) != "require")
+                            or inner_fn.type == "call_expression"
+                        ):
+                            unwrapped = inner_fn
+
+                    if unwrapped.type == "call_expression":
+                        req_fn = unwrapped.child_by_field_name("function")
+                        req_args = unwrapped.child_by_field_name("arguments")
+                        if (
+                            req_fn is not None
+                            and req_fn.type == "identifier"
+                            and _node_text(req_fn) == "require"
+                            and req_args is not None
+                            and req_args.named_children
+                            and req_args.named_children[0].type == "string"
+                        ):
+                            spec = _strip_js_string(_node_bytes(req_args.named_children[0]))
+                            if spec:
+                                mounts.append(
+                                    RouterMount(
+                                        prefix=prefix,
+                                        source_file=rel_path_str,
+                                        import_specifier=spec,
+                                        imported_symbol=None,
+                                        language="js",
+                                    )
+                                )
+                            continue
+
+                    if unwrapped.type == "identifier":
+                        target_name = _node_text(unwrapped)
                         if target_name in imports:
                             spec, sym = imports[target_name]
                             mounts.append(

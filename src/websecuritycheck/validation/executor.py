@@ -10,6 +10,27 @@ from typing import Any
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
 
+from ._outcomes import (
+    build_refinement_feedback as _build_refinement_feedback,
+)
+from ._outcomes import (
+    evaluate_browser_stops as _evaluate_browser_stops,
+)
+from ._outcomes import (
+    evaluate_cve_stops as _evaluate_cve_stops,
+)
+from ._outcomes import (
+    evaluate_http_stops as _evaluate_http_stops,
+)
+from ._outcomes import (
+    evaluate_sqli_stops as _evaluate_sqli_stops,
+)
+from ._outcomes import (
+    evaluate_xss_stops as _evaluate_xss_stops,
+)
+from ._outcomes import (
+    resolve_final_outcome as _resolve_final_outcome,
+)
 from .dalfox_adapter import DalfoxDetectionAdapter
 from .http_baseline import HttpBaselineAdapter
 from .models import (
@@ -18,138 +39,35 @@ from .models import (
     SUPPORTED_SQLI_LOCATIONS,
     SUPPORTED_XSS_DETECTION_LOCATIONS,
     BrowserInteractionCapabilityInput,
-    BrowserInteractionCapabilityOutput,
     CapabilityExecutionStatus,
     CveSafeCheckCapabilityInput,
-    CveSafeCheckCapabilityOutput,
     DetectionStatus,
     HttpRequestCapabilityInput,
     HttpRequestCapabilityOutput,
     PlanExecutionResult,
     RiskProfile,
+    SafeHttpVerifyCapabilityInput,
+    SafeHttpVerifyCapabilityOutput,
+    SafeHttpVerifyMode,
     SqliDetectionCapabilityInput,
-    SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
     TemplateProof,
     TestCaseExecutionRecord,
     ValidationOutcome,
     XssDetectionCapabilityInput,
-    XssDetectionCapabilityOutput,
     XSSProof,
 )
 from .nuclei_adapter import NucleiCveAdapter
 from .playwright_adapter import PlaywrightXssAdapter
+from .registry import CapabilityRegistry
 from .resolvers import (
     InMemoryRequestMaterializer,
     RequestMaterializerProtocol,
     latest_candidate_payload_ref_from_materializer,
 )
+from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
-
-_INCONCLUSIVE_STOPS = frozenset(
-    {
-        "BASELINE_NOT_READY",
-        "AUTH_FAILURE",
-        "RATE_LIMITED",
-        "WAF_OR_FILTER_DETECTED",
-        "TARGET_UNSTABLE",
-        "BUDGET_EXHAUSTED",
-    }
-)
-
-_INCONCLUSIVE_ERROR_CODES = frozenset(
-    {
-        "E_AUTH_EXPIRED",
-        "E_RATE_LIMITED",
-        "E_WAF_BLOCKED",
-        "E_TARGET_UNSTABLE",
-    }
-)
-
-_ERR_TO_STOP_CONDITION = {
-    "E_AUTH_EXPIRED": "AUTH_FAILURE",
-    "E_RATE_LIMITED": "RATE_LIMITED",
-    "E_WAF_BLOCKED": "WAF_OR_FILTER_DETECTED",
-    "E_TARGET_UNSTABLE": "TARGET_UNSTABLE",
-}
-
-
-def _evaluate_http_stops(
-    output: HttpRequestCapabilityOutput, stop_conditions: list[str]
-) -> list[str]:
-    triggered: list[str] = []
-    if "BASELINE_NOT_READY" in stop_conditions and not output.baseline_ready:
-        triggered.append("BASELINE_NOT_READY")
-    if "AUTH_FAILURE" in stop_conditions and output.auth_failure_detected:
-        triggered.append("AUTH_FAILURE")
-    if "RATE_LIMITED" in stop_conditions and output.rate_limited:
-        triggered.append("RATE_LIMITED")
-    if "WAF_OR_FILTER_DETECTED" in stop_conditions and output.waf_or_filter_detected:
-        triggered.append("WAF_OR_FILTER_DETECTED")
-    if "TARGET_UNSTABLE" in stop_conditions and output.target_stable is False:
-        triggered.append("TARGET_UNSTABLE")
-    return triggered
-
-
-def _evaluate_sqli_stops(
-    output: SqliDetectionCapabilityOutput, stop_conditions: list[str]
-) -> list[str]:
-    triggered: list[str] = []
-    if "VERIFIED_PROOF_FOUND" in stop_conditions and any(p.verified for p in output.proofs):
-        triggered.append("VERIFIED_PROOF_FOUND")
-    if "AUTH_FAILURE" in stop_conditions and output.auth_failure_detected:
-        triggered.append("AUTH_FAILURE")
-    if "RATE_LIMITED" in stop_conditions and output.rate_limited:
-        triggered.append("RATE_LIMITED")
-    if "WAF_OR_FILTER_DETECTED" in stop_conditions and output.waf_or_filter_detected:
-        triggered.append("WAF_OR_FILTER_DETECTED")
-    if "TARGET_UNSTABLE" in stop_conditions and output.target_stable is False:
-        triggered.append("TARGET_UNSTABLE")
-    return triggered
-
-
-def _evaluate_xss_stops(
-    output: XssDetectionCapabilityOutput, stop_conditions: list[str]
-) -> list[str]:
-    triggered: list[str] = []
-    if (
-        "VERIFIED_PROOF_FOUND" in stop_conditions
-        and any(p.verified for p in output.proofs)
-        and not output.needs_browser_verification
-    ):
-        triggered.append("VERIFIED_PROOF_FOUND")
-    mapped = _ERR_TO_STOP_CONDITION.get(output.error_code or "")
-    if mapped and mapped in stop_conditions:
-        triggered.append(mapped)
-    return triggered
-
-
-def _evaluate_browser_stops(
-    output: BrowserInteractionCapabilityOutput, stop_conditions: list[str]
-) -> list[str]:
-    triggered: list[str] = []
-    if any(p.verified for p in output.proofs):
-        for cond in ("VERIFIED_PROOF_FOUND", "MATCHED_CANARY_TOKEN"):
-            if cond in stop_conditions:
-                triggered.append(cond)
-    if "CSP_BLOCKED" in stop_conditions and output.csp_blocked is True:
-        triggered.append("CSP_BLOCKED")
-    return triggered
-
-
-def _evaluate_cve_stops(
-    output: CveSafeCheckCapabilityOutput, stop_conditions: list[str]
-) -> list[str]:
-    triggered: list[str] = []
-    if any(p.verified for p in output.proofs):
-        for cond in ("VERIFIED_PROOF_FOUND", "TEMPLATE_MATCHED"):
-            if cond in stop_conditions:
-                triggered.append(cond)
-    mapped = _ERR_TO_STOP_CONDITION.get(output.error_code or "")
-    if mapped and mapped in stop_conditions:
-        triggered.append(mapped)
-    return triggered
 
 
 def _append_unique(target: list[Any], items: Sequence[Any]) -> None:
@@ -245,6 +163,11 @@ def _validate_plan_location(
             return f"UNSUPPORTED_LOCATION:{param_location.value}"
         return None
 
+    if "SAFE_HTTP_VERIFY" in plan_caps:
+        if param_location not in SUPPORTED_SAFE_HTTP_LOCATIONS:
+            return f"UNSUPPORTED_LOCATION:{param_location.value}"
+        return None
+
     if param_location not in SUPPORTED_SQLI_LOCATIONS:
         return f"UNSUPPORTED_LOCATION:{param_location.value}"
     return None
@@ -264,6 +187,8 @@ class ValidationPlanExecutor:
         xss_adapter: DalfoxDetectionAdapter | None = None,
         browser_adapter: PlaywrightXssAdapter | None = None,
         cve_adapter: NucleiCveAdapter | None = None,
+        safe_http_adapter: SafeHttpVerifyAdapter | None = None,
+        capability_registry: CapabilityRegistry | None = None,
     ) -> None:
         self._materializer = materializer or InMemoryRequestMaterializer()
         self._http_adapter = http_adapter or HttpBaselineAdapter(
@@ -291,6 +216,31 @@ class ValidationPlanExecutor:
             policy=policy,
             materializer=self._materializer,
         )
+        self._safe_http_adapter = safe_http_adapter or SafeHttpVerifyAdapter(
+            authorized_scope=authorized_scope,
+            policy=policy,
+            materializer=self._materializer,
+        )
+        registry = (
+            capability_registry.copy()
+            if capability_registry is not None
+            else CapabilityRegistry()
+        )
+        for cap_id, handler in (
+            ("HTTP_REQUEST", self._execute_http_request),
+            ("SQLI_DETECTION", self._execute_sqli_detection),
+            ("XSS_DETECTION", self._execute_xss_detection),
+            ("BROWSER_INTERACTION", self._execute_browser_interaction),
+            ("CVE_SAFE_CHECK", self._execute_cve_safe_check),
+            ("SAFE_HTTP_VERIFY", self._execute_safe_http_verify),
+        ):
+            if registry.get(cap_id) is None:
+                registry.register(cap_id, handler)
+        self._registry = registry
+
+    @property
+    def capability_registry(self) -> CapabilityRegistry:
+        return self._registry
 
     @property
     def materializer(self) -> RequestMaterializerProtocol:
@@ -365,14 +315,6 @@ class ValidationPlanExecutor:
             aggregate_budget=int(limits.get("aggregate_max_requests") or 250),
         )
 
-        handlers = {
-            "HTTP_REQUEST": self._execute_http_request,
-            "SQLI_DETECTION": self._execute_sqli_detection,
-            "XSS_DETECTION": self._execute_xss_detection,
-            "BROWSER_INTERACTION": self._execute_browser_interaction,
-            "CVE_SAFE_CHECK": self._execute_cve_safe_check,
-        }
-
         for case in test_cases:
             tc_id = str(case["test_case_id"])
             step_ref = str(case.get("tactic_step_ref") or "")
@@ -395,7 +337,7 @@ class ValidationPlanExecutor:
                 )
                 break
 
-            handler = handlers.get(cap_id)
+            handler = self._registry.get(cap_id)
             if handler is None:
                 return PlanExecutionResult(
                     plan_id=ctx.plan_id,
@@ -412,6 +354,7 @@ class ValidationPlanExecutor:
                 break
 
         outcome = _resolve_final_outcome(ctx)
+        feedback = _build_refinement_feedback(ctx, outcome)
         return PlanExecutionResult(
             plan_id=ctx.plan_id,
             hypothesis_ref=ctx.hypothesis_ref,
@@ -425,6 +368,7 @@ class ValidationPlanExecutor:
             artifact_refs=ctx.all_artifacts,
             case_results=ctx.case_results,
             estimated_requests_budget_used=ctx.budget_used,
+            refinement_feedback=feedback,
         )
 
     async def _execute_http_request(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
@@ -796,48 +740,61 @@ class ValidationPlanExecutor:
             return True
         return False
 
+    async def _execute_safe_http_verify(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
+        tc_id = str(case["test_case_id"])
+        step_ref = str(case.get("tactic_step_ref") or "")
+        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
+        case_max_req = int(case.get("max_requests") or 6)
+        cap_args = dict(case.get("capability_arguments") or {})
 
-def _resolve_final_outcome(ctx: _PlanRunContext) -> ValidationOutcome:
-    has_verified_sqli = bool(
-        ctx.confirmed_techniques
-        and any(isinstance(p, SQLiProof) and p.verified for p in ctx.all_proofs)
-    )
-    has_verified_xss = any(isinstance(p, XSSProof) and p.verified for p in ctx.all_proofs)
-    has_verified_cve = any(isinstance(p, TemplateProof) and p.verified for p in ctx.all_proofs)
-    if has_verified_sqli or has_verified_xss or has_verified_cve:
-        return ValidationOutcome.CONFIRMED
-    if "E_SCOPE" in ctx.error_codes or ctx.stop_reason == "E_SCOPE":
-        return ValidationOutcome.POLICY_BLOCKED
-    if "E_UNSUPPORTED_INPUT" in ctx.error_codes:
-        return ValidationOutcome.UNSUPPORTED
+        safe_in = SafeHttpVerifyCapabilityInput(
+            target_url=ctx.target_url,
+            method="POST" if ctx.method == "POST" else "GET",
+            parameter_name=ctx.param_name,
+            parameter_location=ctx.param_location or InputLocation.QUERY,
+            verify_mode=SafeHttpVerifyMode(str(cap_args["verify_mode"])),
+            payload_candidates=[str(p) for p in (cap_args.get("payload_candidates") or [])],
+            expected_marker=cap_args.get("expected_marker"),
+            auth_ref=ctx.auth_ref,
+            max_requests=min(10, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
+            risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
+        )
+        safe_out: SafeHttpVerifyCapabilityOutput = await self._safe_http_adapter.execute(safe_in)
+        ctx.budget_used += safe_out.requests_sent or safe_in.max_requests
+        _append_unique(ctx.all_artifacts, safe_out.artifact_refs)
+        ctx.all_proofs.extend(safe_out.proofs)
+        if safe_out.error_code:
+            ctx.error_codes.append(safe_out.error_code)
 
-    real_errors = [code for code in ctx.error_codes if code not in _INCONCLUSIVE_ERROR_CODES]
-    if real_errors:
-        return ValidationOutcome.ERROR
-    if (
-        ctx.stop_reason in _INCONCLUSIVE_STOPS
-        or any(code in _INCONCLUSIVE_ERROR_CODES for code in ctx.error_codes)
-        or ctx.heuristic_seen
-        or ctx.xss_heuristic_unresolved
-    ):
-        return ValidationOutcome.INCONCLUSIVE
+        triggered: list[str] = []
+        if "VERIFIED_PROOF_FOUND" in stop_conds and any(p.verified for p in safe_out.proofs):
+            triggered.append("VERIFIED_PROOF_FOUND")
+        if safe_out.error_code == "E_RATE_LIMITED" and "RATE_LIMITED" in stop_conds:
+            triggered.append("RATE_LIMITED")
+        if safe_out.error_code == "E_AUTH_EXPIRED" and "AUTH_FAILURE" in stop_conds:
+            triggered.append("AUTH_FAILURE")
 
-    has_inconclusive_detection = any(
-        (
-            rec.sqli_output is not None
-            and rec.sqli_output.detection_status
-            in {DetectionStatus.INCONCLUSIVE, DetectionStatus.HEURISTIC_ONLY}
+        ctx.case_results.append(
+            TestCaseExecutionRecord(
+                test_case_id=tc_id,
+                tactic_step_ref=step_ref,
+                capability_id="SAFE_HTTP_VERIFY",
+                status="EXECUTED",
+                safe_http_output=safe_out,
+                triggered_stop_conditions=triggered,
+            )
         )
-        or (
-            rec.xss_output is not None
-            and rec.xss_output.detection_status == DetectionStatus.INCONCLUSIVE
-        )
-        or (
-            rec.cve_output is not None
-            and rec.cve_output.detection_status == DetectionStatus.INCONCLUSIVE
-        )
-        for rec in ctx.case_results
-    )
-    if has_inconclusive_detection or ctx.capabilities_executed == 0:
-        return ValidationOutcome.INCONCLUSIVE
-    return ValidationOutcome.NOT_CONFIRMED
+        if safe_out.execution_status == CapabilityExecutionStatus.COMPLETED:
+            ctx.executed_ok.add(tc_id)
+            ctx.capabilities_executed += 1
+        if safe_out.error_code == "E_SCOPE":
+            ctx.stop_reason = "E_SCOPE"
+            return True
+        if triggered:
+            ctx.stop_reason = triggered[0]
+            return True
+        if safe_out.execution_status != CapabilityExecutionStatus.COMPLETED:
+            ctx.stop_reason = safe_out.error_code or "SAFE_HTTP_VERIFY_FAILED"
+            return True
+        return False

@@ -47,6 +47,12 @@ _SQLI_UNAMBIGUOUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("ORA-", re.compile(r"\bORA-\d{4,5}\b", re.IGNORECASE)),
     ("SequelizeDatabaseError", re.compile(r"SequelizeDatabaseError", re.IGNORECASE)),
+    ("SequelizeBaseError", re.compile(r"SequelizeBaseError", re.IGNORECASE)),
+    ("ER_PARSE_ERROR", re.compile(r"\bER_PARSE_ERROR\b", re.IGNORECASE)),
+    (
+        "SQL syntax; check the manual",
+        re.compile(r"SQL syntax;\s*check the manual", re.IGNORECASE),
+    ),
     ("syntax error at or near", re.compile(r"syntax error at or near", re.IGNORECASE)),
     ("unclosed quotation mark", re.compile(r"unclosed quotation mark", re.IGNORECASE)),
     ("MySQLSyntaxErrorException", re.compile(r"MySQLSyntaxErrorException", re.IGNORECASE)),
@@ -209,67 +215,77 @@ class SQLiCanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
-        resp = await _send_input_probe(
-            endpoint,
-            candidate,
-            client,
-            value="'",
-            payload_summary="sqli_single_quote",
-        )
-        if resp is None:
-            return ()
-
-        if resp.status_code == baseline.status_code and resp.body_sha256 == baseline.body_sha256:
-            return ()
-
-        patterns = list(_SQLI_UNAMBIGUOUS_PATTERNS)
-        if resp.status_code >= 400:
-            patterns.extend(_SQLI_ERROR_STATUS_PATTERNS)
-
-        matched_sig = next(
-            (
-                label
-                for label, pattern in patterns
-                if pattern.search(resp.body_text) and not pattern.search(baseline.body_excerpt)
-            ),
-            None,
-        )
-        if matched_sig is not None:
-            return (
-                _make_signal_record(
-                    detector_id=self.detector_id,
-                    category=VulnerabilityCategory.SQL_INJECTION,
-                    endpoint=endpoint,
-                    candidate=candidate,
-                    confidence=ConfidenceLevel.MEDIUM,
-                    rationale=f"New DBMS error signature ({matched_sig}) triggered by single quote",
-                    evidences=(resp.evidence,),
-                ),
-            )
-
-        if baseline.status_code == 200 and resp.status_code == 500:
-            ctrl = await _send_input_probe(
+        for payload, summary, label_desc in (
+            ("'", "sqli_single_quote", "single quote"),
+            ("'))", "sqli_parenthesized_quote", "parenthesized closing quote ('))"),
+        ):
+            resp = await _send_input_probe(
                 endpoint,
                 candidate,
                 client,
-                value="''",
-                payload_summary="sqli_escaped_quote_control",
+                value=payload,
+                payload_summary=summary,
             )
-            if ctrl is not None and ctrl.status_code == 200:
+            if resp is None:
+                return ()
+
+            if (
+                resp.status_code == baseline.status_code
+                and resp.body_sha256 == baseline.body_sha256
+            ):
+                continue
+
+            patterns = list(_SQLI_UNAMBIGUOUS_PATTERNS)
+            if resp.status_code >= 400:
+                patterns.extend(_SQLI_ERROR_STATUS_PATTERNS)
+
+            matched_sig = next(
+                (
+                    label
+                    for label, pattern in patterns
+                    if pattern.search(resp.body_text)
+                    and not pattern.search(baseline.body_excerpt)
+                ),
+                None,
+            )
+            if matched_sig is not None:
                 return (
                     _make_signal_record(
                         detector_id=self.detector_id,
                         category=VulnerabilityCategory.SQL_INJECTION,
                         endpoint=endpoint,
                         candidate=candidate,
-                        confidence=ConfidenceLevel.LOW,
+                        confidence=ConfidenceLevel.MEDIUM,
                         rationale=(
-                            "Quote syntax differential: single quote returned HTTP 500 while "
-                            "escaped quote ('') returned HTTP 200"
+                            f"New DBMS error signature ({matched_sig}) triggered by {label_desc}"
                         ),
-                        evidences=(resp.evidence, ctrl.evidence),
+                        evidences=(resp.evidence,),
                     ),
                 )
+
+            if baseline.status_code == 200 and resp.status_code == 500:
+                ctrl = await _send_input_probe(
+                    endpoint,
+                    candidate,
+                    client,
+                    value="''",
+                    payload_summary="sqli_escaped_quote_control",
+                )
+                if ctrl is not None and ctrl.status_code == 200:
+                    return (
+                        _make_signal_record(
+                            detector_id=self.detector_id,
+                            category=VulnerabilityCategory.SQL_INJECTION,
+                            endpoint=endpoint,
+                            candidate=candidate,
+                            confidence=ConfidenceLevel.LOW,
+                            rationale=(
+                                f"Quote syntax differential: {label_desc} returned HTTP 500 while "
+                                "escaped quote ('') returned HTTP 200"
+                            ),
+                            evidences=(resp.evidence, ctrl.evidence),
+                        ),
+                    )
 
         return ()
 
@@ -287,7 +303,11 @@ class XSSCanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
-        if baseline.content_type is not None and not _is_html_content_type(baseline.content_type):
+        if (
+            baseline.status_code < 300
+            and baseline.content_type is not None
+            and not _is_html_content_type(baseline.content_type)
+        ):
             return ()
 
         resp = await _send_input_probe(

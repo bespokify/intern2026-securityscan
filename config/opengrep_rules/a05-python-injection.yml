@@ -168,6 +168,7 @@ rules:
       - pattern: request.GET.get(...)
       - pattern: request.GET[...]
       - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: await request.json()
     pattern-sanitizers:
@@ -206,7 +207,9 @@ rules:
       - pattern: request.form[...]
       - pattern: request.get_json(...)
       - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
       - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: await request.json()
     pattern-sanitizers:
@@ -328,7 +331,10 @@ rules:
       - pattern: request.form.get(...)
       - pattern: request.get_json(...)
       - pattern: request.GET.get(...)
+      - pattern: request.GET[...]
       - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
+      - pattern: request.FILES[...]
       - pattern: request.query_params.get(...)
       - pattern: await request.json()
     pattern-sanitizers:
@@ -338,6 +344,14 @@ rules:
       - pattern: eval($CODE, ...)
       - pattern: exec($CODE, ...)
       - pattern: compile($CODE, ...)
+      - pattern: pickle.loads($CODE)
+      - patterns:
+          - pattern: yaml.load($CODE, ...)
+          - pattern-not: yaml.load($CODE, ..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load($CODE, ..., Loader=SafeLoader, ...)
+          - pattern-not: yaml.load($CODE, ..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.load($CODE, ..., Loader=CSafeLoader, ...)
+          - focus-metavariable: $CODE
 
   - id: websec.py.a05.xss-html-output
     languages:
@@ -366,6 +380,7 @@ rules:
       - pattern: request.GET.get(...)
       - pattern: request.GET[...]
       - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: request.query_params[...]
     pattern-sanitizers:
@@ -410,6 +425,7 @@ rules:
       - pattern: request.GET.get(...)
       - pattern: request.GET[...]
       - pattern: request.POST.get(...)
+      - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: request.query_params[...]
     pattern-sanitizers:

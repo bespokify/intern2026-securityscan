@@ -50,18 +50,21 @@ _STATIC_ASSET_SUFFIXES = (
 )
 
 _TEMPLATE_EXPR_RE = re.compile(r"\$\{[^}]*\}")
+_LEADING_HOST_TEMPLATE_RE = re.compile(r"^\$\{[^}]{1,80}\}(?=/)")
 _IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$")
 _PARAM_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
-# Explicit HTTP client call starters
+# Explicit HTTP client call starters (allow optional host prefix like `this.host + '/rest/...'`)
 _CLIENT_METHOD_RE = re.compile(
     r"\b(?:axios|(?:this\.)?(?:http|httpClient|api|client))\."
     r"(get|post|put|patch|delete|head|options)\s*(?:<[^>]{1,120}>)?\s*\(\s*"
+    r"(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
     r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
     re.IGNORECASE,
 )
 _FETCH_CALL_RE = re.compile(
-    r"\bfetch\s*\(\s*(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
+    r"\bfetch\s*\(\s*(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
+    r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
     re.IGNORECASE,
 )
 _FETCH_METHOD_RE = re.compile(
@@ -189,7 +192,7 @@ def _extract_object_keys(obj_inner: str) -> list[str]:
 
 
 def _normalize_extracted_url(raw_url: str, base_origin: str) -> tuple[str, list[str]] | None:
-    candidate = raw_url.strip()
+    candidate = _LEADING_HOST_TEMPLATE_RE.sub("", raw_url.strip())
     if not candidate:
         return None
     base_identity = origin_identity(base_origin)

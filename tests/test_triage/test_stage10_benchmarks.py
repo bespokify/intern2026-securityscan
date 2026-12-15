@@ -460,3 +460,32 @@ def test_run_whitebox_and_blackbox_runners_handle_real_cve_attributes(
         )
         == 2
     )
+
+
+def test_score_whitebox_and_blackbox_support_any_method() -> None:
+    import scripts._benchmark_common as bc
+
+    wb = bc.score_benchmark_whitebox(
+        expected_pos=[
+            {
+                "id": "PG-WB-01",
+                "method": "ANY",
+                "path_contains": "sql_lab",
+                "injection_subtype": "SQL_INJECTION",
+            }
+        ],
+        negative_controls=[],
+        observed_records=[
+            {
+                "kind": "INPUT_SINK",
+                "status": "VERIFIED",
+                "method": "GET",
+                "path": "/sql_lab",
+                "parameter": "q",
+                "injection_subtype": "SQL_INJECTION",
+            }
+        ],
+    )
+    assert wb["tp"] == 1
+    assert wb["fn"] == 0
+    assert wb["fp"] == 0

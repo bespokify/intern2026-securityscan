@@ -119,6 +119,10 @@ rules:
           - pattern: $COL.aggregate($PIPELINE, ...)
           - focus-metavariable: $PIPELINE
       - patterns:
+          - pattern: $COL.update($FILTER, ...)
+          - pattern-not: "$COL.update({ where: $W, ... }, ...)"
+          - focus-metavariable: $FILTER
+      - patterns:
           - pattern: $COL.updateOne($FILTER, ...)
           - focus-metavariable: $FILTER
       - patterns:
@@ -282,6 +286,7 @@ rules:
       - pattern: Number(...)
     pattern-sinks:
       - pattern: eval($CODE)
+      - pattern: $OBJ.eval($CODE)
       - pattern: new Function($CODE)
       - pattern: vm.runInNewContext($CODE, ...)
       - pattern: vm.runInContext($CODE, ...)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -28,6 +29,7 @@ from .models import (
 
 _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
+_PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
 
 
 class CanaryBudgetExhaustedError(RuntimeError):
@@ -110,9 +112,21 @@ def _is_url_allowed(
     authorized_scope: Sequence[ScopeEntry],
     excluded_scope: Sequence[ScopeEntry],
 ) -> bool:
-    return in_scope(url, authorized_scope) and not (
-        excluded_scope and in_scope(url, excluded_scope)
+    return in_scope(url, authorized_scope).allowed and not (
+        excluded_scope and in_scope(url, excluded_scope).allowed
     )
+
+
+def _extract_csrf_cookie(headers: Mapping[str, str]) -> str | None:
+    """Extract `csrftoken` value from a Cookie header (for Django double-submit CSRF)."""
+    for k, v in headers.items():
+        if k.casefold() != "cookie":
+            continue
+        for part in v.split(";"):
+            name, sep, val = part.strip().partition("=")
+            if sep and name.strip() == "csrftoken" and val.strip():
+                return val.strip()
+    return None
 
 
 class CanaryProbeClient:
@@ -175,6 +189,21 @@ class CanaryProbeClient:
         if headers:
             merged_headers.update(headers)
 
+        if method.upper().strip() in {"POST", "PUT", "PATCH", "DELETE"} and not any(
+            k.casefold() == "x-csrftoken" for k in merged_headers
+        ):
+            csrf_token = _extract_csrf_cookie(merged_headers)
+            if csrf_token:
+                merged_headers["X-CSRFToken"] = csrf_token
+
+        merged_data: Mapping[str, str] | None = data
+        if (
+            method.upper().strip() == "POST"
+            and data is not None
+            and self._config.default_form_fields
+        ):
+            merged_data = {**self._config.default_form_fields, **data}
+
         self._total_sent += 1
         self._input_sent += 1
         self._evd_seq += 1
@@ -184,11 +213,43 @@ class CanaryProbeClient:
             method.upper().strip(),
             url,
             params=params,
-            data=data,
+            data=merged_data,
             json=json_body,
             headers=merged_headers or None,
             follow_redirects=False,
         )
+
+        if (
+            self._config.follow_same_origin_post_redirect
+            and method.upper().strip() == "POST"
+            and resp.status_code in {302, 303}
+            and self.remaining_total_budget > 0
+            and self.remaining_input_budget > 0
+        ):
+            location = resp.headers.get("location")
+            if location:
+                redirect_url = urljoin(str(resp.url), location)
+                orig_parts = urlsplit(str(resp.url))
+                redir_parts = urlsplit(redirect_url)
+                same_origin = (
+                    orig_parts.scheme.lower() == redir_parts.scheme.lower()
+                    and orig_parts.netloc.lower() == redir_parts.netloc.lower()
+                )
+                redir_path = (redir_parts.path or "/").casefold()
+                blocked_tokens = (*_PRG_BLOCKED_PATH_TOKENS, *self._config.destructive_path_tokens)
+                if (
+                    same_origin
+                    and _is_url_allowed(redirect_url, self._scope, self._excluded_scope)
+                    and not any(tok.casefold() in redir_path for tok in blocked_tokens)
+                ):
+                    self._total_sent += 1
+                    self._input_sent += 1
+                    resp = await self._http.request(
+                        "GET",
+                        redirect_url,
+                        headers=merged_headers or None,
+                        follow_redirects=False,
+                    )
 
         raw_resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
         body_text = resp.text or ""

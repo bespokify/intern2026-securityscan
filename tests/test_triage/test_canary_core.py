@@ -534,3 +534,37 @@ def test_canary_detector_http_error_does_not_abort_remaining_detectors() -> None
     assert res.stop_reason == CanaryStopReason.COMPLETED
     assert len(res.signals) == 1
     assert any("Server disconnected" in w for w in res.warnings)
+
+
+def test_canary_post_form_attaches_csrf_hidden_field_and_redacts_evidence() -> None:
+    from urllib.parse import parse_qs
+
+    from websecuritycheck.triage.detectors import SQLiCanaryDetector
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            form = parse_qs(request.content.decode("utf-8"))
+            if form.get("csrfmiddlewaretoken", [""])[0] != "secret_csrf_val":
+                return httpx.Response(403, text="CSRF verification failed")
+            if form.get("q", [""])[0] == "'":
+                return httpx.Response(500, text="SQLITE_ERROR: near quote")
+        return httpx.Response(200, text="ok")
+
+    tm, raw_inputs = _make_target_and_inputs(
+        [("https://app.lab.local", "/sql_lab", "POST")],
+    )
+    inputs = [inp.model_copy(update={"location": InputLocation.FORM}) for inp in raw_inputs]
+    res = asyncio.run(
+        run_blackbox_canary_triage(
+            tm,
+            inputs,
+            config=CanaryConfig(
+                enable_blackbox_canary=True,
+                default_form_fields={"csrfmiddlewaretoken": "secret_csrf_val"},
+            ),
+            detectors=(SQLiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert len(res.signals) == 1
+    assert "secret_csrf_val" not in res.model_dump_json()

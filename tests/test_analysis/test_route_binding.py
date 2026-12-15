@@ -728,3 +728,168 @@ app.get("/rest/legacy", legacyHandler());
             meta = by_ep[ep.endpoint_id]
             assert meta["file_path"] == expected_file
             assert meta["start_line"] <= sink_line <= meta["end_line"]
+
+
+def test_django_route_binding_infers_post_method_and_supports_legacy_url(tmp_path: Path) -> None:
+    repo = tmp_path / "pygoat_mini"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "views.py").write_text(
+        """def sql_lab(request):
+    if request.method == "POST":
+        q = request.POST.get("q")
+        return q
+    return "ok"
+
+def cmd_lab(request):
+    host = request.POST.get("host")
+    return host
+""",
+        encoding="utf-8",
+    )
+    (repo / "app" / "urls.py").write_text(
+        """from django.urls import path
+from django.conf.urls import url
+from . import views
+
+urlpatterns = [
+    path("sql_lab", views.sql_lab),
+    url(r"^cmd_lab$", views.cmd_lab),
+]
+""",
+        encoding="utf-8",
+    )
+    ep_sql = make_endpoint(method="POST", path="/sql_lab")
+    ep_cmd = make_endpoint(method="POST", path="/cmd_lab")
+    request = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    request.target_model.endpoints = [ep_sql, ep_cmd]
+    result = extract_route_bindings(request)
+    by_ep = {
+        art.manifest.metadata["endpoint_id"]: art.manifest.metadata
+        for art in result.route_binding_artifacts
+    }
+    assert ep_sql.endpoint_id in by_ep
+    assert ep_cmd.endpoint_id in by_ep
+    assert by_ep[ep_sql.endpoint_id]["file_path"] == "app/views.py"
+    assert by_ep[ep_cmd.endpoint_id]["file_path"] == "app/views.py"
+
+    # Also verify Source Route Seeding produces POST endpoints for Django POST views
+    from websecuritycheck.analysis.route_binding import seed_source_routes
+
+    empty_req = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    empty_req.target_model.endpoints = []
+    seeded = seed_source_routes(empty_req)
+    seeded_pairs = {(ep.method, ep.path) for ep in seeded.seeded_endpoints}
+    assert ("POST", "/sql_lab") in seeded_pairs
+    assert ("POST", "/cmd_lab") in seeded_pairs
+
+
+def test_express_dvna_factory_mount_and_controller_middleware_binding(tmp_path: Path) -> None:
+    repo = tmp_path / "dvna_mini"
+    (repo / "routes").mkdir(parents=True)
+    (repo / "core").mkdir(parents=True)
+    (repo / "core" / "appHandler.js").write_text(
+        """module.exports.userSearch = function (req, res) {
+  const login = req.body.login;
+  return res.json({ login });
+};
+""",
+        encoding="utf-8",
+    )
+    (repo / "routes" / "app.js").write_text(
+        """const router = require('express').Router();
+const appHandler = require('../core/appHandler');
+const authHandler = require('../core/authHandler');
+
+module.exports = function () {
+  router.post('/usersearch', authHandler.isAuthenticated, appHandler.userSearch);
+  return router;
+};
+""",
+        encoding="utf-8",
+    )
+    (repo / "server.js").write_text(
+        """const express = require('express');
+const app = express();
+app.use('/app', require('./routes/app')());
+""",
+        encoding="utf-8",
+    )
+
+    ep = make_endpoint(method="POST", path="/app/usersearch")
+    request = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo),
+        source_repository_ref=str(repo),
+        testing_mode=TestingMode.WHITEBOX,
+    )
+    request.target_model.endpoints = [ep]
+    result = extract_route_bindings(request)
+    by_ep = {
+        art.manifest.metadata["endpoint_id"]: art.manifest.metadata
+        for art in result.route_binding_artifacts
+    }
+    assert ep.endpoint_id in by_ep
+    assert by_ep[ep.endpoint_id]["file_path"] == "core/appHandler.js"
+
+
+def test_django_wildcard_views_import_resolves_view_span(tmp_path: Path) -> None:
+    from websecuritycheck.analysis.route_binding.binder import _scan_repository_routes
+
+    pkg = tmp_path / "introduction"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "urls.py").write_text(
+        "from django.urls import path\n"
+        "from .views import *\n"
+        "urlpatterns = [path('sql_lab', sql_lab, name='sql_lab')]\n",
+        encoding="utf-8",
+    )
+    (pkg / "views.py").write_text(
+        "def sql_lab(request):\n"
+        "    if request.method == 'POST':\n"
+        "        q = request.POST['name']\n"
+        "        return q\n",
+        encoding="utf-8",
+    )
+    routes, _, _ = _scan_repository_routes(tmp_path)
+    matched = [r for r in routes if r.path_template == "/sql_lab"]
+    assert len(matched) == 1
+    assert matched[0].file_path == "introduction/views.py"
+    assert matched[0].start_line == 1
+    assert "POST" in matched[0].methods
+
+
+def test_benchmark_whitebox_scoring_accepts_orm_query_for_sqli() -> None:
+    from scripts._benchmark_common import score_benchmark_whitebox
+
+    res = score_benchmark_whitebox(
+        [
+            {
+                "id": "PG-WB-01",
+                "method": "ANY",
+                "path_contains": "sql_lab",
+                "injection_subtype": "SQL_INJECTION",
+            }
+        ],
+        [],
+        observed_records=[
+            {
+                "kind": "INPUT_SINK",
+                "status": "VERIFIED",
+                "method": "POST",
+                "path": "/sql_lab",
+                "parameter": "name",
+                "injection_subtype": "ORM_QUERY_INJECTION",
+            }
+        ],
+    )
+    assert res["tp"] == 1
+    assert res["fn"] == 0
+    assert res["fp"] == 0

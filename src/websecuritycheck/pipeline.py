@@ -539,11 +539,14 @@ def build_multi_source_recon_steps(
     include_zap_crawl: bool | None = None,
     include_js_bundles: bool = False,
     include_graphql: bool = False,
+    include_html_spider: bool = False,
     graphql_path: str = "/graphql",
     auth: ReconAuthConfig | None = None,
     openapi_paths: Sequence[str] = OPENAPI_PATHS,
     browser_max_pages: int = 10,
     browser_max_depth: int = 2,
+    html_spider_max_pages: int = 25,
+    html_spider_max_depth: int = 2,
 ) -> list[ReconStep]:
     """Build composable multi-source Module 1 recon steps.
 
@@ -557,6 +560,7 @@ def build_multi_source_recon_steps(
     from mcp_servers.websec_tools.recon import (
         browser,
         graphql,
+        html_spider,
         js_bundle,
         openapi,
         whatweb,
@@ -644,6 +648,22 @@ def build_multi_source_recon_steps(
             )
         )
 
+    if include_html_spider:
+        steps.append(
+            ReconStep(
+                "crawl_html_surface",
+                "HTML_SPIDER",
+                url,
+                lambda h=http_headers: html_spider.crawl_html_surface(
+                    url,
+                    headers=h,
+                    max_pages=html_spider_max_pages,
+                    max_depth=html_spider_max_depth,
+                ),
+                optional=True,
+            )
+        )
+
     if include_graphql:
         gql_url = url.rstrip("/") + "/" + graphql_path.lstrip("/")
         steps.append(
@@ -657,3 +677,68 @@ def build_multi_source_recon_steps(
         )
 
     return steps
+
+
+def _extract_json_dot_path(payload: Any, path: str) -> str | None:
+    current: Any = payload
+    for segment in path.split("."):
+        if not segment or not isinstance(current, Mapping):
+            return None
+        current = current.get(segment)
+    return str(current) if isinstance(current, (str, int, float)) and str(current).strip() else None
+
+
+async def bootstrap_recon_auth(
+    *,
+    login_url: str,
+    authorized_scope: Sequence[str],
+    json_body: Mapping[str, Any] | None = None,
+    form_body: Mapping[str, str] | None = None,
+    token_json_path: str | None = None,
+    token_header_name: str = "Authorization",
+    token_prefix: str = "Bearer ",
+    timeout_seconds: float = 15.0,
+    transport: Any = None,
+) -> ReconAuthConfig:
+    """Authenticate against an in-scope login endpoint and return in-memory ReconAuthConfig."""
+    import httpx
+
+    from .policy.scope_guard import in_scope, normalize_scope
+
+    scope_entries = normalize_scope(list(authorized_scope))
+    if not in_scope(login_url, scope_entries).allowed:
+        raise ValueError(f"login_url {login_url!r} is outside authorized_scope")
+
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout_seconds,
+        "follow_redirects": False,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        if json_body is not None:
+            resp = await client.post(login_url, json=dict(json_body))
+        elif form_body is not None:
+            resp = await client.post(login_url, data=dict(form_body))
+        else:
+            raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
+
+    if resp.status_code >= 400:
+        raise ValueError(f"login endpoint rejected credentials (HTTP {resp.status_code})")
+
+    headers: dict[str, str] = {}
+    cookies: dict[str, str] = dict(resp.cookies.items())
+
+    if token_json_path:
+        try:
+            body_json = resp.json()
+        except Exception as exc:
+            msg = f"login response was not valid JSON (status {resp.status_code})"
+            raise ValueError(msg) from exc
+        token = _extract_json_dot_path(body_json, token_json_path)
+        if not token:
+            raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
+        headers[token_header_name] = f"{token_prefix}{token}"
+
+    return ReconAuthConfig(headers=headers, cookies=cookies)

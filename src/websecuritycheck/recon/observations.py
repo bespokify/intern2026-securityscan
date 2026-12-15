@@ -848,6 +848,61 @@ def _graphql_introspection(
     return records
 
 
+def _html_spider(
+    execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
+) -> list[ObservationRecord]:
+    data = _data(execution)
+    endpoints = data.get("endpoints")
+    if not isinstance(endpoints, list):
+        return []
+    records: list[ObservationRecord] = []
+    for index, ep in enumerate(endpoints):
+        if not isinstance(ep, dict):
+            continue
+        url = str(ep.get("url") or "").strip()
+        if not url:
+            continue
+        origin, path = _url_parts(url)
+        method = str(ep.get("method") or "GET").upper()
+        params: list[ObservedParameter] = []
+        for qname in ep.get("query_params") or []:
+            if isinstance(qname, str) and qname.strip():
+                params.append(
+                    ObservedParameter(
+                        name=qname.strip(),
+                        location=InputLocation.QUERY,
+                        evidence_refs=refs,
+                    )
+                )
+        for fname in ep.get("form_params") or []:
+            if isinstance(fname, str) and fname.strip():
+                params.append(
+                    ObservedParameter(
+                        name=fname.strip(),
+                        location=InputLocation.FORM,
+                        evidence_refs=refs,
+                    )
+                )
+        req_cts = ["application/x-www-form-urlencoded"] if method == "POST" else []
+        records.append(
+            _record(
+                execution,
+                allocator,
+                ObservationType.ENDPOINT,
+                EndpointObservationPayload(
+                    origin=origin,
+                    path=path,
+                    method=method,
+                    request_content_types=req_cts,
+                    parameters=params,
+                ),
+                refs,
+                f"endpoints[{index}]",
+            )
+        )
+    return records
+
+
 def _zap_passive(
     execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
 ) -> list[ObservationRecord]:
@@ -856,6 +911,7 @@ def _zap_passive(
 
 _OBSERVATION_EXTRACTORS = {
     "HTTPPROBERESULT": _http,
+    "HTML_SPIDER": _html_spider,
     "JS_BUNDLE_SURFACE": _js_bundle_surface,
     "ZAP_CRAWL": _zap,
     "ZAP_PROXY_TRAFFIC": _zap_proxy,

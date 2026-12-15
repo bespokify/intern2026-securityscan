@@ -394,6 +394,64 @@ class CveSafeCheckCapabilityOutput(StrictModel):
     error_code: str | None = None
 
 
+class SafeHttpVerifyMode(StrEnum):
+    """Supported single-step proof-verified HTTP probe modes."""
+
+    SSTI_ARITHMETIC = "SSTI_ARITHMETIC"
+    CRLF_HEADER_INJECTION = "CRLF_HEADER_INJECTION"
+    NOSQL_OPERATOR_DIFF = "NOSQL_OPERATOR_DIFF"
+    CODE_EVAL_ARITHMETIC = "CODE_EVAL_ARITHMETIC"
+
+
+class SafeHttpProof(StrictModel):
+    """Verified physical proof produced by ``SAFE_HTTP_VERIFY``."""
+
+    verify_mode: SafeHttpVerifyMode
+    matched_payload: str = Field(min_length=1, max_length=256)
+    evidence_excerpt: str = Field(min_length=1, max_length=512)
+    verified: bool = True
+
+
+class SafeHttpVerifyCapabilityInput(StrictModel):
+    """Input contract for single-step ``SAFE_HTTP_VERIFY`` (SSTI, CRLF, NoSQLi)."""
+
+    target_url: str = Field(min_length=1)
+    method: Literal["GET", "POST"] = "GET"
+    parameter_name: str = Field(min_length=1)
+    parameter_location: InputLocation = InputLocation.QUERY
+    verify_mode: SafeHttpVerifyMode
+    payload_candidates: list[str] = Field(min_length=1, max_length=5)
+    expected_marker: str | None = Field(default=None, max_length=128)
+    auth_ref: str | None = None
+    max_requests: int = Field(default=6, ge=1, le=10)
+    timeout_seconds: int = Field(default=15, ge=1, le=60)
+    risk_profile: RiskProfile = RiskProfile.LOW
+
+    @field_validator("payload_candidates")
+    @classmethod
+    def validate_payloads(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in values:
+            if not item or len(item) > 256:
+                raise ValueError("payload_candidates entries must be 1..256 chars")
+            cleaned.append(item)
+        return cleaned
+
+
+class SafeHttpVerifyCapabilityOutput(StrictModel):
+    """Output contract for ``SAFE_HTTP_VERIFY``."""
+
+    execution_status: CapabilityExecutionStatus
+    detection_status: DetectionStatus
+    verify_mode: SafeHttpVerifyMode
+    requests_sent: int = Field(default=0, ge=0)
+    proofs: list[SafeHttpProof] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    last_http_status: int | None = None
+    last_response_excerpt: str | None = Field(default=None, max_length=256)
+    error_code: str | None = None
+
+
 class ValidationOutcome(StrEnum):
     """Terminal validation outcome matching ``tactics/sqli/sqli_testing.yaml``."""
 
@@ -403,6 +461,20 @@ class ValidationOutcome(StrEnum):
     ERROR = "ERROR"
     UNSUPPORTED = "UNSUPPORTED"
     POLICY_BLOCKED = "POLICY_BLOCKED"
+
+
+class SingleStepRefinementFeedback(StrictModel):
+    """Bounded, redacted feedback emitted by M3 for at most 1 Stage B refinement pass."""
+
+    plan_id: str = Field(min_length=1)
+    outcome: ValidationOutcome
+    stop_reason: str | None = None
+    requests_consumed: int = Field(default=0, ge=0)
+    remaining_budget: int = Field(default=0, ge=0)
+    http_status_observed: int | None = None
+    signal_class: str | None = Field(default=None, max_length=64)
+    redacted_excerpt: str = Field(default="", max_length=256)
+    refinement_eligible: bool = False
 
 
 class TestCaseExecutionRecord(StrictModel):
@@ -420,6 +492,7 @@ class TestCaseExecutionRecord(StrictModel):
     xss_output: XssDetectionCapabilityOutput | None = None
     browser_output: BrowserInteractionCapabilityOutput | None = None
     cve_output: CveSafeCheckCapabilityOutput | None = None
+    safe_http_output: SafeHttpVerifyCapabilityOutput | None = None
     triggered_stop_conditions: list[str] = Field(default_factory=list)
 
 
@@ -434,7 +507,10 @@ class PlanExecutionResult(StrictModel):
     tested_techniques: list[SQLiTechnique] = Field(default_factory=list)
     confirmed_techniques: list[SQLiTechnique] = Field(default_factory=list)
     matched_template_ids: list[str] = Field(default_factory=list)
-    proofs: list[SQLiProof | XSSProof | TemplateProof] = Field(default_factory=list)
+    proofs: list[SQLiProof | XSSProof | TemplateProof | SafeHttpProof] = Field(
+        default_factory=list
+    )
     artifact_refs: list[str] = Field(default_factory=list)
     case_results: list[TestCaseExecutionRecord] = Field(default_factory=list)
     estimated_requests_budget_used: int = Field(default=0, ge=0)
+    refinement_feedback: SingleStepRefinementFeedback | None = None

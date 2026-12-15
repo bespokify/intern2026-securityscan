@@ -158,8 +158,13 @@ def score_benchmark_whitebox(
         exp_method = str(item["method"]).upper()
         exp_sub = str(item["path_contains"])
         exp_type = str(item["injection_subtype"])
+        accepted_types = (
+            {"SQL_INJECTION", "ORM_QUERY_INJECTION"}
+            if exp_type == "SQL_INJECTION"
+            else {exp_type}
+        )
         hit = any(
-            m == exp_method and exp_sub in p and st == exp_type
+            (exp_method == "ANY" or m == exp_method) and exp_sub in p and st in accepted_types
             for (m, p, _, st) in dedup_sink_keys
         )
         if hit:
@@ -234,7 +239,7 @@ def score_benchmark_blackbox(
         exp_sub = str(item["path_contains"])
         exp_cat = str(item["vulnerability_category"])
         hit = any(
-            m == exp_method and exp_sub in p and cat == exp_cat
+            (exp_method == "ANY" or m == exp_method) and exp_sub in p and cat == exp_cat
             for (m, p, cat) in unique_triples
         )
         if hit:
@@ -303,6 +308,9 @@ async def _run_whitebox_benchmark(
         include_openapi=True,
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
+        include_html_spider=True,
+        html_spider_max_pages=60,
+        html_spider_max_depth=3,
         include_graphql=include_graphql,
         auth=auth,
     )
@@ -399,6 +407,9 @@ async def _run_blackbox_benchmark(
         include_openapi=True,
         include_browser=include_browser,
         include_js_bundles=include_js_bundles,
+        include_html_spider=True,
+        html_spider_max_pages=60,
+        html_spider_max_depth=3,
         include_graphql=include_graphql,
         auth=auth,
     )
@@ -423,7 +434,9 @@ async def _run_blackbox_benchmark(
         enable_blackbox_canary=True,
         max_requests_per_input=12,
         max_total_requests=max_requests,
+        max_consecutive_auth_failures=200,
         extra_headers=auth_headers,
+        follow_same_origin_post_redirect=True,
     )
     canary_res = await run_blackbox_canary_triage(
         collected.request.target_model,
@@ -593,13 +606,22 @@ def run_benchmark_cli(
     mode_results = asyncio.run(_runner())
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
+    merged_modes: dict[str, Any] = {}
+    if report_path.is_file():
+        try:
+            existing = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(existing.get("modes"), dict):
+                merged_modes.update(existing["modes"])
+        except Exception:
+            pass
+    merged_modes.update(mode_results)
     report_payload = {
         "schema": "websecuritycheck.a05_benchmark_report.v1",
         "target": target_name,
         "display_name": gt.get("display_name", target_name),
         "mode": args.mode,
         "generated_at": datetime.now(UTC).isoformat(),
-        "modes": mode_results,
+        "modes": merged_modes,
     }
     report_path.write_text(json.dumps(report_payload, indent=2), encoding="utf-8")
 

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
@@ -18,6 +17,7 @@ from websecuritycheck.domain.analysis_models import (
 )
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import EndpointDefinition, EndpointId
+from websecuritycheck.policy.redaction import redact_headers, redact_text
 
 if TYPE_CHECKING:
     from .runner import CanaryProbeClient
@@ -34,30 +34,6 @@ DEFAULT_DESTRUCTIVE_PATH_TOKENS: tuple[str, ...] = (
     "/cancel",
 )
 
-_SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-        "x-auth-token",
-        "x-access-token",
-        "x-csrf-token",
-        "x-xsrf-token",
-    }
-)
-
-_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
-_BASIC_AUTH_RE = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{6,}")
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b")
-_URL_USERINFO_RE = re.compile(r"(https?://)([^/\s@]+@)")
-_COOKIE_KV_RE = re.compile(
-    r"(?i)(?:^|(?<=[\s?&;,]))"
-    r"([A-Za-z0-9_-]*(?:session|session_id|sessionid|sid|jwt|token|auth|api_key|apikey|secret|password|passwd))"
-    r"=([^\s;,&\"']+)"
-)
-
 
 class CanaryStopReason(StrEnum):
     """Terminal reason why a blackbox canary triage run or target check stopped."""
@@ -71,36 +47,6 @@ class CanaryStopReason(StrEnum):
     UNSAFE_METHOD_SKIPPED = "UNSAFE_METHOD_SKIPPED"
 
 
-def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    """Return a copy of HTTP headers with credential/session values replaced by [REDACTED]."""
-    out: dict[str, str] = {}
-    for k, v in headers.items():
-        key = str(k)
-        val = str(v)
-        low = key.casefold().strip()
-        if low in _SENSITIVE_HEADER_NAMES or any(
-            tok in low for tok in ("token", "secret", "auth", "cookie", "session", "api-key")
-        ):
-            out[key] = "[REDACTED]"
-        else:
-            out[key] = redact_text(val, max_chars=300)
-    return out
-
-
-def redact_text(text: str, *, max_chars: int = 500) -> str:
-    """Scrub bearer/Basic tokens, JWTs, URL userinfo, and secret key-value pairs."""
-    if not text:
-        return ""
-    cleaned = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", text)
-    cleaned = _BASIC_AUTH_RE.sub("Basic [REDACTED]", cleaned)
-    cleaned = _JWT_RE.sub("[REDACTED_JWT]", cleaned)
-    cleaned = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", cleaned)
-    cleaned = _COOKIE_KV_RE.sub(r"\1=[REDACTED]", cleaned)
-    if len(cleaned) > max_chars:
-        return cleaned[:max_chars] + "...[truncated]"
-    return cleaned
-
-
 class CanaryConfig(StrictModel):
     """Bounded, opt-in configuration for blackbox lightweight canary triage."""
 
@@ -109,9 +55,11 @@ class CanaryConfig(StrictModel):
     max_requests_per_input: int = Field(default=5, ge=1, le=20)
     timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
     allow_unsafe_methods: bool = False
-    max_consecutive_auth_failures: int = Field(default=3, ge=1, le=10)
+    max_consecutive_auth_failures: int = Field(default=3, ge=1, le=500)
     destructive_path_tokens: tuple[str, ...] = DEFAULT_DESTRUCTIVE_PATH_TOKENS
     extra_headers: dict[str, str] = Field(default_factory=dict)
+    default_form_fields: dict[str, str] = Field(default_factory=dict)
+    follow_same_origin_post_redirect: bool = False
 
     @field_validator("extra_headers")
     @classmethod
