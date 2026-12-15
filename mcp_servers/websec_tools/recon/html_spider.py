@@ -6,7 +6,6 @@ import re
 from collections import deque
 from collections.abc import Mapping
 from html.parser import HTMLParser
-import re
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
@@ -134,10 +133,23 @@ async def crawl_html_surface(
     discovered_forms: list[dict[str, Any]] = []
     seen_forms: set[tuple[str, str, tuple[str, ...]]] = set()
 
+    clean_headers: dict[str, str] = {}
+    cookie_jar = httpx.Cookies()
+    cookie_domain = root_parts.hostname or ""
+    for k, v in (headers or {}).items():
+        if k.casefold() == "cookie":
+            for part in v.split(";"):
+                name, sep, val = part.strip().partition("=")
+                if sep and name.strip():
+                    cookie_jar.set(name.strip(), val.strip(), domain=cookie_domain)
+        else:
+            clean_headers[k] = v
+
     client_kwargs: dict[str, Any] = {
         "timeout": float(timeout_seconds),
         "follow_redirects": True,
-        "headers": dict(headers or {}),
+        "headers": clean_headers,
+        "cookies": cookie_jar,
     }
     if transport is not None:
         client_kwargs["transport"] = transport

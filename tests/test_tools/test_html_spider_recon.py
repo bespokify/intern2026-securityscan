@@ -81,3 +81,43 @@ def test_html_spider_respects_max_pages_limit() -> None:
         )
     )
     assert res["data"]["pages_visited"] == 3
+
+
+def test_html_spider_preserves_cookie_header_across_same_origin_redirects() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        cookie = request.headers.get("cookie", "")
+        if "connect.sid=valid_sid" not in cookie:
+            if request.url.path != "/login":
+                return httpx.Response(302, headers={"Location": "/login"})
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                text='<form method="POST" action="/login"><input name="username"></form>',
+            )
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"Location": "/learn"})
+        if request.url.path == "/learn":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                text='<a href="/app/usersearch">Search</a>',
+            )
+        if request.url.path == "/app/usersearch":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                text='<form method="POST" action="/app/usersearch"><input name="login"></form>',
+            )
+        return httpx.Response(404)
+
+    res = asyncio.run(
+        crawl_html_surface(
+            "https://dvna.test/",
+            headers={"Cookie": "connect.sid=valid_sid"},
+            max_pages=10,
+            max_depth=2,
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    forms = res["data"]["forms"]
+    assert any(f["path"] == "/app/usersearch" and "login" in f["inputs"] for f in forms)
