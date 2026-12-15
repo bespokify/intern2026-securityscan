@@ -1,0 +1,27 @@
+id: safe-code-eval-check
+
+info:
+  name: Safe Code Evaluation Verification Template
+  author: websecuritycheck
+  severity: high
+  description: Non-destructive offline-allowlisted template checking whether a benign arithmetic expression is evaluated dynamically without executing OS commands.
+  tags: safe,http,code-eval,verification
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}137*73"
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        name: arithmetic-evaluated
+        part: body
+        words:
+          - "10001"
+      - type: word
+        name: raw-expression-absent
+        part: body
+        negative: true
+        words:
+          - "137*73"

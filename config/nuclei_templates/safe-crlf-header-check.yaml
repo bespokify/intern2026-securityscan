@@ -1,0 +1,21 @@
+id: safe-crlf-header-check
+
+info:
+  name: Safe CRLF Header Injection Verification Template
+  author: websecuritycheck
+  severity: medium
+  description: Non-destructive offline-allowlisted template checking whether encoded CRLF injects a benign canary response header.
+  tags: safe,http,crlf,verification
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}%0d%0aX-WebSec-CRLF-Check:%20wsc-crlf-ok"
+
+    matchers-condition: and
+    matchers:
+      - type: regex
+        name: injected-canary-header
+        part: header
+        regex:
+          - "(?im)^X-WebSec-CRLF-Check:\\s*wsc-crlf-ok\\s*$"

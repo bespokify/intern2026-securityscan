@@ -1,0 +1,142 @@
+schema_version: "0.1.0"
+tactic_id: "TACTIC-CRLF-001"
+name: "crlf_testing"
+mode: "GUIDED_AGENT"
+
+scope:
+  vulnerability: "CRLF_INJECTION"
+  supported_input_locations:
+    - "QUERY"
+    - "HEADER"
+    - "PATH"
+  limitations:
+    - "Non-destructive offline-allowlisted Nuclei template verification for CRLF header injection only"
+    - "Excludes response smuggling, session fixation, cache poisoning, and interactsh/OOB callbacks"
+
+references:
+  - "WSTG-v42-INPV-15"
+  - "docs/CAPABILITY_CONTRACTS.md"
+  - "docs/TACTIC_SCHEMA_SPEC.md"
+
+required_context:
+  - name: "target_url"
+    source: "M1.EndpointDefinition"
+    required: true
+    description: "Authorized target URL in scope with candidate parameter"
+  - name: "input_candidate"
+    source: "M2.InputCandidate"
+    required: true
+    description: "Candidate input parameter routed into an HTTP response header or redirect"
+  - name: "hypothesis"
+    source: "M2.Hypothesis"
+    required: true
+    description: "CRLF_INJECTION hypothesis context and confidence"
+  - name: "execution_policy"
+    source: "M1.ExecutionPolicy"
+    required: true
+    description: "Authorized scope and active check policy"
+  - name: "auth_ref"
+    source: "M1.AssessmentConfig.auth_references"
+    required: false
+    description: "Opaque credential reference resolved inside Adapter if needed"
+
+capabilities:
+  - id: "HTTP_REQUEST"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#2-http_request"
+    role: "required"
+  - id: "CVE_SAFE_CHECK"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#6-cve_safe_check"
+    role: "required"
+
+safety_rules:
+  - "Only execute offline-approved template tpl-safe-crlf-header-check"
+  - "Never inject Set-Cookie, Location hijack, or cache-poisoning headers"
+  - "Use risk_profile=LOW and bounded max_requests/timeout_seconds"
+  - "CONFIRMED requires matched response header proof with verified=true and redacted evidence_refs"
+
+steps:
+  - id: "preflight"
+    goal: "Verify authorization, policy permission, and offline CRLF template availability"
+    recommended_capability: null
+    guidance: >-
+      Verify authorized scope, ExecutionPolicy permission, and that tpl-safe-crlf-header-check
+      is present in the offline allowlist before sending requests.
+    next_options:
+      - when: "policy_denied"
+        action: "POLICY_BLOCKED"
+        reason: "Target is out of scope or active checks are denied by ExecutionPolicy"
+      - when: "no_approved_template"
+        action: "UNSUPPORTED"
+        reason: "Offline CRLF template is unavailable in allowlist"
+      - when: "ready"
+        action: "baseline"
+        reason: "Proceed to baseline HTTP reachability check"
+
+  - id: "baseline"
+    goal: "Confirm target reachability and ensure canary header is absent in baseline"
+    recommended_capability: "HTTP_REQUEST"
+    guidance: >-
+      Call HTTP_REQUEST (1-2 samples) to verify the target responds cleanly and does not already
+      emit the canary header.
+    suggested_inputs:
+      sample_count: 2
+      timeout_seconds: 15
+    next_options:
+      - when: "tool_error"
+        action: "ERROR"
+        reason: "Transport or timeout error during baseline check"
+      - when: "not_ready_or_blocked"
+        action: "INCONCLUSIVE"
+        reason: "Auth failure, rate limit, or WAF blocked baseline request"
+      - when: "baseline_ready"
+        action: "safe_crlf_template_check"
+        reason: "Target reachable; proceed to allowlisted Nuclei CRLF check"
+
+  - id: "safe_crlf_template_check"
+    goal: "Run allowlisted offline Nuclei CRLF header check under LOW risk profile"
+    recommended_capability: "CVE_SAFE_CHECK"
+    guidance: >-
+      Invoke CVE_SAFE_CHECK with template_allowlist_refs=['tpl-safe-crlf-header-check'].
+    suggested_inputs:
+      risk_profile: "LOW"
+      max_requests: 10
+      timeout_seconds: 30
+    next_options:
+      - when: "template_matched_with_proof"
+        action: "finalize"
+        reason: "Allowlisted CRLF template matched response header; verify proof invariants"
+      - when: "not_detected"
+        action: "finalize"
+        reason: "Allowlisted CRLF template completed cleanly with no match"
+      - when: "interrupted_or_error"
+        action: "INCONCLUSIVE"
+        reason: "Rate limit, auth barrier, or template error prevented verification"
+
+  - id: "finalize"
+    goal: "Evaluate CRLF template proof and evidence invariants"
+    recommended_capability: null
+    guidance: >-
+      Confirm only when matched_template_ids includes safe-crlf-header-check, proof verified=true,
+      and redacted evidence_refs are attached.
+    next_options:
+      - when: "verified_template_proof"
+        action: "CONFIRMED"
+        reason: "Allowlisted CRLF template matched with verified proof and redacted evidence"
+      - when: "missing_evidence_or_ambiguous"
+        action: "INCONCLUSIVE"
+        reason: "Template match lacked verified proof or redacted evidence"
+      - when: "completed_without_match"
+        action: "NOT_CONFIRMED"
+        reason: "Allowlisted CRLF template completed cleanly without matching"
+
+outcomes:
+  - "CONFIRMED"
+  - "NOT_CONFIRMED"
+  - "INCONCLUSIVE"
+  - "ERROR"
+  - "UNSUPPORTED"
+  - "POLICY_BLOCKED"
+
+confirmation_rules:
+  - "Static sink or canary signal alone is insufficient for CONFIRMED"
+  - "CONFIRMED requires safe-crlf-header-check match with verified=true and redacted evidence_refs"

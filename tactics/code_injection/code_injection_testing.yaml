@@ -1,0 +1,142 @@
+schema_version: "0.1.0"
+tactic_id: "TACTIC-CODE-INJ-001"
+name: "code_injection_testing"
+mode: "GUIDED_AGENT"
+
+scope:
+  vulnerability: "CODE_INJECTION"
+  supported_input_locations:
+    - "QUERY"
+    - "FORM"
+    - "JSON_BODY"
+  limitations:
+    - "Non-destructive offline-allowlisted arithmetic evaluation verification only"
+    - "Strictly forbids OS command execution, filesystem writes, network callbacks, or DoS payloads"
+
+references:
+  - "WSTG-v42-INPV-11"
+  - "docs/CAPABILITY_CONTRACTS.md"
+  - "docs/TACTIC_SCHEMA_SPEC.md"
+
+required_context:
+  - name: "target_url"
+    source: "M1.EndpointDefinition"
+    required: true
+    description: "Authorized target URL in scope with candidate parameter"
+  - name: "input_candidate"
+    source: "M2.InputCandidate"
+    required: true
+    description: "Candidate input parameter reaching a dynamic code evaluation sink"
+  - name: "hypothesis"
+    source: "M2.Hypothesis"
+    required: true
+    description: "CODE_INJECTION hypothesis context and confidence"
+  - name: "execution_policy"
+    source: "M1.ExecutionPolicy"
+    required: true
+    description: "Authorized scope and active check policy"
+  - name: "auth_ref"
+    source: "M1.AssessmentConfig.auth_references"
+    required: false
+    description: "Opaque credential reference resolved inside Adapter if needed"
+
+capabilities:
+  - id: "HTTP_REQUEST"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#2-http_request"
+    role: "required"
+  - id: "CVE_SAFE_CHECK"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#6-cve_safe_check"
+    role: "required"
+
+safety_rules:
+  - "Only execute offline-approved template tpl-safe-code-eval-check"
+  - "Never execute OS commands, read local files, or trigger outbound interactsh/OOB traffic"
+  - "Use risk_profile=LOW and bounded max_requests/timeout_seconds"
+  - "CONFIRMED requires benign arithmetic evaluation proof with verified=true and redacted evidence_refs"
+
+steps:
+  - id: "preflight"
+    goal: "Verify authorization, policy permission, and offline code-eval template availability"
+    recommended_capability: null
+    guidance: >-
+      Verify authorized scope, ExecutionPolicy permission, and that tpl-safe-code-eval-check
+      is present in the offline allowlist before sending requests.
+    next_options:
+      - when: "policy_denied"
+        action: "POLICY_BLOCKED"
+        reason: "Target is out of scope or active checks are denied by ExecutionPolicy"
+      - when: "no_approved_template"
+        action: "UNSUPPORTED"
+        reason: "Offline code evaluation template is unavailable in allowlist"
+      - when: "ready"
+        action: "baseline"
+        reason: "Proceed to baseline HTTP reachability check"
+
+  - id: "baseline"
+    goal: "Confirm target reachability and verify baseline does not contain arithmetic marker"
+    recommended_capability: "HTTP_REQUEST"
+    guidance: >-
+      Call HTTP_REQUEST (1-2 samples) to verify the target responds cleanly and does not already
+      contain the evaluation marker.
+    suggested_inputs:
+      sample_count: 2
+      timeout_seconds: 15
+    next_options:
+      - when: "tool_error"
+        action: "ERROR"
+        reason: "Transport or timeout error during baseline check"
+      - when: "not_ready_or_blocked"
+        action: "INCONCLUSIVE"
+        reason: "Auth failure, rate limit, or WAF blocked baseline request"
+      - when: "baseline_ready"
+        action: "safe_code_eval_template_check"
+        reason: "Target reachable; proceed to allowlisted Nuclei code evaluation check"
+
+  - id: "safe_code_eval_template_check"
+    goal: "Run allowlisted offline Nuclei benign arithmetic evaluation check under LOW risk profile"
+    recommended_capability: "CVE_SAFE_CHECK"
+    guidance: >-
+      Invoke CVE_SAFE_CHECK with template_allowlist_refs=['tpl-safe-code-eval-check'].
+    suggested_inputs:
+      risk_profile: "LOW"
+      max_requests: 10
+      timeout_seconds: 30
+    next_options:
+      - when: "template_matched_with_proof"
+        action: "finalize"
+        reason: "Allowlisted code-eval template matched; verify proof invariants"
+      - when: "not_detected"
+        action: "finalize"
+        reason: "Allowlisted code-eval template completed cleanly with no match"
+      - when: "interrupted_or_error"
+        action: "INCONCLUSIVE"
+        reason: "Rate limit, auth barrier, or template error prevented verification"
+
+  - id: "finalize"
+    goal: "Evaluate code-eval template proof and evidence invariants"
+    recommended_capability: null
+    guidance: >-
+      Confirm only when matched_template_ids includes safe-code-eval-check, proof verified=true,
+      and redacted evidence_refs are attached.
+    next_options:
+      - when: "verified_template_proof"
+        action: "CONFIRMED"
+        reason: "Allowlisted code-eval template matched with verified proof and redacted evidence"
+      - when: "missing_evidence_or_ambiguous"
+        action: "INCONCLUSIVE"
+        reason: "Template match lacked verified proof or redacted evidence"
+      - when: "completed_without_match"
+        action: "NOT_CONFIRMED"
+        reason: "Allowlisted code-eval template completed cleanly without matching"
+
+outcomes:
+  - "CONFIRMED"
+  - "NOT_CONFIRMED"
+  - "INCONCLUSIVE"
+  - "ERROR"
+  - "UNSUPPORTED"
+  - "POLICY_BLOCKED"
+
+confirmation_rules:
+  - "Static sink alone is insufficient for CONFIRMED"
+  - "CONFIRMED requires safe-code-eval-check match with verified=true and redacted evidence_refs"
