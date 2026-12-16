@@ -34,9 +34,12 @@ sys.path.insert(0, str(REPO_ROOT / "tests" / "test_tactic_planning"))
 
 from test_tactic_planning._factories import (  # noqa: E402
     WSTG_DIR,
+    enabled_safe_http_policy,
     enabled_xss_policy,
     reference_tactic_document,
+    safe_http_tactic_document,
     valid_plan_draft,
+    valid_safe_http_plan_draft,
     xss_tactic_document,
 )
 
@@ -84,11 +87,10 @@ from websecuritycheck.validation.resolvers import (  # noqa: E402
     ResolvedAuthContext,
 )
 
-#: Unvalidated categories that still go in the report for manual review. Only
-#: the two A05 categories added in this round; the rest are out of scope here.
-REVIEW_CATEGORIES = frozenset(
-    {VulnerabilityCategory.CODE_INJECTION, VulnerabilityCategory.CRLF_INJECTION}
-)
+#: Unvalidated categories that still go in the report for manual review. The
+#: SAFE_HTTP vertical now executes CODE/SSTI/CRLF/NoSQL, so none remain here;
+#: OS command and LDAP injection stay out of scope (no validator wired).
+REVIEW_CATEGORIES: frozenset = frozenset()
 
 LAB_URL = "http://localhost:4101"
 LAB_SOURCE = REPO_ROOT / "test-targets" / "a05-labs" / "express-lab"
@@ -126,9 +128,19 @@ def _deterministic_xss_draft() -> TestPlanDraft:
     )
 
 
+#: Categories confirmed by the code-owned SAFE_HTTP_VERIFY single-step probe
+#: (no external tool, no LLM): one arithmetic/operator/CRLF probe per category.
+SAFE_HTTP_CATEGORIES: list[tuple[VulnerabilityCategory, str]] = [
+    (VulnerabilityCategory.CODE_INJECTION, "Code Injection"),
+    (VulnerabilityCategory.SSTI, "SSTI"),
+    (VulnerabilityCategory.CRLF_INJECTION, "CRLF Injection"),
+    (VulnerabilityCategory.NOSQL_INJECTION, "NoSQL Injection"),
+]
+
+
 def _categories() -> list[dict]:
     """Per-category wiring: author, safety policy, and the deterministic draft."""
-    return [
+    categories = [
         {
             "category": VulnerabilityCategory.SQL_INJECTION,
             "label": "SQL Injection",
@@ -146,6 +158,18 @@ def _categories() -> list[dict]:
             "tool": "dalfox",
         },
     ]
+    # SAFE_HTTP_VERIFY vertical: code owns the probe payloads, so the
+    # deterministic planner is faithful and no LLM/tool is needed.
+    for category, label in SAFE_HTTP_CATEGORIES:
+        categories.append({
+            "category": category,
+            "label": label,
+            "author": FakeTacticAuthor(safe_http_tactic_document(category)),
+            "policy": enabled_safe_http_policy(),
+            "det_draft": valid_safe_http_plan_draft(category),
+            "tool": "safe-http-verify",
+        })
+    return categories
 
 
 def _pending_entry(hypothesis, envelope, request, *, status: str, reason: str) -> dict:
