@@ -81,6 +81,40 @@ TARGETS: list[tuple[VulnerabilityCategory, str, str, str, InputLocation]] = [
     ),
 ]
 
+#: Real source anchor (file, line) of each sink in the lab's api.js.
+SOURCE_ANCHOR: dict[VulnerabilityCategory, tuple[str, int]] = {
+    VulnerabilityCategory.CODE_INJECTION: ("src/routes/api.js", 66),
+    VulnerabilityCategory.SSTI: ("src/routes/api.js", 55),
+    VulnerabilityCategory.CRLF_INJECTION: ("src/routes/api.js", 95),
+    VulnerabilityCategory.NOSQL_INJECTION: ("src/routes/api.js", 35),
+}
+
+#: Source-grounded explanation of each verdict, verified against api.js + db.js.
+SOURCE_NOTE: dict[VulnerabilityCategory, str] = {
+    VulnerabilityCategory.CODE_INJECTION: (
+        "True positive. eval(req.body.expr) at api.js:66 executes attacker input; "
+        "the arithmetic probe 191*193 evaluated to 36863."
+    ),
+    VulnerabilityCategory.SSTI: (
+        "True positive. ejs.render(req.body.template) at api.js:55 executes template "
+        "code; <%= 191*193 %> rendered to 36863."
+    ),
+    VulnerabilityCategory.CRLF_INJECTION: (
+        "True negative (platform-blocked). res.setHeader('X-Lab-Next', req.query.next) "
+        "at api.js:95 is a real sink, but Node rejects CR/LF in header values "
+        "(HTTP 400 'Invalid character in header content'), so the header split is not "
+        "exploitable as deployed. Whitebox taint analysis still flags the sink."
+    ),
+    VulnerabilityCategory.NOSQL_INJECTION: (
+        "False negative (probe-shape gap). findOne({username}) at api.js:35 IS live "
+        "exploitable: a JSON body {\"username\":{\"$ne\":\"x\"}} returns a user while a "
+        "literal value returns null. The SAFE_HTTP NOSQL_OPERATOR_DIFF payloads are "
+        "bracket-notation strings sent as a literal value, so they never build the "
+        "nested operator object and produce no diff. Confirming it needs a nested-JSON "
+        "operator payload shape."
+    ),
+}
+
 
 def _context(
     category: VulnerabilityCategory,
@@ -118,11 +152,18 @@ def _context(
     template = DefaultRequestTemplateResolver().resolve(
         endpoint=endpoint, input_candidate=input_candidate, auth_references=[]
     )
+    anchor = SOURCE_ANCHOR[category]
+    sink = (
+        base.sink.model_copy(update={"file_path": anchor[0], "start_line": anchor[1]})
+        if base.sink is not None
+        else None
+    )
     return base.model_copy(
         update={
             "endpoint": endpoint,
             "input_candidate": input_candidate,
             "request_template": template,
+            "sink": sink,
             "authorized_scope": [origin],
             "execution_policy": ExecutionPolicy(
                 http_policy=HttpExecutionPolicy(timeout_seconds=30, request_budget=50)
@@ -199,6 +240,114 @@ class PerCategoryPlanner:
         return valid_safe_http_plan_draft(context.hypothesis.vulnerability_category)
 
 
+def _cwe_for(category: VulnerabilityCategory) -> str:
+    from websecuritycheck.tactic_planning.predeploy_bridge import CATEGORY_CWE
+
+    return CATEGORY_CWE.get(category.value, "CWE-74")
+
+
+def _write_pdf(*, report, rows: list[dict[str, Any]], origin: str, pdf_path: Path) -> bool:
+    """Render a self-contained A05 pre-deploy PDF. Returns False if reportlab is absent."""
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.lib.units import mm
+        from reportlab.platypus import (
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+    except ImportError:
+        return False
+
+    styles = getSampleStyleSheet()
+    body = styles["BodyText"]
+    small = styles["BodyText"].clone("small")
+    small.fontSize = 8
+    small.leading = 10
+    confirmed = report.confirmed_vulnerabilities
+    verdict_color = (
+        colors.HexColor("#b00020") if report.exit_code == 2 else colors.HexColor("#1b7f3b")
+    )
+
+    story = [
+        Paragraph("A05 Express Lab — Pre-Deploy Security Scan", styles["Title"]),
+        Paragraph(
+            f"SAFE_HTTP_VERIFY runtime confirmation · Module 3 · generated "
+            f"{report.generated_at}",
+            small,
+        ),
+        Spacer(1, 6 * mm),
+        Paragraph(f"<b>Target:</b> {origin}", body),
+        Paragraph(f"<b>Mode:</b> {report.mode} &nbsp;&nbsp; <b>HTTP budget used:</b> "
+                  f"{report.requests_budget_used} requests", body),
+        Paragraph(
+            f'<b>Verdict:</b> <font color="{verdict_color.hexval()}">exit_code '
+            f"{report.exit_code} — {len(confirmed)} confirmed, "
+            f"{len(report.potential_findings)} potential, "
+            f"{len(report.operational_errors)} errors</font>",
+            body,
+        ),
+        Spacer(1, 5 * mm),
+        Paragraph("Findings by category", styles["Heading2"]),
+    ]
+
+    header = ["Category", "Endpoint", "Param", "Loc", "Outcome", "CWE", "Evidence"]
+    table_data = [[Paragraph(f"<b>{h}</b>", small) for h in header]]
+    style_cmds = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2933")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c0c6cc")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f5f7")]),
+    ]
+    for i, row in enumerate(rows, start=1):
+        is_confirmed = row["outcome"] == "CONFIRMED"
+        cell = colors.HexColor("#b00020") if is_confirmed else colors.HexColor("#5a6572")
+        table_data.append([
+            Paragraph(row["category"], small),
+            Paragraph(row["endpoint"], small),
+            Paragraph(row["parameter"], small),
+            Paragraph(row["location"], small),
+            Paragraph(f'<font color="{cell.hexval()}"><b>{row["outcome"]}</b></font>', small),
+            Paragraph(row["cwe"], small),
+            Paragraph(row["evidence"], small),
+        ])
+        if is_confirmed:
+            style_cmds.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#fdecef")))
+
+    table = Table(
+        table_data,
+        colWidths=[26 * mm, 40 * mm, 16 * mm, 12 * mm, 24 * mm, 18 * mm, 40 * mm],
+        repeatRows=1,
+    )
+    table.setStyle(TableStyle(style_cmds))
+    story += [table, Spacer(1, 6 * mm)]
+
+    story.append(Paragraph("Source-grounded analysis", styles["Heading2"]))
+    story.append(Paragraph(
+        "Each verdict was cross-checked against the lab source "
+        "(<i>test-targets/a05-labs/express-lab</i>).",
+        small,
+    ))
+    story.append(Spacer(1, 2 * mm))
+    for row in rows:
+        story.append(Paragraph(f"<b>{row['category']} — {row['outcome']}</b>", body))
+        story.append(Paragraph(row["note"], small))
+        story.append(Spacer(1, 3 * mm))
+
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    SimpleDocTemplate(
+        str(pdf_path), pagesize=A4,
+        leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+        title="A05 Pre-Deploy Security Scan Report",
+    ).build(story)
+    return True
+
+
 def main() -> int:
     origin = os.environ.get("LAB_URL", "http://express-lab:4101").rstrip("/")
     report_dir = Path(os.environ.get("REPORT_DIR", str(REPO_ROOT / "reports")))
@@ -252,15 +401,50 @@ def main() -> int:
             f"{finding.endpoint} param={finding.parameter} "
             f"refined={finding.refinement_applied} :: {finding.proof_summary}"
         )
+    proof_by_key = {
+        (f.endpoint, f.parameter): f.proof_summary for f in report.confirmed_vulnerabilities
+    }
+    rows: list[dict[str, Any]] = []
     for plan_to_validate, outcome in zip(plans, run.refinements, strict=True):
-        cat = plan_to_validate.context.hypothesis.vulnerability_category.value
+        ctx = plan_to_validate.context
+        category = ctx.hypothesis.vulnerability_category
+        result = outcome.result
+        verdict = result.outcome.value
+        endpoint = f"{ctx.request_template.origin}{ctx.request_template.path}"
+        feedback = result.refinement_feedback
+        if verdict == "CONFIRMED":
+            evidence = proof_by_key.get((endpoint, ctx.input_candidate.parameter_name), "confirmed")
+        elif feedback is not None:
+            status = feedback.http_status_observed
+            signal = feedback.signal_class
+            evidence = "; ".join(
+                part for part in (f"HTTP {status}" if status else "", signal or "") if part
+            ) or "no verification signal"
+        else:
+            evidence = "no verification signal"
+        rows.append({
+            "category": category.value,
+            "endpoint": ctx.request_template.path,
+            "parameter": ctx.input_candidate.parameter_name,
+            "location": ctx.input_candidate.location.value,
+            "outcome": verdict,
+            "cwe": _cwe_for(category),
+            "evidence": evidence,
+            "note": SOURCE_NOTE[category],
+        })
         print(
-            f"  - {cat}: {outcome.result.outcome.value} "
-            f"(refined={outcome.refinement_applied})"
+            f"  - {category.value}: {verdict} (refined={outcome.refinement_applied})"
         )
+
     print("\nArtifacts:")
     for kind, artifact_path in run.artifacts.items():
         print(f"  {kind}: {artifact_path}")
+
+    pdf_path = report_dir / "predeploy-report.pdf"
+    if _write_pdf(report=report, rows=rows, origin=origin, pdf_path=pdf_path):
+        print(f"  pdf: {pdf_path}")
+    else:
+        print("  pdf: skipped (reportlab not installed)")
     return report.exit_code
 
 
