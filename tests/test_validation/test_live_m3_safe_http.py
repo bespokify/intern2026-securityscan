@@ -203,3 +203,162 @@ async def test_live_m3_crlf_and_negative_clean() -> None:
     res_neg = await executor.execute_handoff(handoff_neg)
     print(f"[LIVE M3 CRLF NEG] outcome={res_neg.outcome}")
     assert res_neg.outcome == ValidationOutcome.NOT_CONFIRMED
+
+
+@LIVE_M3_REQUIRED
+@async_test
+async def test_live_m3_cmdi_confirmed_and_negative_clean() -> None:
+    origin = _lab_origin()
+    executor, auth_ref = _build_executor(origin)
+
+    handoff_pos = {
+        "plan": {
+            "plan_id": "LIVE-CMDI-001",
+            "hypothesis_ref": "HYP-LIVE-CMDI-001",
+            "execution_limits": {"aggregate_max_requests": 20},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "safe_cmdi_verify",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "dependencies": [],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND"],
+                    "max_requests": 6,
+                    "capability_arguments": {
+                        "verify_mode": "CMD_ECHO_CANARY",
+                        "payload_candidates": ["localhost; echo $((137*73))"],
+                        "expected_marker": "10001",
+                        "risk_profile": "LOW",
+                    },
+                }
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": f"{origin}/api/v1/ping?host=localhost", "method": "GET"},
+            "input": {"parameter": "host", "location": InputLocation.QUERY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_pos = await executor.execute_handoff(handoff_pos)
+    print(f"\n[LIVE M3 CMDI] outcome={res_pos.outcome}, proofs={len(res_pos.proofs)}")
+    assert res_pos.outcome == ValidationOutcome.CONFIRMED
+    assert len(res_pos.proofs) == 1
+
+    handoff_neg = {
+        **handoff_pos,
+        "plan": {**handoff_pos["plan"], "plan_id": "LIVE-CMDI-NEG-001"},
+        "resolved_target": {
+            "endpoint": {"url": f"{origin}/api/v1/grep?flag=hello", "method": "GET"},
+            "input": {"parameter": "flag", "location": InputLocation.QUERY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_neg = await executor.execute_handoff(handoff_neg)
+    print(f"[LIVE M3 CMDI NEG (execFile)] outcome={res_neg.outcome}")
+    assert res_neg.outcome == ValidationOutcome.NOT_CONFIRMED
+
+
+@LIVE_M3_REQUIRED
+@async_test
+async def test_live_m3_ssti_confirmed_and_negative_clean() -> None:
+    origin = _lab_origin()
+    executor, auth_ref = _build_executor(origin)
+
+    handoff_pos = {
+        "plan": {
+            "plan_id": "LIVE-SSTI-001",
+            "hypothesis_ref": "HYP-LIVE-SSTI-001",
+            "execution_limits": {"aggregate_max_requests": 20},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "safe_ssti_verify",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "dependencies": [],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND"],
+                    "max_requests": 6,
+                    "capability_arguments": {
+                        "verify_mode": "SSTI_ARITHMETIC",
+                        "payload_candidates": ["<%= 137*73 %>", "{{137*73}}"],
+                        "expected_marker": "10001",
+                        "risk_profile": "LOW",
+                    },
+                }
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": f"{origin}/api/v1/render", "method": "POST"},
+            "input": {"parameter": "template", "location": InputLocation.JSON_BODY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_pos = await executor.execute_handoff(handoff_pos)
+    print(f"\n[LIVE M3 SSTI] outcome={res_pos.outcome}, proofs={len(res_pos.proofs)}")
+    assert res_pos.outcome == ValidationOutcome.CONFIRMED
+    assert len(res_pos.proofs) == 1
+
+    handoff_neg = {
+        **handoff_pos,
+        "plan": {**handoff_pos["plan"], "plan_id": "LIVE-SSTI-NEG-001"},
+        "resolved_target": {
+            "endpoint": {"url": f"{origin}/api/v1/safe/render", "method": "POST"},
+            "input": {"parameter": "template", "location": InputLocation.JSON_BODY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_neg = await executor.execute_handoff(handoff_neg)
+    print(f"[LIVE M3 SSTI NEG] outcome={res_neg.outcome}")
+    assert res_neg.outcome == ValidationOutcome.NOT_CONFIRMED
+
+
+@LIVE_M3_REQUIRED
+@async_test
+async def test_live_m3_nosqli_on_python_lab_and_negative_clean() -> None:
+    host = os.getenv("WEBSEC_LAB_HOST", "127.0.0.1").strip()
+    py_origin = os.getenv("LIVE_M3_PYTHON_LAB_ORIGIN", f"http://{host}:4102").rstrip("/")
+    executor, auth_ref = _build_executor(py_origin)
+
+    handoff_pos = {
+        "plan": {
+            "plan_id": "LIVE-NOSQLI-001",
+            "hypothesis_ref": "HYP-LIVE-NOSQLI-001",
+            "execution_limits": {"aggregate_max_requests": 20},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "safe_nosqli_verify",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "dependencies": [],
+                    "stop_conditions": ["VERIFIED_PROOF_FOUND"],
+                    "max_requests": 6,
+                    "capability_arguments": {
+                        "verify_mode": "NOSQL_OPERATOR_DIFF",
+                        "payload_candidates": ['{"$ne": "__websec_never__"}'],
+                        "risk_profile": "LOW",
+                    },
+                }
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": f"{py_origin}/vuln/nosqli", "method": "POST"},
+            "input": {"parameter": "username", "location": InputLocation.JSON_BODY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_pos = await executor.execute_handoff(handoff_pos)
+    print(f"\n[LIVE M3 NOSQLI] outcome={res_pos.outcome}, proofs={len(res_pos.proofs)}")
+    assert res_pos.outcome == ValidationOutcome.CONFIRMED
+    assert len(res_pos.proofs) == 1
+
+    handoff_neg = {
+        **handoff_pos,
+        "plan": {**handoff_pos["plan"], "plan_id": "LIVE-NOSQLI-NEG-001"},
+        "resolved_target": {
+            "endpoint": {"url": f"{py_origin}/safe/nosqli", "method": "POST"},
+            "input": {"parameter": "username", "location": InputLocation.JSON_BODY.value},
+            "auth_ref": auth_ref,
+        },
+    }
+    res_neg = await executor.execute_handoff(handoff_neg)
+    print(f"[LIVE M3 NOSQLI NEG] outcome={res_neg.outcome}")
+    assert res_neg.outcome == ValidationOutcome.NOT_CONFIRMED
