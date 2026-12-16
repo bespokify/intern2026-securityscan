@@ -1,0 +1,212 @@
+{
+  "schema": "websecuritycheck.a05_lab_ground_truth.v2",
+  "targets": {
+    "express-lab": {
+      "port": 4101,
+      "source_subdir": "test-targets/a05-labs/express-lab",
+      "auth_headers": {
+        "Authorization": "Bearer lab-demo-token"
+      },
+      "whitebox_must_detect": [
+        {
+          "method": "GET",
+          "path": "/api/v1/products",
+          "parameter": "q",
+          "injection_subtype": "SQL_INJECTION"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/users/find",
+          "parameter": "username",
+          "injection_subtype": "NOSQL_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/ping",
+          "parameter": "host",
+          "injection_subtype": "OS_COMMAND_INJECTION"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/render",
+          "parameter": "template",
+          "injection_subtype": "SSTI"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/calc",
+          "parameter": "expr",
+          "injection_subtype": "CODE_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/search",
+          "parameter": "q",
+          "injection_subtype": "XSS"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/admin/audit",
+          "parameter": "q",
+          "injection_subtype": "SQL_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/redirect",
+          "parameter": "next",
+          "injection_subtype": "CRLF_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/grep",
+          "parameter": "flag",
+          "injection_subtype": "OS_COMMAND_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/ldap",
+          "parameter": "user",
+          "injection_subtype": "LDAP_INJECTION"
+        }
+      ],
+      "blackbox_must_detect": [
+        {
+          "method": "GET",
+          "path": "/api/v1/products",
+          "parameter": "q",
+          "vulnerability_category": "SQL_INJECTION"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/users/find",
+          "parameter": "username",
+          "vulnerability_category": "NOSQL_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/search",
+          "parameter": "q",
+          "vulnerability_category": "XSS"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/admin/audit",
+          "parameter": "q",
+          "vulnerability_category": "SQL_INJECTION"
+        }
+      ],
+      "must_not_detect": [
+        { "method": "GET", "path": "/api/v1/safe/products" },
+        { "method": "POST", "path": "/api/v1/safe/users" },
+        { "method": "POST", "path": "/api/v1/safe/render" },
+        { "method": "GET", "path": "/api/v1/safe/search" },
+        { "method": "GET", "path": "/api/v1/safe/json" },
+        { "method": "GET", "path": "/api/v1/safe/redirect" },
+        { "method": "GET", "path": "/api/v1/safe/grep" },
+        { "method": "GET", "path": "/api/v1/safe/ldap" }
+      ]
+    },
+    "python-lab": {
+      "port": 4102,
+      "source_subdir": "test-targets/a05-labs/python-lab",
+      "auth_headers": {},
+      "whitebox_must_detect": [
+        {
+          "method": "GET",
+          "path": "/v1/vuln/sqli",
+          "parameter": "q",
+          "injection_subtype": "SQL_INJECTION"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/vuln/nosqli",
+          "parameter": "username",
+          "injection_subtype": "NOSQL_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/cmdi",
+          "parameter": "host",
+          "injection_subtype": "OS_COMMAND_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/ssti",
+          "parameter": "tpl",
+          "injection_subtype": "SSTI"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/xpath",
+          "parameter": "uid",
+          "injection_subtype": "XPATH_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/eval",
+          "parameter": "expr",
+          "injection_subtype": "CODE_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/xss",
+          "parameter": "name",
+          "injection_subtype": "XSS"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/crlf",
+          "parameter": "next",
+          "injection_subtype": "CRLF_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/arg",
+          "parameter": "flag",
+          "injection_subtype": "OS_COMMAND_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/ldap",
+          "parameter": "user",
+          "injection_subtype": "LDAP_INJECTION"
+        }
+      ],
+      "blackbox_must_detect": [
+        {
+          "method": "GET",
+          "path": "/v1/vuln/sqli",
+          "parameter": "q",
+          "vulnerability_category": "SQL_INJECTION"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/vuln/nosqli",
+          "parameter": "username",
+          "vulnerability_category": "NOSQL_INJECTION"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/ssti",
+          "parameter": "tpl",
+          "vulnerability_category": "SSTI"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/vuln/xss",
+          "parameter": "name",
+          "vulnerability_category": "XSS"
+        }
+      ],
+      "must_not_detect": [
+        { "method": "GET", "path": "/v1/safe/sqli" },
+        { "method": "GET", "path": "/v1/safe/cmdi" },
+        { "method": "GET", "path": "/v1/safe/xss" },
+        { "method": "POST", "path": "/v1/safe/jobs" },
+        { "method": "GET", "path": "/v1/safe/crlf" },
+        { "method": "GET", "path": "/v1/safe/arg" },
+        { "method": "GET", "path": "/v1/safe/ldap" }
+      ]
+    }
+  }
+}

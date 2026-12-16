@@ -1,5 +1,6 @@
-# Secrets
+# Secrets & Environments
 .env
+.env.*
 *.pem
 *.key
 
@@ -7,9 +8,18 @@
 *.db
 *.sqlite3
 
-# Reports produced by a local run
+# Tactic registry runtime state (Stage A publishes here; not committed)
+.websec/
+
+# Transient reports from a local run (the reports/Week* deliverables are kept)
 report.json
 *.sarif
+*.sarif.json
+source_to_plan_report.html
+/lab_a05_report.*
+reports/lab_a05_report_e2e.*
+reports/predeploy-report*.json
+reports/predeploy-report*.html
 
 # Python
 __pycache__/
@@ -19,6 +29,10 @@ build/
 dist/
 .venv/
 venv/
+# Semgrep has no Windows build, so the live M1->M2 capture runs from a
+# separate interpreter inside WSL.
+.venv-wsl/
+*.manifest.json
 
 # Tooling caches
 .pytest_cache/
@@ -28,6 +42,17 @@ venv/
 .coverage
 htmlcov/
 
+# Node.js / Frontend / Cloudflare Workers
+node_modules/
+.wrangler/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+docs/
 # Editors / OS
 .idea/
 .vscode/

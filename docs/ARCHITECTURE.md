@@ -1,6 +1,6 @@
 # WebSecurityCheck SDK — Architecture
 
-**Version** 0.1 · **Status** init — folder skeleton only, no implementation yet
+**Version** 0.1 · **Status** the `headers` check runs end to end
 **Owner** Duc Dang
 
 This file is the map between the turn diagram and the code. Every module in
@@ -100,9 +100,20 @@ WebSecuritySDK/
 │   ├── __init__.py              exports SecurityChecker, CheckResult, Finding
 │   ├── checker.py          L1   public API, typed check methods
 │   ├── config.py                model, scope, limits, server list
+│   ├── domain/                  canonical SDK/Module 2 domain models & enums
+│   ├── recon/                   Module 1 recon mapping -> Evidence, Observations, TargetModel
+│   ├── analysis/                Module 2 deterministic injection analysis (7 domain subpackages)
+│   │   ├── opengrep_adapter/    snapshot hashing, offline ruleset/scope validation, LocalOpengrepAdapter
+│   │   ├── inputs/              InputCandidate normalization, state accumulator, extractors
+│   │   ├── route_binding/       Tree-sitter JS/TS & Python AST route-to-handler binding
+│   │   ├── ast_taint/           intra-procedural JS/TS & Python backward def-use taint tracer
+│   │   ├── sinks/               9-tier CWE/SinkKind classifier, redaction, trace parser, AST enrichment
+│   │   ├── cve/                 A05 scope policy, seed catalog provider, version interval matcher
+│   │   ├── correlation/         6-stage deterministic evidence correlation, trust policy, packaging
+│   │   └── data/                cve_seed_catalog.json
 │   ├── checks/             L2   one Check definition per check
 │   │   ├── base.py              Check model + REGISTRY
-│   │   └── headers.py  tls.py  cookies.py  cors.py
+│   │   └── headers.py  tls.py  cookies.py  cors.py  surface.py
 │   ├── engine/                  the agent runtime
 │   │   ├── runner.py            builds and drives the Agent for one check
 │   │   ├── models.py            "provider:model-id" -> a Strands model
@@ -120,14 +131,49 @@ WebSecuritySDK/
 │   ├── results/                 CheckResult, Finding, ErrorInfo (public)
 │   ├── telemetry/               spans + hook events -> result.trace
 │   └── skills/                  SKILL.md folders, one per check
-├── mcp_servers/websec_tools/  L6  our reference server (partner's role)
+├── mcp_servers/websec_tools/  L6  constrained security tool server
 │   ├── server.py                MCP tool definitions
-│   └── probes.py                the passive network probes
+│   ├── probes.py                HTTP, TLS and CORS probes
+│   ├── errors.py                stable tool errors and safe redaction
+│   ├── recon/                   reconnaissance tool implementations
+│   │   ├── browser.py           Playwright browser exploration adapter
+│   │   ├── nmap.py              host/service discovery
+│   │   ├── openapi.py           API specification parsing
+│   │   ├── whatweb.py           technology fingerprinting
+│   │   └── zap.py               Spider and passive analysis
+│   └── analysis/                deterministic source inspection & Opengrep wrapper
+│       ├── opengrep.py          bounded CLI execution (--taint-intrafile, --dataflow-traces)
+│       └── source.py            inspect_source_tree, read_source_file, search_source
 ├── examples/
-│   ├── probe_target.py          investigate any site through MCP, no model
+│   ├── probe_target.py          direct L6 recon verification, no MCP or model
+│   ├── analyze_source.py        direct L6 source/Opengrep check helper
 │   └── run_check.py             full agent run, needs model credentials
 └── tests/
 ```
+
+The Module 2 deterministic analysis layer (`src/websecuritycheck/analysis/`) follows
+a strict acyclic dependency hierarchy: leaf extractors and tracers (`opengrep_adapter/`,
+`inputs/`, `cve/`, `ast_taint/`) feed `sinks/` and `route_binding/`, which in turn feed
+the 6-stage `correlation/` pipeline (`correlate_evidence`, `acorrelate_evidence`,
+`build_correlation_envelope`). Top-level `analysis/__init__.py` and each subpackage's
+`__init__.py` re-export stable symbols without crossing into `engine/` or LLM hypothesis
+generation.
+
+The Layer 6 MCP package is organized as `recon/` (network/web integrations)
+and `analysis/` (deterministic source tools). It exposes the four analysis
+tools `inspect_source_tree`, `read_source_file`, `search_source`, and
+`analyze_source`. These tools return repository-relative facts only; they do
+not decide exploitability, generate payloads, or produce vulnerability
+verdicts. Source-content exposure is stricter than the policy used for files
+Opengrep may inspect, and sensitive finding content is redacted.
+
+Opengrep is an external executable configured on the MCP host with
+`WEBSEC_OPENGREP_PATH` and `WEBSEC_OPENGREP_RULESET` (defaults `opengrep` and
+`p/default`; Module 2 `LocalOpengrepAdapter` enforces explicit local ruleset paths in
+strict offline mode). Callers cannot supply rules, commands, executable paths, or
+environment variables. The wrapper uses fixed argv (`--json`, `--taint-intrafile`,
+`--dataflow-traces`), bounded output, a global timeout, sanitized environment, and
+temporary files outside the repository.
 
 Only `checker.py` and `results/` are public. Everything else is internal.
 
@@ -188,7 +234,16 @@ result.
 
 ### 5.3 Tool errors
 
-An MCP `isError` result whose text begins with a stable code.
+An MCP `isError` result whose text **contains** a stable code as its first
+word after any framework prefix.
+
+> **Amended 2026-10-20, needs the partner's confirmation.** This said "begins
+> with a stable code" until the first live server run. The MCP SDK prefixes
+> every tool error with `Error executing tool <name>: `, including a
+> deliberate `ToolError` whose message the server chose, so the code can
+> never be first on the wire. `policy/errors.code_of()` finds the first
+> declared code anywhere in the text; an undeclared `E_*` spelling is
+> reported as `E_INTERNAL` rather than guessed at.
 
 | Code | Meaning | Retry? |
 |---|---|---|
@@ -199,6 +254,12 @@ An MCP `isError` result whose text begins with a stable code.
 | `E_REDIRECT_LOOP` | more than 5 redirects | no |
 | `E_HTTP` | other transport-level HTTP error | yes |
 | `E_INTERNAL` | bug in the tool | no |
+| `E_INVALID_ARGUMENT` | constrained tool argument is invalid | no |
+| `E_TOOL_UNAVAILABLE` | external executable or daemon is unavailable | yes |
+| `E_TOOL_FAILED` | external tool exited unsuccessfully | yes |
+| `E_PARSE` | deterministic tool output could not be parsed | no |
+| `E_UNSUPPORTED_INPUT` | input format or feature is unsupported | no |
+| `E_SCOPE` | redirect or browser request is outside the authorized boundary | no |
 | `E_SERVER_UNAVAILABLE` | MCP server did not start (raised by the SDK) | yes |
 | `E_TOOL_MISSING` | a check declares a tool no server provides (SDK) | no |
 
@@ -206,19 +267,61 @@ A non-2xx HTTP status is **not** an error — it is data, in `data.status`.
 
 ### 5.4 Behaviour
 
-Every tool is passive and read-only: one ordinary HTTP request, or one TLS
-handshake. No payloads, no fuzzing, no authentication, no writes.
+Baseline probes are passive and read-only: ordinary HTTP requests or a TLS
+handshake. L6 recon extensions are constrained implementations of Nmap,
+traditional ZAP Spider, ZAP Passive Scan, WhatWeb and an OpenAPI parser. They
+do not perform active vulnerability scanning, fuzzing, exploitation or writes.
 
-### 5.5 Result schema
+L6 validates target syntax, tool arguments, subprocess argv, timeouts and
+output limits. Scope authorization and assessment policy remain policy-layer
+concerns, while `src/websecuritycheck/recon/` deterministically maps validated
+L6 results into evidence, observations, canonical endpoints, technologies and
+TargetModel. This layer does not choose tools, call an LLM, or decide whether
+recon is complete.
+
+`examples/probe_target.py` is a direct Layer 6 manual-verification utility.
+It calls the Python implementations directly and bypasses the L5
+scope/authorization layer. It is intended only for direct testing against
+targets the operator is authorized to assess. It is not an MCP tool and does
+not add orchestration to `server.py`.
+
+### 5.5 L6 tool catalog
+
+The four baseline tools are frozen in v0.1. The six recon tools are additive
+L6 extensions. Adding or changing a tool name, required argument, output data
+schema or stable error code is a cross-layer contract change and must be
+synchronized with the Layer 5 MCP client.
+
+| Tool | Implementation | Semantic mapping |
+|---|---|---|
+| `probe_http` | HTTP | `HTTP_METADATA`, `ENDPOINT`, `EVIDENCE_CAPTURE` |
+| `get_response_headers` | HTTP | `HTTP_METADATA`, `SECURITY_CONTROL` |
+| `get_cookies` | HTTP | `AUTHENTICATION`, `SECURITY_CONTROL` |
+| `get_tls_info` | TLS | `SECURITY_CONTROL` |
+| `get_cors_policy` | HTTP | `SECURITY_CONTROL` |
+| `discover_hosts` | Nmap host discovery | `NETWORK_HOST` |
+| `discover_services` | Nmap service profiles | `NETWORK_HOST`, `NETWORK_SERVICE` |
+| `crawl_web` | ZAP traditional Spider | `ENDPOINT` |
+| `passive_web_analysis` | ZAP Passive Scan | `SECURITY_SIGNAL` |
+| `fingerprint_web` | WhatWeb | `TECHNOLOGY` |
+| `parse_api_spec` | Internal OpenAPI parser | `ENDPOINT` |
+| `explore_browser` | Playwright browser adapter | `ENDPOINT`, `BROWSER_BEHAVIOR`, `EVIDENCE_CAPTURE` |
+
+### 5.6 Result schema
+
+Implemented in `results/models.py`.
 
 ```python
-class Finding(BaseModel):
-    id: str              # stable across runs, so runs can be diffed
-    title: str
-    severity: Literal["info", "low", "medium", "high", "critical"]
+class FindingDraft(BaseModel):     # what the MODEL fills, extra="forbid"
+    title: str           # what is wrong AND what it exposes, in one line
     location: str        # URL, header name, cookie name ...
     evidence: str        # quoted from a tool result in THIS run
-    remediation: str
+    source_tool: str     # which tool the evidence came from, "" if unattributed
+                         # no `remediation`: this SDK reports, it does not advise
+                         # no `severity`:    one response cannot rate a risk
+
+class Finding(FindingDraft):       # what the DEVELOPER gets
+    id: str              # stable across runs, so runs can be diffed
     tool_refs: list[str] # trace step ids this finding rests on
 
 class ErrorInfo(BaseModel):
@@ -226,6 +329,7 @@ class ErrorInfo(BaseModel):
     message: str
     tool: str | None
     code: str | None     # E_TIMEOUT, ...
+    step_ref: str | None # the trace step it came from, when it came from one
 
 class CheckResult(BaseModel):
     check: str
@@ -233,9 +337,24 @@ class CheckResult(BaseModel):
     status: Literal["passed", "issues_found", "failed", "partial"]
     findings: list[Finding]
     errors: list[ErrorInfo]
-    diff: RunDiff | None     # new / fixed / unchanged since the last run
+    diff: RunDiff | None     # new / fixed / unchanged / unverified
     trace: list[TraceStep]
+    run_id: str
+    started_at: datetime | None
+    finished_at: datetime | None
 ```
+
+**Why `id` and `tool_refs` are not in the draft.** The model fills the draft,
+and neither field is something a model can produce: an id has to be identical
+across two runs or the diff is noise, and trace step ids are assigned by the
+harness after the fact. `Finding.from_draft()` adds both. Design rule 6 is
+enforced the same way — `CheckOutput` has no `status` field and forbids extra
+keys, so the model has no way to express one.
+
+**`RunDiff.unverified`.** A finding that was present last run and could not be
+re-checked this run, because the tool that would have found it failed, is not
+a finding that was *fixed*. Without that bucket the diff reports a failure as
+an improvement.
 
 | findings | errors | status |
 |---|---|---|
@@ -247,6 +366,10 @@ class CheckResult(BaseModel):
 ---
 
 ## 6. Scope policy
+
+CIDR/IP matching is currently frozen at the existing scope-guard behavior:
+bare network targets use containment, while HTTP(S) targets use the URL rules
+below. It is intentionally not part of the current policy-schema redesign.
 
 Scope is required at construction. There is no default and no "scan anything"
 mode.

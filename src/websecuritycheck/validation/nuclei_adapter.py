@@ -1,0 +1,192 @@
+"""Module 3 CVE_SAFE_CHECK adapter wrapping offline-allowlisted Layer 6 Nuclei."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
+
+from mcp_servers.websec_tools.errors import ToolError
+from mcp_servers.websec_tools.validation import nuclei as l6_nuclei
+from websecuritycheck.domain.models import ExecutionPolicy
+
+from ._policy import (
+    check_scope_and_policy,
+    effective_timeout_seconds,
+    execution_status_for_tool_error,
+    record_artifact_manifests,
+)
+from .models import (
+    CapabilityExecutionStatus,
+    CveSafeCheckCapabilityInput,
+    CveSafeCheckCapabilityOutput,
+    DetectionStatus,
+    HttpRequestCapabilityOutput,
+    RiskProfile,
+    TemplateProof,
+)
+from .resolvers import (
+    InMemoryRequestMaterializer,
+    RequestMaterializerProtocol,
+    resolve_template_allowlist_from_materializer,
+)
+from .verifier import verify_cve_safe_check_proofs
+
+L6CheckCveFn = Callable[..., Awaitable[dict[str, Any]]]
+
+
+class NucleiCveAdapter:
+    """SDK adapter executing ``CVE_SAFE_CHECK`` via Layer 6 ``nuclei.check_cve_nuclei``."""
+
+    def __init__(
+        self,
+        *,
+        authorized_scope: Sequence[str] | None = None,
+        policy: ExecutionPolicy | None = None,
+        materializer: RequestMaterializerProtocol | None = None,
+        check_fn: L6CheckCveFn | None = None,
+    ) -> None:
+        self._scope = list(authorized_scope) if authorized_scope is not None else None
+        self._policy = policy
+        self._materializer = materializer or InMemoryRequestMaterializer()
+        self._check_fn = check_fn or l6_nuclei.check_cve_nuclei
+
+    @property
+    def materializer(self) -> RequestMaterializerProtocol:
+        return self._materializer
+
+    def _check_preconditions(self, request: CveSafeCheckCapabilityInput) -> str | None:
+        policy_err = check_scope_and_policy(
+            request.target_url,
+            authorized_scope=self._scope,
+            policy=self._policy,
+            tool_ids=("nuclei", "check_cve_nuclei"),
+        )
+        if policy_err is not None:
+            return policy_err
+        if request.risk_profile != RiskProfile.LOW:
+            return "E_INVALID_ARGUMENT"
+        if not request.template_allowlist_refs:
+            return "E_UNSUPPORTED_INPUT"
+        return None
+
+    async def execute(
+        self,
+        request: CveSafeCheckCapabilityInput,
+        *,
+        baseline: HttpRequestCapabilityOutput | None = None,
+    ) -> CveSafeCheckCapabilityOutput:
+        """Execute offline-allowlisted Nuclei templates and verify template proofs."""
+
+        pre_err = self._check_preconditions(request)
+        if pre_err is not None:
+            return CveSafeCheckCapabilityOutput(
+                execution_status=CapabilityExecutionStatus.FAILED,
+                detection_status=DetectionStatus.INCONCLUSIVE,
+                error_code=pre_err,
+            )
+
+        template_paths, allowlist_root = resolve_template_allowlist_from_materializer(
+            self._materializer, request.template_allowlist_refs
+        )
+        if not template_paths:
+            return CveSafeCheckCapabilityOutput(
+                execution_status=CapabilityExecutionStatus.FAILED,
+                detection_status=DetectionStatus.INCONCLUSIVE,
+                error_code="E_UNSUPPORTED_INPUT",
+            )
+
+        materialized = self._materializer.resolve_request(auth_ref=request.auth_ref)
+        effective_timeout = effective_timeout_seconds(request.timeout_seconds, self._policy)
+
+        try:
+            envelope_res = await self._check_fn(
+                request.target_url,
+                template_paths,
+                cve_id=request.cve_id,
+                technology_name=request.technology_name,
+                technology_version=request.technology_version,
+                timeout_seconds=effective_timeout,
+                max_requests=request.max_requests,
+                risk_profile=request.risk_profile.value,
+                headers=materialized.headers or None,
+                cookies=materialized.cookies or None,
+                allowlist_root=allowlist_root,
+            )
+        except ToolError as exc:
+            return CveSafeCheckCapabilityOutput(
+                execution_status=execution_status_for_tool_error(exc),
+                detection_status=DetectionStatus.INCONCLUSIVE,
+                error_code=exc.code,
+            )
+
+        data = envelope_res.get("data") or {}
+        artifact_refs = record_artifact_manifests(
+            self._materializer, data.get("artifact_manifests")
+        )
+
+        anomalies_present = (
+            not bool(data.get("target_stable", True))
+            or bool(data.get("auth_failure_detected", False))
+            or bool(data.get("rate_limited", False))
+            or bool(data.get("waf_or_filter_detected", False))
+        )
+        error_code: str | None = None
+        if data.get("auth_failure_detected"):
+            error_code = "E_AUTH_EXPIRED"
+        elif data.get("rate_limited"):
+            error_code = "E_RATE_LIMITED"
+        elif data.get("waf_or_filter_detected"):
+            error_code = "E_WAF_BLOCKED"
+        elif data.get("target_stable") is False:
+            error_code = "E_TARGET_UNSTABLE"
+
+        executed_ids = {
+            str(item).strip()
+            for item in (data.get("executed_template_ids") or [])
+            if str(item).strip()
+        }
+        matched_ids = [
+            str(item).strip()
+            for item in (data.get("matched_template_ids") or [])
+            if str(item).strip()
+        ]
+        matcher_names = [
+            str(item).strip() for item in (data.get("matcher_names") or []) if str(item).strip()
+        ]
+
+        candidate_proofs: list[TemplateProof] = []
+        for finding in data.get("findings") or []:
+            tpl_id = str(finding.get("template_id") or "").strip()
+            if not tpl_id:
+                continue
+            finding_cves = finding.get("cve_ids") or []
+            resolved_cve = request.cve_id or (str(finding_cves[0]) if finding_cves else None)
+            candidate_proofs.append(
+                TemplateProof(
+                    template_id=tpl_id,
+                    verification_method="nuclei_allowlisted_template_match",
+                    cve_id=resolved_cve,
+                    matcher_name=finding.get("matcher_name"),
+                    matched_at=finding.get("matched_at"),
+                    evidence_refs=list(artifact_refs),
+                    redacted_evidence_summary=finding.get("redacted_evidence_summary"),
+                    verified=False,
+                )
+            )
+
+        raw_output = CveSafeCheckCapabilityOutput(
+            execution_status=CapabilityExecutionStatus.COMPLETED,
+            detection_status=DetectionStatus.NOT_DETECTED,
+            matched_template_ids=matched_ids,
+            matcher_names=matcher_names,
+            proofs=candidate_proofs,
+            artifact_refs=artifact_refs,
+            error_code=error_code,
+        )
+        return verify_cve_safe_check_proofs(
+            raw_output,
+            allowed_template_ids=executed_ids,
+            baseline=baseline,
+            candidate_proofs=candidate_proofs,
+            anomalies_present=anomalies_present,
+        )

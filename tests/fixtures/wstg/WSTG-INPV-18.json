@@ -1,0 +1,11 @@
+{
+  "requested_id": "WSTG-INPV-18",
+  "returned_id": "WSTG-v42-INPV-18",
+  "wstg_version": "v42",
+  "content": "# Testing for Server-Side Template Injection\n\n|ID          |\n|------------|\n|WSTG-INPV-18|\n\n## Summary\n\nServer-side template injection (SSTI) occurs when unvalidated input is embedded into a server-side template and evaluated by the template engine. Non-destructive verification sends a benign arithmetic template expression and checks whether the computed result, absent from the baseline, appears in the response while the raw expression does not.\n\n## Test Objectives\n\n- Detect template-injection sinks by evaluating a benign arithmetic expression.\n- Identify the template engine from the syntax that evaluates.\n\n## How to Test\n\nSend a baseline request, then a probe containing a benign arithmetic template expression whose product is distinctive. A confirmed finding requires the evaluated marker to appear only in the probe response and the raw expression to be absent.\n",
+  "truncated": false,
+  "warnings": [],
+  "source_uri": "test-fixture://WSTG-INPV-18",
+  "license": "CC BY-SA 4.0",
+  "attribution": "OWASP Web Security Testing Guide v4.2 (CC BY-SA 4.0)"
+}

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Báo cáo Tuần 10 — Đóng gói &amp; phân phối sản phẩm</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #1f2933; line-height: 1.5;
+         font-size: 13px; margin: 0; }
+  h1 { font-size: 22px; margin: 0 0 2px; color: #0b2e4f; }
+  .sub { color: #5a6572; font-size: 12px; margin: 0 0 14px; }
+  h2 { font-size: 15px; color: #0b2e4f; border-bottom: 2px solid #e3e8ee;
+       padding-bottom: 3px; margin: 18px 0 8px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; color: #1b4b7a; }
+  p { margin: 5px 0; }
+  ul { margin: 5px 0 5px 0; padding-left: 20px; }
+  li { margin: 3px 0; }
+  code { background: #f1f4f7; padding: 1px 5px; border-radius: 3px;
+         font-family: Consolas, monospace; font-size: 12px; }
+  pre { background: #0f1b29; color: #e8eef5; padding: 10px 12px; border-radius: 6px;
+        font-family: Consolas, monospace; font-size: 11.5px; overflow-x: auto; margin: 6px 0; }
+  .box { background: #f7f9fb; border: 1px solid #e3e8ee; border-left: 3px solid #1b7f3b;
+         border-radius: 4px; padding: 8px 12px; margin: 8px 0; }
+  .note { border-left-color: #b8860b; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12px; }
+  th, td { border: 1px solid #d5dce3; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #1f2933; color: #fff; }
+  tr:nth-child(even) td { background: #f7f9fb; }
+  .pill { display: inline-block; background: #e8f3ec; color: #1b7f3b; border-radius: 10px;
+          padding: 1px 8px; font-size: 11px; font-weight: 600; }
+  .muted { color: #5a6572; }
+  footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #e3e8ee;
+           color: #8a94a0; font-size: 11px; }
+</style>
+</head>
+<body>
+
+<h1>Đóng gói &amp; phân phối sản phẩm</h1>
+<p class="sub">Báo cáo Tuần 10 · WebSecurityCheck — A05 Injection Vertical · chỉ trình bày ý tưởng chính</p>
+
+<h2>1. Mục tiêu</h2>
+<p>Biến bộ công cụ quét bảo mật (SDK + 4 binary ngoài) thành một sản phẩm mà
+<b>người khác dùng được ngay</b> — không cần tải mã nguồn, không cần cài tay cả ngày
+những công cụ nhạy cảm phiên bản. Tiêu chí: <span class="pill">một lệnh <code>docker run</code> ra báo cáo</span>.</p>
+
+<h2>2. Ý tưởng cốt lõi: hai lớp</h2>
+<table>
+  <tr><th>Lớp</th><th>Là gì</th><th>Giải quyết điều gì</th></tr>
+  <tr>
+    <td><b>Docker image</b><br>(đóng gói)</td>
+    <td>Gói toàn bộ runtime vào một image self-contained.</td>
+    <td>Người dùng không phải cài gì; môi trường giống hệt nhau mọi nơi.</td>
+  </tr>
+  <tr>
+    <td><b>GitHub Action</b><br>(phân phối)</td>
+    <td>CI tự động build image và đẩy lên registry khi ra phiên bản.</td>
+    <td>Không build tay; ai cũng <code>docker pull</code> được bản chuẩn.</td>
+  </tr>
+</table>
+
+<h2>3. Lớp 1 — Docker image "chạy một lệnh"</h2>
+<p>Một image <code>websec-injection</code> bao trọn mọi thứ pipeline cần (<code>deploy/e2e/Dockerfile</code>):</p>
+<ul>
+  <li><b>Mã SDK</b> + toàn bộ dependency Python (bake sẵn vào <code>/app</code>).</li>
+  <li><b>4 công cụ ngoài, ghim phiên bản như một "hợp đồng"</b>:
+      opengrep 2.1.0 (phân tích taint tĩnh – M2), sqlmap 1.10.12 &amp; dalfox 2.13.1
+      (xác thực động – M3), Chromium (render PDF).</li>
+  <li><b>Điểm vào là CLI thật</b>: <code>python -m websecuritycheck scan …</code> — người dùng
+      chỉ mount <b>mã nguồn của họ</b> và thư mục kết quả, phần còn lại image lo.</li>
+</ul>
+<p>Vì sao ghim phiên bản: các công cụ này đổi cờ dòng lệnh giữa các bản
+(ví dụ dalfox v3 đổi tên cờ làm hỏng bước XSS). Ghim phiên bản = kết quả tái lập được,
+không "máy tôi chạy được máy anh thì không".</p>
+<p class="muted">Kết quả xuất ra: báo cáo <b>HTML + PDF</b>, kèm JSON/SARIF và mã thoát (exit code)
+để cắm vào cổng CI.</p>
+
+<h2>4. Lớp 2 — GitHub Action tự động build &amp; publish</h2>
+<p>Workflow <code>.github/workflows/publish-image.yml</code> tự động hoá việc phát hành:</p>
+<ul>
+  <li><b>Kích hoạt khi</b>: phát hành một GitHub Release, hoặc bấm chạy tay (có thể gắn tag tuỳ chọn).</li>
+  <li><b>Build</b> image từ Dockerfile rồi <b>push lên GHCR</b> (GitHub Container Registry):
+      <code>ghcr.io/&lt;owner&gt;/websec-injection</code>.</li>
+  <li><b>Xác thực bằng <code>GITHUB_TOKEN</code> có sẵn</b> — không phải tạo secret/PAT thủ công.</li>
+  <li><b>Gắn tag tự động</b> theo semver (<code>1.2.3</code>, <code>1.2</code>) + <code>latest</code>,
+      nhờ <code>docker/metadata-action</code>.</li>
+  <li><b>Tăng tốc bằng cache của Actions</b> (<code>cache-from/to: type=gha</code>) — lần build sau nhanh hơn.</li>
+  <li><b>Smoke test</b>: sau khi push, chạy <code>docker run &lt;image&gt; --help</code> để chắc image khởi động được.</li>
+</ul>
+<div class="box">Lợi ích: mỗi lần ra phiên bản, bản image chuẩn tự xuất hiện trên registry —
+người dùng chỉ việc <code>docker pull</code>, không ai phải build tay.</div>
+
+<h2>5. Luồng người dùng cuối</h2>
+<pre>docker run --network &lt;net&gt; \
+  -v /đường/dẫn/mã-nguồn:/src:ro -v $PWD/out:/out \
+  ghcr.io/&lt;owner&gt;/websec-injection \
+  scan --target http://app:port --source /src \
+       --header "Authorization: Bearer ..." --report /out/report.html</pre>
+<p>→ chạy M1 (recon) → M2 (taint tĩnh) → M3 (xác thực động) cho cả 6 nhóm lỗi
+(SQLi, XSS, Code Injection, SSTI, CRLF, NoSQL) và xuất <b>HTML + PDF</b>. Không cần tải mã nguồn SDK.</p>
+
+<h2>6. Điều kiện &amp; lưu ý khi trình bày</h2>
+<ul>
+  <li><code>--source</code> phải là một <b>git repo</b> (opengrep cần git để lấy provenance).</li>
+  <li>Đường chạy dùng LLM cần <code>OPENAI_API_KEY</code> cấp lúc chạy; hoặc dùng
+      <code>--deterministic</code> (không cần key, nhưng SQLi sẽ không tự suy hint).</li>
+  <li>Gói GHCR mới mặc định <b>private</b> — chỉnh sang <b>public</b> một lần để ai cũng pull được.</li>
+  <li><code>scan</code> gửi traffic chủ động → chỉ quét mục tiêu được phép, giữ trong <code>--scope</code>.</li>
+</ul>
+
+<h2>7. Trạng thái hiện tại</h2>
+<table>
+  <tr><th>Hạng mục</th><th>Trạng thái</th></tr>
+  <tr><td>Dockerfile + CLI <code>scan</code> xuất HTML/PDF</td><td>✅ Đã có, chạy được</td></tr>
+  <tr><td>CLI phủ đủ 6 nhóm lỗi (thêm SAFE_HTTP: Code/SSTI/CRLF/NoSQL)</td><td>✅ Đã wire tuần này</td></tr>
+  <tr><td>GitHub Action build + push GHCR</td><td>✅ Đã có workflow</td></tr>
+  <tr><td>Phát hành image chính thức lên GHCR</td><td>⏳ Chạy Release/push một lần</td></tr>
+</table>
+
+<footer>WebSecurityCheck · A05 Injection Vertical · Báo cáo Tuần 10 — Đóng gói &amp; phân phối.</footer>
+
+</body>
+</html>

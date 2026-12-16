@@ -1,0 +1,206 @@
+"""Offline unit and security contract tests for Layer 6 Dalfox XSS tool."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from functools import wraps
+from pathlib import Path
+
+import pytest
+
+from mcp_servers.websec_tools import server
+from mcp_servers.websec_tools.errors import ToolError
+from mcp_servers.websec_tools.validation import dalfox
+
+
+def async_test(function):
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        return asyncio.run(function(*args, **kwargs))
+
+    return wrapper
+
+
+@async_test
+async def test_detect_xss_query_runs_safe_argv_cleans_config_and_redacts_secrets():
+    captured_argv: list[str] = []
+    captured_cfg: dict = {}
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>hello</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        out_path = Path(argv[argv.index("-o") + 1])
+        cfg_path = Path(argv[argv.index("--config") + 1])
+        captured_cfg.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        poc = '<script>alert("wsc")</script>'
+        out_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "type": "V",
+                        "inject_type": "inHTML-URL",
+                        "poc": f"https://api.example.com/search?q={poc}",
+                        "method": "GET",
+                        "param": "q",
+                        "payload": poc,
+                        "cwe": "CWE-79",
+                        "severity": "High",
+                        "evidence": f"<div>{poc}</div>",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        return 0, b'{"type":"V","param":"q"}', b""
+
+    res = await dalfox.detect_xss(
+        "https://api.example.com/search?q=test",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        headers={"Authorization": "Bearer super-secret-jwt"},
+        cookies={"session": "secret-session-cookie"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+    )
+
+    assert "url" in captured_argv
+    assert "--skip-mining-all" in captured_argv
+    assert "--only-poc=v,r" in captured_argv
+    assert "--worker=1" in captured_argv
+    assert not any(flag in captured_argv for flag in dalfox.FORBIDDEN_FLAGS)
+    assert captured_argv[captured_argv.index("-p") + 1] == "q"
+    assert not Path(captured_argv[captured_argv.index("--config") + 1]).exists()
+    assert any("Authorization: Bearer" in h for h in captured_cfg.get("header", []))
+    assert "session=secret-session-cookie" in captured_cfg.get("cookie", "")
+
+    data = res["data"]
+    assert data["reflection_detected"] is True
+    assert "HTML_TEXT" in data["reflection_contexts"]
+    assert data["csp_observed"] is False
+    assert len(data["findings"]) == 1
+    assert data["findings"][0]["finding_type"] == "V"
+    manifest_text = data["artifact_manifests"][0]["content"]
+    assert data["artifact_manifests"][0]["redaction_applied"] is True
+    assert "super-secret-jwt" not in manifest_text
+    assert "secret-session-cookie" not in manifest_text
+
+
+@async_test
+async def test_detect_xss_form_passes_body_data():
+    captured_argv: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {},
+                "response_body_text": "",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        return 0, b"", b""
+
+    res = await dalfox.detect_xss(
+        "https://api.example.com/comment",
+        "comment",
+        parameter_location="FORM",
+        method="POST",
+        body="comment=hello",
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+    )
+
+    assert "--method" in captured_argv
+    assert "POST" in captured_argv
+    assert "--data" in captured_argv
+    assert res["data"]["findings"] == []
+
+
+@async_test
+async def test_detect_xss_header_location_uses_bounded_probe_with_csp():
+    canary_seen = ""
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        nonlocal canary_seen
+        headers = headers or {}
+        val = str(headers.get("X-Custom-Ref") or "")
+        if "wscx" in val and "<" not in val:
+            canary_seen = val
+            resp_body = f"<span>{val}</span>"
+        elif "<" in val:
+            resp_body = f"<span>{val}</span>"
+        else:
+            resp_body = "<span>clean</span>"
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Security-Policy": "default-src 'self'"},
+                "response_body_text": resp_body,
+            }
+        }
+
+    res = await dalfox.detect_xss(
+        "https://api.example.com/profile",
+        "X-Custom-Ref",
+        parameter_location="HEADER",
+        method="GET",
+        probe_fn=fake_probe,
+    )
+
+    data = res["data"]
+    assert "wscx" in canary_seen
+    assert data["reflection_detected"] is True
+    assert data["csp_observed"] is True
+    assert "<" in data["unencoded_chars"]
+    assert "HTML_TEXT" in data["reflection_contexts"]
+    assert len(data["findings"]) == 1
+
+
+@async_test
+async def test_detect_xss_rejects_forbidden_inputs_and_flags():
+    with pytest.raises(ToolError) as exc_risk:
+        await dalfox.detect_xss("https://api.example.com/s", "q", risk_profile="HIGH")
+    assert exc_risk.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError) as exc_loc:
+        await dalfox.detect_xss("https://api.example.com/s", "q", parameter_location="DOM")
+    assert exc_loc.value.code == "E_UNSUPPORTED_INPUT"
+
+    with pytest.raises(ToolError) as exc_param:
+        await dalfox.detect_xss("https://api.example.com/s", "q;rm -rf")
+    assert exc_param.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError) as exc_scheme:
+        await dalfox.detect_xss("ftp://api.example.com/s", "q")
+    assert exc_scheme.value.code == "E_INVALID_TARGET"
+
+    with pytest.raises(ToolError) as exc_flag:
+        dalfox._assert_safe_argv(["dalfox", "url", "https://api.example.com/s", "--blind=http://evil"])
+    assert exc_flag.value.code == "E_INVALID_ARGUMENT"
+
+
+def test_detect_xss_registered_in_server():
+    assert "detect_xss" in [tool.__name__ for tool in server.TOOLS]

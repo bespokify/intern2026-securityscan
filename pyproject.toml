@@ -14,17 +14,40 @@ dependencies = [
     "cryptography>=46",
     "pydantic>=2.11",
     "pyyaml>=6",
+    "tree-sitter>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
 ]
 
+[project.scripts]
+# `websec scan ...` — same entry as `python -m websecuritycheck`.
+websec = "websecuritycheck.__main__:main"
+
 [project.optional-dependencies]
+# The OpenAI provider. Bedrock needs nothing extra; engine/models.py imports
+# the OpenAI SDK only when a model string names it.
+openai = ["openai>=1.0"]
+# The explore_browser L6 tool drives a real Chromium through Playwright.
+# After installing, run `playwright install chromium` for the browser itself.
+browser = ["playwright>=1.40"]
+# Everything optional at once.
+all = ["openai>=1.0", "playwright>=1.40"]
 dev = ["pytest>=8", "ruff>=0.14"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/websecuritycheck"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "."]
+pythonpath = ["src", ".", "tests"]
 testpaths = ["tests"]
+markers = [
+    "live_tools: opt-in tests against an authorized lab target",
+    "live_nmap: isolated opt-in Nmap tests against an authorized lab target",
+    "live_agent: opt-in tests requiring an Agent model and credentials",
+    "live_m1_m2: opt-in WHITEBOX M1 to M2 tests against authorized lab targets",
+    "opengrep_cli: opt-in contracts requiring a local Opengrep executable",
+    "live_wstg: opt-in tests that fetch WSTG content from the official OWASP repo",
+]
 
 [tool.ruff]
 line-length = 100
@@ -32,3 +55,13 @@ src = ["src", "mcp_servers", "examples"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# The HTML/CSS report templates have long, unbreakable template lines and use a
+# few typographic glyphs (e.g. the sink marker) on purpose.
+"src/websecuritycheck/tactic_planning/stage_b/handoff.py" = ["E501"]
+"examples/lab_report.py" = ["E501", "RUF001"]
+
+[tool.ruff.lint.isort]
+# `_builders` is the test suite's own helper module, not a dependency.
+known-first-party = ["websecuritycheck", "mcp_servers", "_builders"]

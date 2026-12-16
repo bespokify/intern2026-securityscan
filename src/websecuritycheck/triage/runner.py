@@ -1,0 +1,493 @@
+"""Scope-guarded, budgeted, circuit-broken runner for Blackbox Canary Triage (Stage 7)."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Mapping, Sequence
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from websecuritycheck.domain.analysis_models import InputCandidate
+from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.models import EndpointDefinition, TargetModel
+from websecuritycheck.policy.scope_guard import ScopeEntry, in_scope, normalize_scope
+
+from .models import (
+    CanaryBaseline,
+    CanaryConfig,
+    CanaryDetector,
+    CanaryEvidence,
+    CanaryRunResult,
+    CanarySignalRecord,
+    CanarySkipDiagnostic,
+    CanaryStopReason,
+    redact_headers,
+    redact_text,
+)
+
+_SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
+_UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
+_PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
+
+
+class CanaryBudgetExhaustedError(RuntimeError):
+    """Raised internally when total or per-input request budget is exhausted."""
+
+
+class CanaryCircuitOpenError(RuntimeError):
+    """Raised internally when rate-limiting (429) or auth failure trips the circuit breaker."""
+
+    def __init__(self, reason: CanaryStopReason, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+class CanaryScopeViolationError(RuntimeError):
+    """Raised internally when a target URL falls outside authorized_scope."""
+
+
+class CanaryHttpResponse:
+    """In-memory HTTP response wrapper carrying redacted evidence."""
+
+    __slots__ = (
+        "body_length",
+        "body_sha256",
+        "body_text",
+        "evidence",
+        "headers",
+        "method",
+        "status_code",
+        "url",
+    )
+
+    def __init__(
+        self,
+        *,
+        method: str,
+        url: str,
+        status_code: int,
+        headers: dict[str, str],
+        body_text: str,
+        evidence: CanaryEvidence,
+    ) -> None:
+        self.method = method
+        self.url = url
+        self.status_code = status_code
+        self.headers = headers
+        self.body_text = body_text
+        self.body_length = len(body_text.encode("utf-8", errors="replace"))
+        self.body_sha256 = hashlib.sha256(body_text.encode("utf-8", errors="replace")).hexdigest()
+        self.evidence = evidence
+
+
+def is_safe_canary_target(
+    endpoint: EndpointDefinition,
+    config: CanaryConfig,
+) -> tuple[bool, str | None]:
+    """Return (allowed, skip_reason) enforcing safe HTTP methods and destructive path filters."""
+    method = endpoint.method.upper().strip()
+    if method in _UNSAFE_METHODS and not config.allow_unsafe_methods:
+        return False, f"HTTP method {method} blocked unless allow_unsafe_methods=True"
+    if (
+        method not in _SAFE_READONLY_METHODS
+        and method != "POST"
+        and not config.allow_unsafe_methods
+    ):
+        return False, f"HTTP method {method} is not allowed for canary probing"
+
+    if not config.allow_unsafe_methods:
+        low_path = endpoint.path.casefold()
+        for token in config.destructive_path_tokens:
+            if token.casefold() in low_path:
+                return False, f"Path {endpoint.path!r} matches destructive token {token!r}"
+
+    return True, None
+
+
+def _is_url_allowed(
+    url: str,
+    authorized_scope: Sequence[ScopeEntry],
+    excluded_scope: Sequence[ScopeEntry],
+) -> bool:
+    return in_scope(url, authorized_scope).allowed and not (
+        excluded_scope and in_scope(url, excluded_scope).allowed
+    )
+
+
+def _extract_csrf_cookie(headers: Mapping[str, str]) -> str | None:
+    """Extract `csrftoken` value from a Cookie header (for Django double-submit CSRF)."""
+    for k, v in headers.items():
+        if k.casefold() != "cookie":
+            continue
+        for part in v.split(";"):
+            name, sep, val = part.strip().partition("=")
+            if sep and name.strip() == "csrftoken" and val.strip():
+                return val.strip()
+    return None
+
+
+class CanaryProbeClient:
+    """Budgeted, scope-guarded, no-redirect HTTP client for canary baseline and probes."""
+
+    def __init__(
+        self,
+        *,
+        http_client: httpx.AsyncClient,
+        scope_entries: Sequence[ScopeEntry],
+        excluded_entries: Sequence[ScopeEntry] = (),
+        config: CanaryConfig,
+    ) -> None:
+        self._http = http_client
+        self._scope = list(scope_entries)
+        self._excluded_scope = list(excluded_entries)
+        self._config = config
+        self._total_sent = 0
+        self._input_sent = 0
+        self._consecutive_auth_failures = 0
+        self._evd_seq = 0
+
+    @property
+    def total_requests_sent(self) -> int:
+        return self._total_sent
+
+    @property
+    def remaining_input_budget(self) -> int:
+        return max(0, self._config.max_requests_per_input - self._input_sent)
+
+    @property
+    def remaining_total_budget(self) -> int:
+        return max(0, self._config.max_total_requests - self._total_sent)
+
+    def reset_input_budget(self) -> None:
+        self._input_sent = 0
+
+    async def send_probe(
+        self,
+        *,
+        method: str,
+        url: str,
+        params: Mapping[str, str] | None = None,
+        data: Mapping[str, str] | None = None,
+        json_body: Any = None,
+        headers: Mapping[str, str] | None = None,
+        payload_summary: str = "",
+    ) -> CanaryHttpResponse:
+        if not _is_url_allowed(url, self._scope, self._excluded_scope):
+            raise CanaryScopeViolationError(
+                f"Target URL {redact_text(url, max_chars=200)!r} is outside authorized_scope"
+            )
+
+        if self._total_sent >= self._config.max_total_requests:
+            raise CanaryBudgetExhaustedError("max_total_requests budget exhausted")
+        if self._input_sent >= self._config.max_requests_per_input:
+            raise CanaryBudgetExhaustedError("max_requests_per_input budget exhausted")
+
+        merged_headers = dict(self._config.extra_headers)
+        if headers:
+            merged_headers.update(headers)
+
+        if method.upper().strip() in {"POST", "PUT", "PATCH", "DELETE"} and not any(
+            k.casefold() == "x-csrftoken" for k in merged_headers
+        ):
+            csrf_token = _extract_csrf_cookie(merged_headers)
+            if csrf_token:
+                merged_headers["X-CSRFToken"] = csrf_token
+
+        merged_data: Mapping[str, str] | None = data
+        if (
+            method.upper().strip() == "POST"
+            and data is not None
+            and self._config.default_form_fields
+        ):
+            merged_data = {**self._config.default_form_fields, **data}
+
+        self._total_sent += 1
+        self._input_sent += 1
+        self._evd_seq += 1
+        evd_ref = f"CAN-EVD-{self._evd_seq:03d}"
+
+        resp = await self._http.request(
+            method.upper().strip(),
+            url,
+            params=params,
+            data=merged_data,
+            json=json_body,
+            headers=merged_headers or None,
+            follow_redirects=False,
+        )
+
+        if (
+            self._config.follow_same_origin_post_redirect
+            and method.upper().strip() == "POST"
+            and resp.status_code in {302, 303}
+            and self.remaining_total_budget > 0
+            and self.remaining_input_budget > 0
+        ):
+            location = resp.headers.get("location")
+            if location:
+                redirect_url = urljoin(str(resp.url), location)
+                orig_parts = urlsplit(str(resp.url))
+                redir_parts = urlsplit(redirect_url)
+                same_origin = (
+                    orig_parts.scheme.lower() == redir_parts.scheme.lower()
+                    and orig_parts.netloc.lower() == redir_parts.netloc.lower()
+                )
+                redir_path = (redir_parts.path or "/").casefold()
+                blocked_tokens = (*_PRG_BLOCKED_PATH_TOKENS, *self._config.destructive_path_tokens)
+                if (
+                    same_origin
+                    and _is_url_allowed(redirect_url, self._scope, self._excluded_scope)
+                    and not any(tok.casefold() in redir_path for tok in blocked_tokens)
+                ):
+                    self._total_sent += 1
+                    self._input_sent += 1
+                    resp = await self._http.request(
+                        "GET",
+                        redirect_url,
+                        headers=merged_headers or None,
+                        follow_redirects=False,
+                    )
+
+        raw_resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+        body_text = resp.text or ""
+        safe_url = redact_text(str(resp.url), max_chars=300)
+
+        evidence = CanaryEvidence(
+            evidence_ref=evd_ref,
+            method=method.upper().strip(),
+            url=safe_url,
+            status_code=resp.status_code,
+            request_headers=redact_headers(merged_headers),
+            response_headers=redact_headers(raw_resp_headers),
+            body_excerpt=redact_text(body_text, max_chars=500),
+            payload_summary=redact_text(payload_summary, max_chars=120),
+        )
+
+        if resp.status_code == 429:
+            raise CanaryCircuitOpenError(
+                CanaryStopReason.RATE_LIMITED,
+                f"Received HTTP 429 Too Many Requests from {safe_url}",
+            )
+
+        if resp.status_code in {401, 403}:
+            self._consecutive_auth_failures += 1
+            if self._consecutive_auth_failures >= self._config.max_consecutive_auth_failures:
+                raise CanaryCircuitOpenError(
+                    CanaryStopReason.AUTH_FAILURE,
+                    f"Circuit breaker tripped after {self._consecutive_auth_failures} "
+                    "consecutive 401/403 responses",
+                )
+        else:
+            self._consecutive_auth_failures = 0
+
+        return CanaryHttpResponse(
+            method=method.upper().strip(),
+            url=str(resp.url),
+            status_code=resp.status_code,
+            headers=raw_resp_headers,
+            body_text=body_text,
+            evidence=evidence,
+        )
+
+
+async def _capture_baseline(
+    endpoint: EndpointDefinition,
+    candidate: InputCandidate,
+    client: CanaryProbeClient,
+) -> CanaryBaseline:
+    base_url = f"{endpoint.origin.rstrip('/')}/{endpoint.path.lstrip('/')}"
+    method = endpoint.method.upper().strip()
+    kwargs: dict[str, Any] = {"payload_summary": "baseline"}
+    if candidate.location == InputLocation.QUERY:
+        kwargs["params"] = {candidate.parameter_name: "wsc_baseline_1"}
+    elif candidate.location == InputLocation.FORM:
+        kwargs["data"] = {candidate.parameter_name: "wsc_baseline_1"}
+    elif candidate.location == InputLocation.JSON_BODY:
+        kwargs["json_body"] = {candidate.parameter_name: "wsc_baseline_1"}
+
+    resp = await client.send_probe(method=method, url=base_url, **kwargs)
+    return CanaryBaseline(
+        url=resp.evidence.url,
+        method=resp.method,
+        status_code=resp.status_code,
+        content_type=resp.headers.get("content-type"),
+        body_length=resp.body_length,
+        body_sha256=resp.body_sha256,
+        headers=resp.evidence.response_headers,
+        body_excerpt=resp.evidence.body_excerpt,
+    )
+
+
+async def run_blackbox_canary_triage(
+    target_model: TargetModel,
+    inputs: Sequence[InputCandidate],
+    *,
+    config: CanaryConfig | None = None,
+    detectors: Sequence[CanaryDetector] = (),
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> CanaryRunResult:
+    """Execute bounded, scope-guarded blackbox canary triage over `inputs`."""
+    cfg = config or CanaryConfig()
+    if not cfg.enable_blackbox_canary:
+        return CanaryRunResult(stop_reason=CanaryStopReason.DISABLED)
+
+    rules = target_model.scope_rules
+    if rules is None or not rules.authorized_scope:
+        return CanaryRunResult(
+            stop_reason=CanaryStopReason.OUT_OF_SCOPE,
+            warnings=(
+                "Missing authorized_scope on TargetModel; canary triage refused fail-closed.",
+            ),
+        )
+
+    try:
+        scope_entries = normalize_scope(rules.authorized_scope)
+        excluded_entries = normalize_scope(rules.excluded_scope) if rules.excluded_scope else []
+    except ValueError as exc:
+        return CanaryRunResult(
+            stop_reason=CanaryStopReason.OUT_OF_SCOPE,
+            warnings=(f"Invalid authorized_scope or excluded_scope: {exc}",),
+        )
+
+    ep_map = {ep.endpoint_id: ep for ep in target_model.endpoints}
+    sorted_inputs = sorted(
+        inputs,
+        key=lambda i: (i.endpoint_id, i.location.value, i.parameter_name, i.input_id),
+    )
+
+    signals: list[CanarySignalRecord] = []
+    diagnostics: list[CanarySkipDiagnostic] = []
+    warnings: list[str] = []
+    inputs_tested = 0
+    inputs_skipped = 0
+    stop_reason = CanaryStopReason.COMPLETED
+
+    async with httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=cfg.timeout_seconds,
+        limits=httpx.Limits(max_keepalive_connections=0),
+        transport=transport,
+    ) as http_client:
+        probe_client = CanaryProbeClient(
+            http_client=http_client,
+            scope_entries=scope_entries,
+            excluded_entries=excluded_entries,
+            config=cfg,
+        )
+
+        for cand in sorted_inputs:
+            if probe_client.remaining_total_budget <= 0:
+                stop_reason = CanaryStopReason.BUDGET_EXHAUSTED
+                break
+
+            ep = ep_map.get(cand.endpoint_id)
+            if ep is None:
+                inputs_skipped += 1
+                diagnostics.append(
+                    CanarySkipDiagnostic(
+                        endpoint_id=cand.endpoint_id,
+                        input_ref=cand.input_id,
+                        reason=CanaryStopReason.OUT_OF_SCOPE,
+                        detail=f"Input {cand.input_id} references unknown endpoint",
+                    )
+                )
+                continue
+
+            ep_url = f"{ep.origin.rstrip('/')}/{ep.path.lstrip('/')}"
+            if not _is_url_allowed(ep_url, scope_entries, excluded_entries):
+                inputs_skipped += 1
+                diagnostics.append(
+                    CanarySkipDiagnostic(
+                        endpoint_id=ep.endpoint_id,
+                        input_ref=cand.input_id,
+                        reason=CanaryStopReason.OUT_OF_SCOPE,
+                        detail=(
+                            f"Endpoint {redact_text(ep_url, max_chars=200)!r} is outside "
+                            "authorized_scope or matched excluded_scope"
+                        ),
+                    )
+                )
+                continue
+
+            safe, unsafe_reason = is_safe_canary_target(ep, cfg)
+            if not safe:
+                inputs_skipped += 1
+                diagnostics.append(
+                    CanarySkipDiagnostic(
+                        endpoint_id=ep.endpoint_id,
+                        input_ref=cand.input_id,
+                        reason=CanaryStopReason.UNSAFE_METHOD_SKIPPED,
+                        detail=unsafe_reason or "Skipped unsafe target",
+                    )
+                )
+                continue
+
+            probe_client.reset_input_budget()
+            inputs_tested += 1
+
+            try:
+                baseline = await _capture_baseline(ep, cand, probe_client)
+                for detector in detectors:
+                    if probe_client.remaining_total_budget <= 0:
+                        raise CanaryBudgetExhaustedError("max_total_requests budget exhausted")
+                    if probe_client.remaining_input_budget <= 0:
+                        break
+                    try:
+                        found = await detector.probe(
+                            endpoint=ep,
+                            candidate=cand,
+                            baseline=baseline,
+                            client=probe_client,
+                        )
+                    except httpx.HTTPError as exc:
+                        warnings.append(
+                            f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: {exc}"
+                        )
+                        continue
+                    signals.extend(found)
+            except CanaryCircuitOpenError as exc:
+                stop_reason = exc.reason
+                warnings.append(exc.detail)
+                break
+            except CanaryBudgetExhaustedError:
+                if probe_client.remaining_total_budget <= 0:
+                    stop_reason = CanaryStopReason.BUDGET_EXHAUSTED
+                    break
+                continue
+            except CanaryScopeViolationError as exc:
+                diagnostics.append(
+                    CanarySkipDiagnostic(
+                        endpoint_id=ep.endpoint_id,
+                        input_ref=cand.input_id,
+                        reason=CanaryStopReason.OUT_OF_SCOPE,
+                        detail=str(exc),
+                    )
+                )
+                continue
+            except httpx.HTTPError as exc:
+                warnings.append(f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: {exc}")
+                continue
+
+    return CanaryRunResult(
+        signals=tuple(signals),
+        diagnostics=tuple(diagnostics),
+        stop_reason=stop_reason,
+        total_requests_sent=probe_client.total_requests_sent,
+        inputs_tested=inputs_tested,
+        inputs_skipped=inputs_skipped,
+        warnings=tuple(warnings),
+    )
+
+
+__all__ = [
+    "CanaryBudgetExhaustedError",
+    "CanaryCircuitOpenError",
+    "CanaryHttpResponse",
+    "CanaryProbeClient",
+    "CanaryScopeViolationError",
+    "is_safe_canary_target",
+    "run_blackbox_canary_triage",
+]

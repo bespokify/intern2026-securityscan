@@ -1,0 +1,143 @@
+schema_version: "0.1.0"
+tactic_id: "TACTIC-CRLF-001"
+name: "crlf_testing"
+mode: "GUIDED_AGENT"
+
+scope:
+  vulnerability: "CRLF_INJECTION"
+  supported_input_locations:
+    - "QUERY"
+    - "HEADER"
+    - "PATH"
+  limitations:
+    - "Non-destructive location-aware HTTP header injection verification (follow_redirects=false)"
+    - "Excludes response smuggling, session fixation, cache poisoning, and interactsh/OOB callbacks"
+
+references:
+  - "WSTG-v42-INPV-15"
+  - "docs/CAPABILITY_CONTRACTS.md"
+  - "docs/TACTIC_SCHEMA_SPEC.md"
+
+required_context:
+  - name: "target_url"
+    source: "M1.EndpointDefinition"
+    required: true
+    description: "Authorized target URL in scope with candidate parameter"
+  - name: "input_candidate"
+    source: "M2.InputCandidate"
+    required: true
+    description: "Candidate input parameter routed into an HTTP response header or redirect"
+  - name: "hypothesis"
+    source: "M2.Hypothesis"
+    required: true
+    description: "CRLF_INJECTION hypothesis context and confidence"
+  - name: "execution_policy"
+    source: "M1.ExecutionPolicy"
+    required: true
+    description: "Authorized scope and active check policy"
+  - name: "auth_ref"
+    source: "M1.AssessmentConfig.auth_references"
+    required: false
+    description: "Opaque credential reference resolved inside Adapter if needed"
+
+capabilities:
+  - id: "HTTP_REQUEST"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#2-http_request"
+    role: "required"
+  - id: "SAFE_HTTP_VERIFY"
+    contract_ref: "docs/CAPABILITY_CONTRACTS.md#7-safe_http_verify"
+    role: "required"
+
+safety_rules:
+  - "Only execute location-aware SAFE_HTTP_VERIFY with verify_mode=CRLF_HEADER_INJECTION and follow_redirects=false"
+  - "Never inject Set-Cookie, Location hijack, or cache-poisoning headers"
+  - "Use risk_profile=LOW, <= 5 payload candidates, and bounded max_requests <= 10"
+  - "CONFIRMED requires matched canary response header proof via SAFE_HTTP_VERIFY with verified=true and redacted evidence_excerpt"
+
+steps:
+  - id: "preflight"
+    goal: "Verify authorization, ExecutionPolicy permission, and supported input location"
+    recommended_capability: null
+    guidance: >-
+      Verify authorized scope, ExecutionPolicy permission, and that parameter_location is supported
+      by SAFE_HTTP_VERIFY before sending requests.
+    next_options:
+      - when: "policy_denied"
+        action: "POLICY_BLOCKED"
+        reason: "Target is out of scope or active checks are denied by ExecutionPolicy"
+      - when: "unsupported_input"
+        action: "UNSUPPORTED"
+        reason: "Input location or method is not supported by SAFE_HTTP_VERIFY"
+      - when: "ready"
+        action: "baseline"
+        reason: "Proceed to baseline HTTP reachability check"
+
+  - id: "baseline"
+    goal: "Confirm target reachability and ensure canary header is absent in baseline"
+    recommended_capability: "HTTP_REQUEST"
+    guidance: >-
+      Call HTTP_REQUEST (1-2 samples) to verify the target responds cleanly and does not already
+      emit the canary header.
+    suggested_inputs:
+      sample_count: 2
+      timeout_seconds: 15
+    next_options:
+      - when: "tool_error"
+        action: "ERROR"
+        reason: "Transport or timeout error during baseline check"
+      - when: "not_ready_or_blocked"
+        action: "INCONCLUSIVE"
+        reason: "Auth failure, rate limit, or WAF blocked baseline request"
+      - when: "baseline_ready"
+        action: "safe_crlf_verify"
+        reason: "Target reachable; proceed to location-aware CRLF verification"
+
+  - id: "safe_crlf_verify"
+    goal: "Run location-aware SAFE_HTTP_VERIFY (CRLF_HEADER_INJECTION) under LOW risk profile"
+    recommended_capability: "SAFE_HTTP_VERIFY"
+    guidance: >-
+      Invoke SAFE_HTTP_VERIFY with verify_mode=CRLF_HEADER_INJECTION targeting the exact
+      parameter_name and parameter_location (QUERY/HEADER/PATH) with follow_redirects=false.
+    suggested_inputs:
+      risk_profile: "LOW"
+      max_requests: 6
+      timeout_seconds: 15
+    next_options:
+      - when: "proof_matched"
+        action: "finalize"
+        reason: "Canary header appeared in HTTP response headers; verify proof invariants"
+      - when: "not_detected"
+        action: "finalize"
+        reason: "SAFE_HTTP_VERIFY completed cleanly with no injected header"
+      - when: "interrupted_or_error"
+        action: "INCONCLUSIVE"
+        reason: "Rate limit, auth barrier, or transport error prevented verification"
+
+  - id: "finalize"
+    goal: "Evaluate SAFE_HTTP_VERIFY CRLF proof and evidence invariants"
+    recommended_capability: null
+    guidance: >-
+      Confirm only when SAFE_HTTP_VERIFY (CRLF_HEADER_INJECTION) returns a SafeHttpProof with
+      verified=true for a newly injected response header absent from baseline.
+    next_options:
+      - when: "verified_safe_http_proof"
+        action: "CONFIRMED"
+        reason: "SAFE_HTTP_VERIFY confirmed newly injected CRLF response header with redacted evidence"
+      - when: "missing_evidence_or_ambiguous"
+        action: "INCONCLUSIVE"
+        reason: "Verification lacked verified proof or was interrupted by auth/rate-limit"
+      - when: "completed_without_match"
+        action: "NOT_CONFIRMED"
+        reason: "SAFE_HTTP_VERIFY completed cleanly without injecting a response header"
+
+outcomes:
+  - "CONFIRMED"
+  - "NOT_CONFIRMED"
+  - "INCONCLUSIVE"
+  - "ERROR"
+  - "UNSUPPORTED"
+  - "POLICY_BLOCKED"
+
+confirmation_rules:
+  - "Static sink or canary signal alone is insufficient for CONFIRMED"
+  - "CONFIRMED requires SAFE_HTTP_VERIFY CRLF_HEADER_INJECTION proof with verified=true and redacted evidence_excerpt"
