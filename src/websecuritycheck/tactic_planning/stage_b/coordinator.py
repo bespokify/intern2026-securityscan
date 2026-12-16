@@ -13,7 +13,9 @@ caller never recorded) where continuing would mean API misuse.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from ...analysis.correlation import Module2CorrelationEnvelope
 from ...domain.analysis_models import (
@@ -46,6 +48,9 @@ from .planner import (
     RequestTemplateResolver,
 )
 from .validation import assemble_plan, validate_plan
+
+if TYPE_CHECKING:
+    from ...triage.models import CanarySignalRecord
 
 DEFAULT_MAX_PLAN_RETRIES = 2
 
@@ -88,6 +93,7 @@ def prepare_validation_plan(
     max_tactic_retries: int = 2,
     max_plan_retries: int = DEFAULT_MAX_PLAN_RETRIES,
     now: datetime | None = None,
+    canary_signals: Mapping[str, CanarySignalRecord] | None = None,
 ) -> PlanningPreparationResult:
     spec = spec_for(category)
     now = now or datetime.now(UTC)
@@ -105,6 +111,7 @@ def prepare_validation_plan(
             envelope.output,
             list(envelope.correlation.records),
             generation.provenance,
+            canary_signals=canary_signals,
         )
     except HypothesisGuardError as exc:
         return _fail(

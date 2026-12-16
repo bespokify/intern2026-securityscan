@@ -18,11 +18,19 @@ hypothesis names actually exist, or that the input belongs to the endpoint.
 This module closes that gap deterministically. It is the layer that matters
 most once a model is generating the judgement calls, because it is the only
 one that can catch a confident-sounding promotion.
+
+A hypothesis built from a blackbox canary has no correlation record - its
+provenance is a canary `signal_id`. Pass the run's signals as
+`canary_signals` and such a hypothesis is checked against its signal instead:
+same category, endpoint and input, no sink, confidence never above the signal
+or MEDIUM, and only the signal's own (renumbered) evidence. Without
+`canary_signals` it is refused exactly as before, as untraceable.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from ..analysis.correlation import CorrelationRecord, CorrelationStatus
 from ..domain.analysis_models import (
@@ -31,6 +39,10 @@ from ..domain.analysis_models import (
     Module2Output,
     SinkRelationship,
 )
+from .canary import canary_evidence_ref
+
+if TYPE_CHECKING:
+    from ..triage.models import CanarySignalRecord
 
 _CONFIDENCE_ORDER = {ConfidenceLevel.LOW: 0, ConfidenceLevel.MEDIUM: 1, ConfidenceLevel.HIGH: 2}
 
@@ -49,6 +61,8 @@ def check_hypotheses(
     output: Module2Output,
     records: Sequence[CorrelationRecord],
     provenance: Mapping[str, str],
+    *,
+    canary_signals: Mapping[str, CanarySignalRecord] | None = None,
 ) -> list[str]:
     """Return one message per violation, empty when everything holds.
 
@@ -76,6 +90,11 @@ def check_hypotheses(
 
         violations.extend(_check_refs_exist(hypothesis, inputs, sinks))
 
+        signal = (canary_signals or {}).get(provenance.get(name, ""))
+        if signal is not None:
+            violations.extend(_check_canary(hypothesis, signal))
+            continue
+
         record = by_correlation.get(provenance.get(name, ""))
         if record is None:
             violations.append(
@@ -94,9 +113,13 @@ def enforce(
     output: Module2Output,
     records: Sequence[CorrelationRecord],
     provenance: Mapping[str, str],
+    *,
+    canary_signals: Mapping[str, CanarySignalRecord] | None = None,
 ) -> None:
     """`check_hypotheses`, but fail closed. Use before handing to Module 3."""
-    violations = check_hypotheses(hypotheses, output, records, provenance)
+    violations = check_hypotheses(
+        hypotheses, output, records, provenance, canary_signals=canary_signals
+    )
     if violations:
         raise HypothesisGuardError(violations)
 
@@ -201,6 +224,55 @@ def _check_support(hypothesis: Hypothesis, record: CorrelationRecord) -> list[st
         violations.append(
             f"{name}: observations {', '.join(stray_observations)} are not referenced "
             f"by relation {record.correlation_id}"
+        )
+    return violations
+
+
+def _check_canary(hypothesis: Hypothesis, signal: CanarySignalRecord) -> list[str]:
+    """A canary hypothesis may restate its signal, never go beyond it."""
+    violations: list[str] = []
+    name = hypothesis.hypothesis_id
+    origin = signal.signal_id
+
+    if hypothesis.vulnerability_category != signal.vulnerability_category:
+        violations.append(
+            f"{name}: category {_label(hypothesis.vulnerability_category)} differs from "
+            f"canary signal {origin} ({_label(signal.vulnerability_category)})"
+        )
+    if hypothesis.target_endpoint_id != signal.endpoint_id:
+        violations.append(
+            f"{name}: endpoint {hypothesis.target_endpoint_id} is not the endpoint "
+            f"{signal.endpoint_id} of canary signal {origin}"
+        )
+    if hypothesis.input_ref != signal.input_ref:
+        violations.append(
+            f"{name}: input {hypothesis.input_ref} is not the input "
+            f"{signal.input_ref} of canary signal {origin}"
+        )
+    if hypothesis.sink_ref is not None:
+        violations.append(
+            f"{name}: a canary signal observes no sink, so sink_ref "
+            f"{hypothesis.sink_ref} cannot come from {origin}"
+        )
+    if _rank(hypothesis.confidence) > _rank(signal.confidence):
+        violations.append(
+            f"{name}: confidence {_label(hypothesis.confidence)} is above "
+            f"{_label(signal.confidence)} on canary signal {origin}"
+        )
+    if _rank(hypothesis.confidence) > _rank(ConfidenceLevel.MEDIUM):
+        violations.append(f"{name}: a canary-derived hypothesis cannot exceed MEDIUM")
+
+    raw_refs = [*signal.evidence_refs, *(item.evidence_ref for item in signal.evidence)]
+    allowed = {ref for ref in (canary_evidence_ref(raw) for raw in raw_refs) if ref}
+    stray = sorted(set(hypothesis.supporting_evidence_refs) - allowed)
+    if stray:
+        violations.append(
+            f"{name}: evidence {', '.join(stray)} is not referenced by canary signal {origin}"
+        )
+    if hypothesis.supporting_observation_refs:
+        violations.append(
+            f"{name}: canary signal {origin} carries no observations, so observations "
+            f"{', '.join(hypothesis.supporting_observation_refs)} cannot come from it"
         )
     return violations
 

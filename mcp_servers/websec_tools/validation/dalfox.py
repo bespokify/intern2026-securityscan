@@ -136,10 +136,10 @@ class DalfoxExecutionData(BaseModel):
 
 def _assert_safe_argv(argv: list[str]) -> None:
     """Enforce hard safety guardrails on constructed Dalfox CLI arguments."""
-    if "--skip-mining" not in argv:
+    if "--skip-mining-all" not in argv:
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            "Dalfox argv must enforce --skip-mining",
+            "Dalfox argv must enforce --skip-mining-all",
         )
     if "--format=json" not in argv and "--format" not in argv:
         raise ToolError("E_INVALID_ARGUMENT", "Dalfox argv must enforce JSON output format")
@@ -638,12 +638,12 @@ async def detect_xss(
             scan_url,
             "--silence",
             "--no-color",
-            "--skip-mining",
+            "--skip-mining-all",
             "--only-poc=v,r",
             "--format=json",
             "-o",
             str(out_file),
-            "--workers=1",
+            "--worker=1",
             f"--timeout={per_req_timeout}",
             "-p",
             safe_param,

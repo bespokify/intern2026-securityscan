@@ -18,6 +18,7 @@ from ...domain.analysis_models import VulnerabilityCategory
 from ..category_spec import spec_for
 from ..contracts import (
     CAPABILITY_CONTRACTS,
+    SafeHttpSafetyPolicy,
     SafetyPolicy,
     SQLiSafetyPolicy,
     SQLiTechnique,
@@ -78,7 +79,7 @@ def admit_tactic(
     violations.extend(_gate_context(document))
     violations.extend(_gate_control_flow(document))
     violations.extend(spec.safety_gate(document, safety_policy))
-    violations.extend(_gate_confirmation(document))
+    violations.extend(_gate_confirmation(document, spec))
     return violations
 
 
@@ -258,7 +259,41 @@ def xss_safety_gate(doc: TacticDocument, policy: XssSafetyPolicy) -> list[str]:
     return out
 
 
-def _gate_confirmation(doc: TacticDocument) -> list[str]:
+def safe_http_safety_gate(doc: TacticDocument, policy: SafeHttpSafetyPolicy) -> list[str]:
+    """SAFE_HTTP_VERIFY Stage A safety gate (the SAFE_HTTP spec's `safety_gate`).
+
+    Single-step verification has no technique axis, so this checks only the
+    per-step request/timeout ceilings (bounded, non-destructive probes) and that
+    the scope states its prohibited actions.
+    """
+    out: list[str] = []
+    for step in doc.steps:
+        suggested = step.suggested_inputs
+        if suggested is None:
+            continue
+        if (
+            suggested.max_requests is not None
+            and suggested.max_requests > policy.detection_max_requests
+        ):
+            out.append(
+                f"safety: step {step.id} max_requests {suggested.max_requests} "
+                f"exceeds ceiling {policy.detection_max_requests}"
+            )
+        if (
+            suggested.timeout_seconds is not None
+            and suggested.timeout_seconds > policy.detection_timeout_seconds
+        ):
+            out.append(
+                f"safety: step {step.id} timeout_seconds {suggested.timeout_seconds} "
+                f"exceeds ceiling {policy.detection_timeout_seconds}"
+            )
+    joined = " ".join(doc.scope.limitations).lower()
+    if not any(token in joined for token in ("no ", "exclud", "forbid")):
+        out.append("safety: scope.limitations must state the excluded/prohibited actions")
+    return out
+
+
+def _gate_confirmation(doc: TacticDocument, spec: CategorySpec) -> list[str]:
     out: list[str] = []
     if "CONFIRMED" not in doc.outcomes:
         out.append("confirmation: CONFIRMED must be a declared outcome")
@@ -267,6 +302,9 @@ def _gate_confirmation(doc: TacticDocument) -> list[str]:
         out.append("confirmation: rules must require verified technique-specific proof")
     if "evidence" not in text:
         out.append("confirmation: rules must require non-empty evidence references")
-    if "observation" not in text and "control" not in text:
+    # A single-step SAFE_HTTP_VERIFY proves itself by a baseline/probe differential
+    # the adapter owns, not by the SQLi-shaped control/test observation records;
+    # the verified-proof + evidence requirements above are sufficient for it.
+    if spec.detection_verify_mode is None and "observation" not in text and "control" not in text:
         out.append("confirmation: rules must require control/test observation references")
     return out

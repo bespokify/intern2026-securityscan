@@ -1,0 +1,11 @@
+{
+  "requested_id": "WSTG-INPV-11",
+  "returned_id": "WSTG-v42-INPV-11",
+  "wstg_version": "v42",
+  "content": "# Testing for Code Injection\n\n|ID          |\n|------------|\n|WSTG-INPV-11|\n\n## Summary\n\nCode injection occurs when unvalidated input reaches a dynamic code-evaluation sink (for example eval-like constructs or server-side template expressions) and is executed by the runtime. Non-destructive verification sends a benign arithmetic expression and checks whether the computed result, absent from the baseline, appears in the response while the raw expression does not.\n\n## Test Objectives\n\n- Identify parameters reaching a dynamic code-evaluation sink.\n- Confirm whether a benign arithmetic expression is evaluated rather than reflected.\n\n## How to Test\n\nSend a baseline request, then a probe containing a benign arithmetic expression whose product is distinctive. A confirmed finding requires the evaluated marker to appear only in the probe response and the raw expression to be absent.\n",
+  "truncated": false,
+  "warnings": [],
+  "source_uri": "test-fixture://WSTG-INPV-11",
+  "license": "CC BY-SA 4.0",
+  "attribution": "OWASP Web Security Testing Guide v4.2 (CC BY-SA 4.0)"
+}

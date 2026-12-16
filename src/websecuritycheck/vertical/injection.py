@@ -56,10 +56,10 @@ from ..validation.resolvers import InMemoryRequestMaterializer, ResolvedAuthCont
 from ._wiring import CategorySpec, default_lab_wiring
 
 #: Categories with a static hypothesis but no wired validator yet. They are
-#: reported for manual review, never silently dropped.
-REVIEW_CATEGORIES = frozenset(
-    {VulnerabilityCategory.CODE_INJECTION, VulnerabilityCategory.CRLF_INJECTION}
-)
+#: reported for manual review, never silently dropped. The SAFE_HTTP vertical
+#: now validates CODE/SSTI/CRLF/NoSQL, so none remain here; OS command and LDAP
+#: injection stay out of scope (no validator wired).
+REVIEW_CATEGORIES: frozenset[VulnerabilityCategory] = frozenset()
 
 #: Caller-friendly names -> domain category.
 _CATEGORY_ALIASES: dict[str, VulnerabilityCategory] = {
@@ -69,8 +69,11 @@ _CATEGORY_ALIASES: dict[str, VulnerabilityCategory] = {
     "xss": VulnerabilityCategory.XSS,
     "code": VulnerabilityCategory.CODE_INJECTION,
     "code_injection": VulnerabilityCategory.CODE_INJECTION,
+    "ssti": VulnerabilityCategory.SSTI,
     "crlf": VulnerabilityCategory.CRLF_INJECTION,
     "crlf_injection": VulnerabilityCategory.CRLF_INJECTION,
+    "nosql": VulnerabilityCategory.NOSQL_INJECTION,
+    "nosql_injection": VulnerabilityCategory.NOSQL_INJECTION,
 }
 
 
@@ -140,8 +143,6 @@ class InjectionReport:
 
     def render_html(self, path: str | Path, *, title: str | None = None) -> str:
         """Render the HTML report (reuses ``examples/lab_report.py``)."""
-        from pathlib import Path as _P
-
         write_report = _load_renderer()
         now = datetime.now()
         generated = (
@@ -151,7 +152,7 @@ class InjectionReport:
             + now.strftime("%I:%M %p").lstrip("0")
         )
         self._html = write_report(
-            _P(path),
+            Path(path),
             self._raw_findings,
             pending=self._raw_pending,
             use_llm=self.use_llm,
@@ -163,14 +164,12 @@ class InjectionReport:
 
     def render_pdf(self, path: str | Path) -> bool:
         """Render a PDF via headless Chromium (reuses ``examples``)."""
-        from pathlib import Path as _P
-
         _, render_pdf = _load_renderer(with_pdf=True)
         if self._html is None:
             # Need HTML first; render to a sibling temp path.
             with tempfile.TemporaryDirectory() as tmp:
-                self.render_html(_P(tmp) / "report.html")
-        return asyncio.run(render_pdf(self._html, _P(path)))
+                self.render_html(Path(tmp) / "report.html")
+        return asyncio.run(render_pdf(self._html, Path(path)))
 
 
 def _load_renderer(*, with_pdf: bool = False):
