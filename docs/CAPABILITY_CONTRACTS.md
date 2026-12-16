@@ -222,3 +222,9 @@ Chạy kiểm chứng không phá hoại các `KNOWN_CVE` bằng danh sách temp
 - **Mục đích:** Xác minh đơn bước, nhận biết vị trí tham số (`QUERY`, `FORM`, `JSON_BODY`, `HEADER`, `PATH`) và không phá hủy cho `SSTI_ARITHMETIC`, `CRLF_HEADER_INJECTION`, `NOSQL_OPERATOR_DIFF`, và `CODE_EVAL_ARITHMETIC`.
 - **Ràng buộc an toàn:** Chỉ cho phép `GET`/`POST`, `risk_profile=LOW`, tối đa `5` `payload_candidates`, tối đa `10` `max_requests`, đi qua `ScopeGuard` và `policy/redaction.py`.
 
+
+## 8. UNAUTH_ACCESS_CHECK
+
+- **Purpose**: Non-destructive `GET`/`HEAD` verification that a sensitive endpoint returns protected data without valid authentication (`NO_AUTH_HEADER`, `INVALID_BEARER_TOKEN`) compared against an authenticated baseline.
+- **Safety Bounds**: `risk_profile=LOW`, `method in {"GET", "HEAD"}`, `max_requests <= 4`, `follow_redirects=False`, `ScopeGuard` enforced.
+- **Outputs**: `execution_status`, `detection_status`, `requests_sent`, `proofs` (`UnauthAccessProof`), `artifact_refs`, `last_http_status`, `last_response_excerpt`, `error_code`.

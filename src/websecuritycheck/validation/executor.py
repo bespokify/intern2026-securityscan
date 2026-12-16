@@ -46,6 +46,7 @@ from .models import (
     HttpRequestCapabilityOutput,
     PlanExecutionResult,
     RiskProfile,
+    SafeHttpProof,
     SafeHttpVerifyCapabilityInput,
     SafeHttpVerifyCapabilityOutput,
     SafeHttpVerifyMode,
@@ -54,6 +55,10 @@ from .models import (
     SQLiTechnique,
     TemplateProof,
     TestCaseExecutionRecord,
+    UnauthAccessCapabilityInput,
+    UnauthAccessCapabilityOutput,
+    UnauthAccessMode,
+    UnauthAccessProof,
     ValidationOutcome,
     XssDetectionCapabilityInput,
     XSSProof,
@@ -68,6 +73,7 @@ from .resolvers import (
 )
 from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
+from .unauth_access_adapter import UnauthAccessAdapter
 
 
 def _append_unique(target: list[Any], items: Sequence[Any]) -> None:
@@ -95,7 +101,9 @@ class _PlanRunContext:
     baseline_refs: list[str] = field(default_factory=list)
     executed_ok: set[str] = field(default_factory=set)
     case_results: list[TestCaseExecutionRecord] = field(default_factory=list)
-    all_proofs: list[SQLiProof | XSSProof | TemplateProof] = field(default_factory=list)
+    all_proofs: list[
+        SQLiProof | XSSProof | TemplateProof | SafeHttpProof | UnauthAccessProof
+    ] = field(default_factory=list)
     all_artifacts: list[str] = field(default_factory=list)
     tested_techniques: list[SQLiTechnique] = field(default_factory=list)
     confirmed_techniques: list[SQLiTechnique] = field(default_factory=list)
@@ -139,11 +147,11 @@ def _validate_plan_location(
 ) -> str | None:
     """Return an unsupported stop_reason if param_location is incompatible with plan_caps."""
 
-    is_cve_only = "CVE_SAFE_CHECK" in plan_caps and not (
+    is_endpoint_only = bool(plan_caps & {"CVE_SAFE_CHECK", "UNAUTH_ACCESS_CHECK"}) and not (
         plan_caps & {"SQLI_DETECTION", "XSS_DETECTION", "BROWSER_INTERACTION"}
     )
     if param_location is None:
-        return None if is_cve_only else "MISSING_RESOLVED_TARGET"
+        return None if is_endpoint_only else "MISSING_RESOLVED_TARGET"
 
     if "SQLI_DETECTION" in plan_caps and param_location not in SUPPORTED_SQLI_LOCATIONS:
         return f"UNSUPPORTED_LOCATION:{param_location.value}"
@@ -168,6 +176,9 @@ def _validate_plan_location(
             return f"UNSUPPORTED_LOCATION:{param_location.value}"
         return None
 
+    if "UNAUTH_ACCESS_CHECK" in plan_caps:
+        return None
+
     if param_location not in SUPPORTED_SQLI_LOCATIONS:
         return f"UNSUPPORTED_LOCATION:{param_location.value}"
     return None
@@ -188,6 +199,7 @@ class ValidationPlanExecutor:
         browser_adapter: PlaywrightXssAdapter | None = None,
         cve_adapter: NucleiCveAdapter | None = None,
         safe_http_adapter: SafeHttpVerifyAdapter | None = None,
+        unauth_access_adapter: UnauthAccessAdapter | None = None,
         capability_registry: CapabilityRegistry | None = None,
     ) -> None:
         self._materializer = materializer or InMemoryRequestMaterializer()
@@ -221,6 +233,11 @@ class ValidationPlanExecutor:
             policy=policy,
             materializer=self._materializer,
         )
+        self._unauth_access_adapter = unauth_access_adapter or UnauthAccessAdapter(
+            authorized_scope=authorized_scope,
+            policy=policy,
+            materializer=self._materializer,
+        )
         registry = (
             capability_registry.copy()
             if capability_registry is not None
@@ -233,6 +250,7 @@ class ValidationPlanExecutor:
             ("BROWSER_INTERACTION", self._execute_browser_interaction),
             ("CVE_SAFE_CHECK", self._execute_cve_safe_check),
             ("SAFE_HTTP_VERIFY", self._execute_safe_http_verify),
+            ("UNAUTH_ACCESS_CHECK", self._execute_unauth_access_check),
         ):
             if registry.get(cap_id) is None:
                 registry.register(cap_id, handler)
@@ -258,11 +276,11 @@ class ValidationPlanExecutor:
         test_cases = plan.get("test_cases") or []
         plan_caps = {str(c.get("capability_id") or "") for c in test_cases}
 
-        is_cve_only = "CVE_SAFE_CHECK" in plan_caps and not (
+        is_endpoint_only = bool(plan_caps & {"CVE_SAFE_CHECK", "UNAUTH_ACCESS_CHECK"}) and not (
             plan_caps & {"SQLI_DETECTION", "XSS_DETECTION", "BROWSER_INTERACTION"}
         )
         if not isinstance(endpoint, dict) or (
-            not isinstance(target_input, dict) and not is_cve_only
+            not isinstance(target_input, dict) and not is_endpoint_only
         ):
             return PlanExecutionResult(
                 plan_id=plan_id,
@@ -796,5 +814,70 @@ class ValidationPlanExecutor:
             return True
         if safe_out.execution_status != CapabilityExecutionStatus.COMPLETED:
             ctx.stop_reason = safe_out.error_code or "SAFE_HTTP_VERIFY_FAILED"
+            return True
+        return False
+
+    async def _execute_unauth_access_check(
+        self, ctx: _PlanRunContext, case: dict[str, Any]
+    ) -> bool:
+        tc_id = str(case["test_case_id"])
+        step_ref = str(case.get("tactic_step_ref") or "")
+        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
+        case_max_req = int(case.get("max_requests") or 4)
+        cap_args = dict(case.get("capability_arguments") or {})
+
+        raw_modes = cap_args.get("check_modes") or [
+            UnauthAccessMode.NO_AUTH_HEADER.value,
+            UnauthAccessMode.INVALID_BEARER_TOKEN.value,
+        ]
+        modes = [UnauthAccessMode(str(m)) for m in raw_modes]
+        unauth_in = UnauthAccessCapabilityInput(
+            target_url=ctx.target_url,
+            method=ctx.method,
+            auth_ref=ctx.auth_ref,
+            check_modes=modes,
+            compare_with_authenticated_baseline=bool(
+                cap_args.get("compare_with_authenticated_baseline", True)
+            ),
+            max_requests=min(4, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
+            risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
+        )
+        unauth_out: UnauthAccessCapabilityOutput = await self._unauth_access_adapter.execute(
+            unauth_in
+        )
+        ctx.budget_used += unauth_out.requests_sent or unauth_in.max_requests
+        _append_unique(ctx.all_artifacts, unauth_out.artifact_refs)
+        ctx.all_proofs.extend(unauth_out.proofs)
+        if unauth_out.error_code:
+            ctx.error_codes.append(unauth_out.error_code)
+
+        triggered: list[str] = []
+        if "VERIFIED_PROOF_FOUND" in stop_conds and any(p.verified for p in unauth_out.proofs):
+            triggered.append("VERIFIED_PROOF_FOUND")
+        if unauth_out.error_code == "E_RATE_LIMITED" and "RATE_LIMITED" in stop_conds:
+            triggered.append("RATE_LIMITED")
+
+        ctx.case_results.append(
+            TestCaseExecutionRecord(
+                test_case_id=tc_id,
+                tactic_step_ref=step_ref,
+                capability_id="UNAUTH_ACCESS_CHECK",
+                status="EXECUTED",
+                unauth_access_output=unauth_out,
+                triggered_stop_conditions=triggered,
+            )
+        )
+        if unauth_out.execution_status == CapabilityExecutionStatus.COMPLETED:
+            ctx.executed_ok.add(tc_id)
+            ctx.capabilities_executed += 1
+        if unauth_out.error_code == "E_SCOPE":
+            ctx.stop_reason = "E_SCOPE"
+            return True
+        if triggered:
+            ctx.stop_reason = triggered[0]
+            return True
+        if unauth_out.execution_status != CapabilityExecutionStatus.COMPLETED:
+            ctx.stop_reason = unauth_out.error_code or "UNAUTH_ACCESS_CHECK_FAILED"
             return True
         return False

@@ -452,6 +452,56 @@ class SafeHttpVerifyCapabilityOutput(StrictModel):
     error_code: str | None = None
 
 
+class UnauthAccessMode(StrEnum):
+    """Non-destructive probe modes for ``UNAUTH_ACCESS_CHECK`` (Plan 2 Contract B)."""
+
+    NO_AUTH_HEADER = "NO_AUTH_HEADER"
+    INVALID_BEARER_TOKEN = "INVALID_BEARER_TOKEN"
+
+
+class UnauthAccessProof(StrictModel):
+    """Verified proof that an endpoint exposes protected data without valid auth."""
+
+    check_mode: UnauthAccessMode
+    http_status: int = Field(ge=100, le=599)
+    similarity_score: float = Field(ge=0.0, le=1.0)
+    evidence_excerpt: str = Field(min_length=1, max_length=512)
+    verified: bool = True
+
+
+class UnauthAccessCapabilityInput(StrictModel):
+    """Input contract for ``UNAUTH_ACCESS_CHECK`` (GET/HEAD only, bounded)."""
+
+    target_url: str = Field(min_length=1)
+    method: str = Field(default="GET", min_length=1)
+    auth_ref: str | None = None
+    check_modes: list[UnauthAccessMode] = Field(
+        default_factory=lambda: [
+            UnauthAccessMode.NO_AUTH_HEADER,
+            UnauthAccessMode.INVALID_BEARER_TOKEN,
+        ],
+        min_length=1,
+        max_length=2,
+    )
+    compare_with_authenticated_baseline: bool = True
+    max_requests: int = Field(default=4, ge=1, le=4)
+    timeout_seconds: int = Field(default=15, ge=1, le=60)
+    risk_profile: RiskProfile = RiskProfile.LOW
+
+
+class UnauthAccessCapabilityOutput(StrictModel):
+    """Output contract for ``UNAUTH_ACCESS_CHECK``."""
+
+    execution_status: CapabilityExecutionStatus
+    detection_status: DetectionStatus
+    requests_sent: int = Field(default=0, ge=0)
+    proofs: list[UnauthAccessProof] = Field(default_factory=list)
+    artifact_refs: list[str] = Field(default_factory=list)
+    last_http_status: int | None = None
+    last_response_excerpt: str | None = Field(default=None, max_length=256)
+    error_code: str | None = None
+
+
 class ValidationOutcome(StrEnum):
     """Terminal validation outcome matching ``tactics/sqli/sqli_testing.yaml``."""
 
@@ -493,6 +543,7 @@ class TestCaseExecutionRecord(StrictModel):
     browser_output: BrowserInteractionCapabilityOutput | None = None
     cve_output: CveSafeCheckCapabilityOutput | None = None
     safe_http_output: SafeHttpVerifyCapabilityOutput | None = None
+    unauth_access_output: UnauthAccessCapabilityOutput | None = None
     triggered_stop_conditions: list[str] = Field(default_factory=list)
 
 
@@ -507,7 +558,7 @@ class PlanExecutionResult(StrictModel):
     tested_techniques: list[SQLiTechnique] = Field(default_factory=list)
     confirmed_techniques: list[SQLiTechnique] = Field(default_factory=list)
     matched_template_ids: list[str] = Field(default_factory=list)
-    proofs: list[SQLiProof | XSSProof | TemplateProof | SafeHttpProof] = Field(
+    proofs: list[SQLiProof | XSSProof | TemplateProof | SafeHttpProof | UnauthAccessProof] = Field(
         default_factory=list
     )
     artifact_refs: list[str] = Field(default_factory=list)
