@@ -16,6 +16,7 @@ from .models import (
     SqliDetectionCapabilityOutput,
     SQLiProof,
     TemplateProof,
+    UnauthAccessProof,
     ValidationOutcome,
     XssDetectionCapabilityOutput,
     XSSProof,
@@ -160,6 +161,14 @@ def build_refinement_feedback(
             if rec.safe_http_output.last_response_excerpt:
                 excerpt = redact_text(rec.safe_http_output.last_response_excerpt, max_chars=240)
                 break
+        if rec.unauth_access_output is not None:
+            if rec.unauth_access_output.last_http_status is not None and http_status is None:
+                http_status = rec.unauth_access_output.last_http_status
+            if rec.unauth_access_output.last_response_excerpt:
+                excerpt = redact_text(
+                    rec.unauth_access_output.last_response_excerpt, max_chars=240
+                )
+                break
     signal_class = ctx.stop_reason or (ctx.error_codes[-1] if ctx.error_codes else None)
     return SingleStepRefinementFeedback(
         plan_id=ctx.plan_id,
@@ -185,7 +194,16 @@ def resolve_final_outcome(ctx: Any) -> ValidationOutcome:
     has_verified_safe_http = any(
         isinstance(p, SafeHttpProof) and p.verified for p in ctx.all_proofs
     )
-    if has_verified_sqli or has_verified_xss or has_verified_cve or has_verified_safe_http:
+    has_verified_unauth = any(
+        isinstance(p, UnauthAccessProof) and p.verified for p in ctx.all_proofs
+    )
+    if (
+        has_verified_sqli
+        or has_verified_xss
+        or has_verified_cve
+        or has_verified_safe_http
+        or has_verified_unauth
+    ):
         return ValidationOutcome.CONFIRMED
     if "E_SCOPE" in ctx.error_codes or ctx.stop_reason == "E_SCOPE":
         return ValidationOutcome.POLICY_BLOCKED
@@ -220,6 +238,10 @@ def resolve_final_outcome(ctx: Any) -> ValidationOutcome:
         or (
             rec.safe_http_output is not None
             and rec.safe_http_output.detection_status == DetectionStatus.INCONCLUSIVE
+        )
+        or (
+            rec.unauth_access_output is not None
+            and rec.unauth_access_output.detection_status == DetectionStatus.INCONCLUSIVE
         )
         for rec in ctx.case_results
     )

@@ -91,6 +91,34 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     return 0 if (report.findings or report.not_validated) else 1
 
 
+def _cmd_predeploy(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from websecuritycheck.predeploy import run_predeploy_sdk_checklist, write_predeploy_artifacts
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            args.target,
+            source_dir=args.source or None,
+            authorized_scope=args.scope or None,
+            auth_headers=_parse_headers(args.header) or None,
+        )
+    )
+    print(
+        f"gate={report.gate_decision} exit_code={report.exit_code} "
+        f"secrets={len(report.secret_findings)} "
+        f"auth_anomalies={len(report.auth_guard_anomalies)} "
+        f"misconfig={len(report.misconfig_findings)}"
+    )
+    for err in report.operational_errors:
+        print(f"error: {err}", file=sys.stderr)
+    if args.output_dir:
+        paths = write_predeploy_artifacts(report, output_dir=args.output_dir)
+        for kind, path in paths.items():
+            print(f"{kind}: {path}")
+    return report.exit_code
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="websecuritycheck",
@@ -158,6 +186,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-pdf", action="store_true", help="skip PDF rendering when --report is set"
     )
     scan.set_defaults(func=_cmd_scan)
+
+    predeploy = sub.add_parser(
+        "predeploy",
+        help="run deterministic pre-deploy checklist (secrets, auth-guard, misconfig)",
+    )
+    predeploy.add_argument("--target", required=True, help="base URL of the staging/local app")
+    predeploy.add_argument("--source", help="optional path to local source repository")
+    predeploy.add_argument(
+        "--header",
+        action="append",
+        metavar="'Name: value'",
+        help="auth/request header; repeatable",
+    )
+    predeploy.add_argument(
+        "--scope",
+        action="append",
+        metavar="URL",
+        help="authorized scope entry; repeatable (default: --target)",
+    )
+    predeploy.add_argument(
+        "--output-dir",
+        dest="output_dir",
+        help="write JSON, SARIF 2.1.0, and HTML reports into this directory",
+    )
+    predeploy.set_defaults(func=_cmd_predeploy)
     return parser
 
 

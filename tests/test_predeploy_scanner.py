@@ -137,3 +137,71 @@ def test_predeploy_report_exit_codes_for_clean_and_error_states() -> None:
         operational_errors=["Target unreachable"],
     )
     assert err_report.exit_code == 1
+
+
+def test_deploy_gate_policy_checklist_runner_and_cli_predeploy(tmp_path: Path) -> None:
+    import asyncio
+
+    import httpx
+
+    from websecuritycheck.__main__ import build_parser
+    from websecuritycheck.predeploy import run_predeploy_sdk_checklist
+    from websecuritycheck.results.predeploy import DeployGatePolicy
+
+    repo = tmp_path / "app"
+    (repo / "src").mkdir(parents=True)
+    raw_secret = "sk_live_99887766554433221100aabbccdd"
+    (repo / "src" / "config.py").write_text(
+        f'STRIPE_KEY = "{raw_secret}"\nDEBUG = True\n',
+        encoding="utf-8",
+    )
+    (repo / "src" / "routes.js").write_text(
+        'const r = require("express").Router();\n'
+        'r.get("/api/admin/users", requireAuth, (req, res) => res.json({}));\n'
+        'r.get("/api/admin/export", (req, res) => res.json({}));\n',
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.env":
+            return httpx.Response(200, text="APP_SECRET=exposed_val_999\n")
+        return httpx.Response(404)
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://staging.app.test",
+            source_dir=repo,
+            authorized_scope=["https://staging.app.test"],
+            gate_policy=DeployGatePolicy(),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert report.gate_decision == "BLOCK"
+    assert report.exit_code == 2
+    assert len(report.secret_findings) == 1
+    assert len(report.auth_guard_anomalies) == 1
+    assert any(m.category == "EXPOSED_ENV_FILE" for m in report.misconfig_findings)
+    assert any(m.category == "DEBUG_MODE_ENABLED" for m in report.misconfig_findings)
+
+    sarif_text = report.to_sarif_json()
+    html_text = report.to_html()
+    assert raw_secret not in sarif_text
+    assert raw_secret not in html_text
+    assert "exposed_val_999" not in sarif_text
+    assert "Blocker" in html_text
+
+    # Test-only secret + non-blocker policy => WARN (exit_code=0)
+    warn_policy = DeployGatePolicy(
+        fail_on_real_secrets=False,
+        fail_on_blocker_misconfig=False,
+    )
+    warn_report = report.model_copy(update={"gate_policy": warn_policy})
+    assert warn_report.gate_decision == "WARN"
+    assert warn_report.exit_code == 0
+
+    parser = build_parser()
+    parsed = parser.parse_args(
+        ["predeploy", "--target", "https://staging.app.test", "--source", str(repo)]
+    )
+    assert parsed.command == "predeploy"
+    assert parsed.target == "https://staging.app.test"

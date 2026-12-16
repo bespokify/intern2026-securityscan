@@ -21,6 +21,7 @@ from .base import REGISTRY, Check, all_checks, get, register, scan_checks
 from .cookies import COOKIES
 from .cors import CORS
 from .headers import HEADERS
+from .misconfig_audit import run_misconfig_probes
 from .surface import SURFACE
 from .tls import TLS
 
@@ -35,5 +36,6 @@ __all__ = [
     "all_checks",
     "get",
     "register",
+    "run_misconfig_probes",
     "scan_checks",
 ]
