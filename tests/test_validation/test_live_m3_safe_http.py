@@ -314,7 +314,7 @@ async def test_live_m3_ssti_confirmed_and_negative_clean() -> None:
 @LIVE_M3_REQUIRED
 @async_test
 async def test_live_m3_nosqli_on_python_lab_and_negative_clean() -> None:
-    host = os.getenv("WEBSEC_LAB_HOST", "127.0.0.1").strip()
+    host = os.getenv("WEBSEC_LAB_HOST", "192.168.137.1").strip() or "192.168.137.1"
     py_origin = os.getenv("LIVE_M3_PYTHON_LAB_ORIGIN", f"http://{host}:4102").rstrip("/")
     executor, auth_ref = _build_executor(py_origin)
 

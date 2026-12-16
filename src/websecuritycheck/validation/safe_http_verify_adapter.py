@@ -117,15 +117,17 @@ def _inject_location(
     return url, headers, form_data, json_body
 
 
-_FORBIDDEN_CMD_TOKENS_RE = re.compile(
-    r"(?i)(?:\b(?:rm|curl|wget|nc|ncat|netcat|chmod|chown|mkfifo|dd|cat|python|python3|"
-    r"perl|ruby|php|powershell|cmd\.exe|kill|pkill|shutdown|reboot|whoami|id)\b|"
-    r"/etc/passwd|>\s*/|bash\s+-i|sh\s+-i)"
+_SAFE_CMD_CANARY_RE = re.compile(
+    r"^[A-Za-z0-9._-]{0,32}\s*"
+    r"(?:"
+    r"(?:;|\|\||&&|\|)\s*echo\s+\$\(\(\s*\d{1,6}\s*[*+-]\s*\d{1,6}\s*\)\)"
+    r"|\$\(\s*echo\s+\$\(\(\s*\d{1,6}\s*[*+-]\s*\d{1,6}\s*\)\)\s*\)"
+    r")\s*$"
 )
 
 
 def _is_safe_cmd_canary_payload(payload: str) -> bool:
-    return not bool(_FORBIDDEN_CMD_TOKENS_RE.search(payload))
+    return bool(_SAFE_CMD_CANARY_RE.match(payload))
 
 
 def _count_json_items(payload: Any) -> int:
@@ -254,14 +256,25 @@ class SafeHttpVerifyAdapter:
             marker = (expected_marker or "").strip()
             if not marker:
                 return None
-            if mode == SafeHttpVerifyMode.CMD_ECHO_CANARY and marker in payload:
+            if (
+                mode == SafeHttpVerifyMode.CMD_ECHO_CANARY
+                and marker.casefold() in payload.casefold()
+            ):
                 return None
+            max_status = 400 if mode == SafeHttpVerifyMode.CMD_ECHO_CANARY else 500
             probe_body = probe.text or ""
             base_body = baseline.text or ""
+            if marker.isdigit():
+                pat = re.compile(rf"(?<!\d){re.escape(marker)}(?!\d)")
+                marker_in_probe = bool(pat.search(probe_body))
+                marker_in_base = bool(pat.search(base_body))
+            else:
+                marker_in_probe = marker in probe_body
+                marker_in_base = marker in base_body
             if (
-                probe.status_code < 500
-                and marker in probe_body
-                and marker not in base_body
+                probe.status_code < max_status
+                and marker_in_probe
+                and not marker_in_base
                 and payload not in probe_body
             ):
                 return SafeHttpProof(

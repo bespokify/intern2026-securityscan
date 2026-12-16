@@ -323,6 +323,8 @@ def test_safe_http_verify_cmd_echo_canary_and_guardrails() -> None:
             return httpx.Response(200, json={"output": host})
         if request.url.path == "/api/v1/safe/ping":
             return httpx.Response(200, json={"output": host})
+        if request.url.path == "/api/v1/safe/substr":
+            return httpx.Response(200, json={"output": "id=1000123"})
         return httpx.Response(404)
 
     adapter = SafeHttpVerifyAdapter(
@@ -330,21 +332,27 @@ def test_safe_http_verify_cmd_echo_canary_and_guardrails() -> None:
         transport=httpx.MockTransport(handler),
     )
 
-    # 1. Dangerous command payload MUST be rejected with 0 HTTP requests sent
-    blocked = asyncio.run(
-        adapter.execute(
-            SafeHttpVerifyCapabilityInput(
-                target_url="https://app.test/api/v1/ping",
-                method="GET",
-                parameter_name="host",
-                parameter_location=InputLocation.QUERY,
-                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
-                payload_candidates=["localhost; cat /etc/passwd"],
-                expected_marker="root",
+    # 1. Dangerous / non-allowlisted command payloads MUST be rejected with 0 HTTP requests sent
+    for bad_payload in (
+        "localhost; cat /etc/passwd",
+        "localhost; c''at /etc/shadow",
+        "localhost; bash -c id",
+        "localhost; echo $((137*73)) > out.txt",
+    ):
+        blocked = asyncio.run(
+            adapter.execute(
+                SafeHttpVerifyCapabilityInput(
+                    target_url="https://app.test/api/v1/ping",
+                    method="GET",
+                    parameter_name="host",
+                    parameter_location=InputLocation.QUERY,
+                    verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                    payload_candidates=[bad_payload],
+                    expected_marker="10001",
+                )
             )
         )
-    )
-    assert blocked.error_code == "E_INVALID_ARGUMENT"
+        assert blocked.error_code == "E_INVALID_ARGUMENT", bad_payload
     assert calls == 0
 
     # 2. Positive shell arithmetic evaluation => CONFIRMED
@@ -381,18 +389,33 @@ def test_safe_http_verify_cmd_echo_canary_and_guardrails() -> None:
     )
     assert safe_execfile.detection_status == DetectionStatus.NOT_DETECTED
 
-    # 4. Marker embedded verbatim in payload => NOT_DETECTED (anti-reflection guard)
+    # 4. Marker embedded verbatim in payload OR digit substring => NOT_DETECTED
     verbatim = asyncio.run(
         adapter.execute(
             SafeHttpVerifyCapabilityInput(
-                target_url="https://app.test/api/v1/safe/ping",
+                target_url="https://app.test/api/v1/ping",
                 method="GET",
                 parameter_name="host",
                 parameter_location=InputLocation.QUERY,
                 verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
-                payload_candidates=["localhost; echo wsc_cmd_ok"],
-                expected_marker="wsc_cmd_ok",
+                payload_candidates=["localhost; echo $((137*73))"],
+                expected_marker="137",
             )
         )
     )
     assert verbatim.detection_status == DetectionStatus.NOT_DETECTED
+
+    substr_fp = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/safe/substr",
+                method="GET",
+                parameter_name="host",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["localhost; echo $((137*73))"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert substr_fp.detection_status == DetectionStatus.NOT_DETECTED

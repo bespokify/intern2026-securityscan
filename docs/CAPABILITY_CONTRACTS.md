@@ -219,6 +219,6 @@ Chạy kiểm chứng không phá hoại các `KNOWN_CVE` bằng danh sách temp
 ---
 
 ## 7. `SAFE_HTTP_VERIFY`
-- **Mục đích:** Xác minh đơn bước, nhận biết vị trí tham số (`QUERY`, `FORM`, `JSON_BODY`, `HEADER`, `PATH`) và không phá hủy cho `SSTI_ARITHMETIC`, `CRLF_HEADER_INJECTION`, `NOSQL_OPERATOR_DIFF`, và `CODE_EVAL_ARITHMETIC`.
+- **Mục đích:** Xác minh đơn bước, nhận biết vị trí tham số (`QUERY`, `FORM`, `JSON_BODY`, `HEADER`, `PATH`) và không phá hủy cho `SSTI_ARITHMETIC`, `CRLF_HEADER_INJECTION`, `NOSQL_OPERATOR_DIFF`, `CODE_EVAL_ARITHMETIC`, và `CMD_ECHO_CANARY` (toán học shell vô hại theo strict allowlist).
 - **Ràng buộc an toàn:** Chỉ cho phép `GET`/`POST`, `risk_profile=LOW`, tối đa `5` `payload_candidates`, tối đa `10` `max_requests`, đi qua `ScopeGuard` và `policy/redaction.py`.
 

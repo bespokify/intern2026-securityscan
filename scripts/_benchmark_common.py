@@ -432,7 +432,7 @@ async def _run_blackbox_benchmark(
     )
     canary_cfg = CanaryConfig(
         enable_blackbox_canary=True,
-        max_requests_per_input=12,
+        max_requests_per_input=15,
         max_total_requests=max_requests,
         max_consecutive_auth_failures=200,
         extra_headers=auth_headers,
