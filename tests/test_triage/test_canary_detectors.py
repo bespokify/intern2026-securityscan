@@ -525,6 +525,7 @@ def test_build_default_a05_canary_detectors_returns_ordered_protocol_instances()
         "ssti_canary",
         "crlf_canary",
         "nosqli_canary",
+        "cmdi_canary",
     ]
     assert all(isinstance(d, CanaryDetector) for d in detectors)
 
@@ -870,3 +871,47 @@ def test_xss_canary_probes_when_baseline_is_302_and_blocks_json_fp() -> None:
     assert len(result.signals) == 1
     assert result.signals[0].endpoint_id == ep_html.endpoint_id
     assert result.signals[0].vulnerability_category == VulnerabilityCategory.XSS
+
+
+def test_cmdi_canary_detects_dual_shell_arithmetic_and_suppresses_literal_echo_fp() -> None:
+    from websecuritycheck.triage import CMDiCanaryDetector
+
+    ep_vuln = make_endpoint(method="GET", path="/vuln/cmdi")
+    ep_safe = make_endpoint(method="GET", path="/safe/execfile")
+    ep_base = make_endpoint(method="GET", path="/safe/has-10001")
+    target = _make_target((ep_vuln, ep_safe, ep_base))
+    inputs = (
+        _make_input(input_id="INP-001", endpoint_id=ep_vuln.endpoint_id, name="host"),
+        _make_input(input_id="INP-002", endpoint_id=ep_safe.endpoint_id, name="host"),
+        _make_input(input_id="INP-003", endpoint_id=ep_base.endpoint_id, name="host"),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = parse_qs(request.url.query.decode("utf-8")).get("host", [""])[0]
+        if request.url.path == "/vuln/cmdi":
+            if "$((137*73))" in host:
+                return httpx.Response(200, json={"output": "ok\n10001"})
+            if "$((139*71))" in host:
+                return httpx.Response(200, json={"output": "ok\n9869"})
+            return httpx.Response(200, json={"output": host})
+        if request.url.path == "/safe/execfile":
+            return httpx.Response(200, json={"output": host})
+        if request.url.path == "/safe/has-10001":
+            return httpx.Response(200, text="Order #10001 and #9869")
+        return httpx.Response(404)
+
+    result = asyncio.run(
+        run_blackbox_canary_triage(
+            target,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True, max_requests_per_input=10),
+            detectors=(CMDiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert len(result.signals) == 1
+    sig = result.signals[0]
+    assert sig.endpoint_id == ep_vuln.endpoint_id
+    assert sig.detector_id == "cmdi_canary"
+    assert sig.vulnerability_category == VulnerabilityCategory.OS_COMMAND_INJECTION
+    assert sig.confidence == ConfidenceLevel.MEDIUM
