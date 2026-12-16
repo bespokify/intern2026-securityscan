@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -116,6 +117,17 @@ def _inject_location(
     return url, headers, form_data, json_body
 
 
+_FORBIDDEN_CMD_TOKENS_RE = re.compile(
+    r"(?i)(?:\b(?:rm|curl|wget|nc|ncat|netcat|chmod|chown|mkfifo|dd|cat|python|python3|"
+    r"perl|ruby|php|powershell|cmd\.exe|kill|pkill|shutdown|reboot|whoami|id)\b|"
+    r"/etc/passwd|>\s*/|bash\s+-i|sh\s+-i)"
+)
+
+
+def _is_safe_cmd_canary_payload(payload: str) -> bool:
+    return not bool(_FORBIDDEN_CMD_TOKENS_RE.search(payload))
+
+
 def _count_json_items(payload: Any) -> int:
     if isinstance(payload, list):
         return len(payload)
@@ -174,6 +186,10 @@ class SafeHttpVerifyAdapter:
             and request.parameter_name.casefold().strip() in _SENSITIVE_OR_TRANSPORT_HEADERS
         ):
             return "E_UNSUPPORTED_INPUT"
+        if request.verify_mode == SafeHttpVerifyMode.CMD_ECHO_CANARY and any(
+            not _is_safe_cmd_canary_payload(p) for p in request.payload_candidates
+        ):
+            return "E_INVALID_ARGUMENT"
         return None
 
     async def _send(
@@ -230,9 +246,15 @@ class SafeHttpVerifyAdapter:
                     )
             return None
 
-        if mode in {SafeHttpVerifyMode.SSTI_ARITHMETIC, SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC}:
-            marker = expected_marker or ""
+        if mode in {
+            SafeHttpVerifyMode.SSTI_ARITHMETIC,
+            SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC,
+            SafeHttpVerifyMode.CMD_ECHO_CANARY,
+        }:
+            marker = (expected_marker or "").strip()
             if not marker:
+                return None
+            if mode == SafeHttpVerifyMode.CMD_ECHO_CANARY and marker in payload:
                 return None
             probe_body = probe.text or ""
             base_body = baseline.text or ""

@@ -286,7 +286,8 @@
         "SSTI",
         "CRLF_INJECTION",
         "NOSQL_INJECTION",
-        "CODE_INJECTION"
+        "CODE_INJECTION",
+        "OS_COMMAND_INJECTION"
       ],
       "supported_input_locations": [
         "QUERY",

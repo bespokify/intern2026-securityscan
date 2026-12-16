@@ -308,3 +308,91 @@ def test_safe_http_verify_blocks_nosql_400_fp_crlf_none_marker_fp_and_401_probe(
     )
     assert auth_drop.error_code == "E_AUTH_EXPIRED"
     assert auth_drop.detection_status == DetectionStatus.INCONCLUSIVE
+
+
+def test_safe_http_verify_cmd_echo_canary_and_guardrails() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        host = request.url.params.get("host", "")
+        if request.url.path == "/api/v1/ping":
+            if "$((137*73))" in host:
+                return httpx.Response(200, json={"output": "localhost\n10001"})
+            return httpx.Response(200, json={"output": host})
+        if request.url.path == "/api/v1/safe/ping":
+            return httpx.Response(200, json={"output": host})
+        return httpx.Response(404)
+
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        transport=httpx.MockTransport(handler),
+    )
+
+    # 1. Dangerous command payload MUST be rejected with 0 HTTP requests sent
+    blocked = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/ping",
+                method="GET",
+                parameter_name="host",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["localhost; cat /etc/passwd"],
+                expected_marker="root",
+            )
+        )
+    )
+    assert blocked.error_code == "E_INVALID_ARGUMENT"
+    assert calls == 0
+
+    # 2. Positive shell arithmetic evaluation => CONFIRMED
+    confirmed = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/ping",
+                method="GET",
+                parameter_name="host",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["localhost; echo $((137*73))"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert confirmed.detection_status == DetectionStatus.CONFIRMED
+    assert len(confirmed.proofs) == 1
+    assert confirmed.proofs[0].verify_mode == SafeHttpVerifyMode.CMD_ECHO_CANARY
+
+    # 3. Safe execFile literal echo => NOT_DETECTED (0 FP)
+    safe_execfile = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/safe/ping",
+                method="GET",
+                parameter_name="host",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["localhost; echo $((137*73))"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert safe_execfile.detection_status == DetectionStatus.NOT_DETECTED
+
+    # 4. Marker embedded verbatim in payload => NOT_DETECTED (anti-reflection guard)
+    verbatim = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/api/v1/safe/ping",
+                method="GET",
+                parameter_name="host",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["localhost; echo wsc_cmd_ok"],
+                expected_marker="wsc_cmd_ok",
+            )
+        )
+    )
+    assert verbatim.detection_status == DetectionStatus.NOT_DETECTED
