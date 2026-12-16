@@ -11,14 +11,15 @@
 # Tactic registry runtime state (Stage A publishes here; not committed)
 .websec/
 
-# Reports produced by a local run
+# Transient reports from a local run (the reports/Week* deliverables are kept)
 report.json
 *.sarif
 *.sarif.json
 source_to_plan_report.html
-reports/predeploy-report*
-lab_a05_report*
-reports/lab_a05_report*
+/lab_a05_report.*
+reports/lab_a05_report_e2e.*
+reports/predeploy-report*.json
+reports/predeploy-report*.html
 
 # Python
 __pycache__/
