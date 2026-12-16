@@ -111,8 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--categories",
-        default="sqli,xss",
-        help="comma list: sqli,xss,code,crlf (default: sqli,xss)",
+        default="sqli,xss,code,ssti,crlf,nosql",
+        help="comma list: sqli,xss,code,ssti,crlf,nosql (default: all)",
     )
     scan.add_argument(
         "--header",

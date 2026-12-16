@@ -57,9 +57,12 @@ def _import_lab_factories():
     try:
         from test_tactic_planning._factories import (  # type: ignore
             WSTG_DIR,
+            enabled_safe_http_policy,
             enabled_xss_policy,
             reference_tactic_document,
+            safe_http_tactic_document,
             valid_plan_draft,
+            valid_safe_http_plan_draft,
             xss_tactic_document,
         )
     except ImportError as exc:  # pragma: no cover - installed-wheel path
@@ -71,9 +74,12 @@ def _import_lab_factories():
         ) from exc
     return (
         WSTG_DIR,
+        enabled_safe_http_policy,
         enabled_xss_policy,
         reference_tactic_document,
+        safe_http_tactic_document,
         valid_plan_draft,
+        valid_safe_http_plan_draft,
         xss_tactic_document,
     )
 
@@ -86,13 +92,16 @@ def default_lab_wiring() -> dict[VulnerabilityCategory, CategorySpec]:
     """
     (
         wstg_dir,
+        enabled_safe_http_policy,
         enabled_xss_policy,
         reference_tactic_document,
+        safe_http_tactic_document,
         valid_plan_draft,
+        valid_safe_http_plan_draft,
         xss_tactic_document,
     ) = _import_lab_factories()
 
-    return {
+    wiring = {
         VulnerabilityCategory.SQL_INJECTION: CategorySpec(
             category=VulnerabilityCategory.SQL_INJECTION,
             label="SQL Injection",
@@ -112,6 +121,24 @@ def default_lab_wiring() -> dict[VulnerabilityCategory, CategorySpec]:
             wstg_dir=Path(wstg_dir),
         ),
     }
+    # SAFE_HTTP_VERIFY vertical: code owns the probe payloads, so the
+    # deterministic planner is faithful and no LLM/external tool is needed.
+    for category, label in (
+        (VulnerabilityCategory.CODE_INJECTION, "Code Injection"),
+        (VulnerabilityCategory.SSTI, "SSTI"),
+        (VulnerabilityCategory.CRLF_INJECTION, "CRLF Injection"),
+        (VulnerabilityCategory.NOSQL_INJECTION, "NoSQL Injection"),
+    ):
+        wiring[category] = CategorySpec(
+            category=category,
+            label=label,
+            tool="safe-http-verify",
+            author=FakeTacticAuthor(safe_http_tactic_document(category)),
+            policy=enabled_safe_http_policy(),
+            det_draft=valid_safe_http_plan_draft(category),
+            wstg_dir=Path(wstg_dir),
+        )
+    return wiring
 
 
 def _deterministic_xss_draft() -> TestPlanDraft:
