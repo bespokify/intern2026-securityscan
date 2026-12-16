@@ -124,8 +124,8 @@ def _extract_js_auth_guards(
         if prefix == "/" or path.startswith(prefix):
             guards.append(mw)
 
-    # Check the route registration line (and up to 2 lines above/below for multiline calls).
-    lo = max(0, start_line - 2)
+    # Check the route registration line (and up to 2 lines below for multiline calls).
+    lo = max(0, start_line - 1)
     hi = min(len(lines), start_line + 2)
     snippet = " ".join(lines[lo:hi])
     for m in _JS_ROUTE_ARGS_RE.finditer(snippet):
