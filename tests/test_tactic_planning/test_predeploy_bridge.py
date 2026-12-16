@@ -14,6 +14,7 @@ from websecuritycheck.domain.analysis_models import VulnerabilityCategory
 from websecuritycheck.tactic_planning.category_spec import spec_for
 from websecuritycheck.tactic_planning.predeploy_bridge import (
     PlanToValidate,
+    build_report_from_executed,
     report_meta_for,
     run_and_report,
 )
@@ -184,3 +185,31 @@ def test_clean_run_exit_code_zero_and_artifacts_written(tmp_path):
     data = json.loads(run.artifacts["json"].read_text(encoding="utf-8"))
     assert data["target_url"] == TARGET
     assert data["confirmed_vulnerabilities"] == []
+
+
+def test_build_report_from_executed_aggregates_without_reexecution(tmp_path):
+    # The "already executed" entry point (used by the full M1->M2->M3 lab e2e):
+    # feed real results + meta, get the same dedup + gate + artifacts, no planner.
+    base = report_meta_for(_plan_for(VulnerabilityCategory.CODE_INJECTION).context)
+    code_meta = {**base, "category": "CODE_INJECTION", "refinement_applied": False}
+    ssti_meta = {**base, "category": "SSTI", "refinement_applied": True}
+    executed = [
+        (_result("HYP-A", ValidationOutcome.CONFIRMED, budget=6), code_meta),
+        (_result("HYP-A", ValidationOutcome.CONFIRMED, budget=4), ssti_meta),
+        (_result("HYP-B", ValidationOutcome.NOT_CONFIRMED), {
+            **base, "category": "CRLF_INJECTION", "endpoint": f"{TARGET}/redirect",
+            "parameter": "next",
+        }),
+    ]
+    run = build_report_from_executed(
+        target_url=TARGET, executed=executed, output_dir=tmp_path, stem="gate"
+    )
+    # Same (endpoint, parameter) under two labels collapses into one finding.
+    confirmed = run.report.confirmed_vulnerabilities
+    assert len(confirmed) == 1, [c.category for c in confirmed]
+    assert "CODE_INJECTION" in confirmed[0].category and "SSTI" in confirmed[0].category
+    assert confirmed[0].refinement_applied is True
+    assert run.exit_code == 2
+    assert run.report.requests_budget_used >= 10
+    assert run.refinements == []
+    assert {p.stem.split(".")[0] for p in run.artifacts.values()} == {"gate"}

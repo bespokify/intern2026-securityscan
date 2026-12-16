@@ -158,6 +158,40 @@ def _merge_confirmed_by_input(
     return out
 
 
+def build_report_from_executed(
+    *,
+    target_url: str,
+    mode: str = "HYBRID",
+    executed: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]],
+    canary_result: CanaryRunResult | None = None,
+    config_findings: Sequence[ConfigFinding | Mapping[str, Any]] = (),
+    operational_errors: Sequence[str] = (),
+    output_dir: str | Path | None = None,
+    stem: str = "predeploy-report",
+) -> PredeployRunResult:
+    """Aggregate ALREADY-executed Module 3 results into the pre-deploy report.
+
+    The counterpart to `run_and_report` for callers that have run Module 3
+    themselves (e.g. the full M1->M2->M3 lab pipeline): same de-duplication and
+    SDK aggregation, but no planning or execution happens here. Each tuple is a
+    `PlanExecutionResult` with its report metadata (`report_meta_for` keys plus
+    an optional `refinement_applied`).
+    """
+    merged = _merge_confirmed_by_input([(result, dict(meta)) for result, meta in executed])
+    report = build_predeploy_report(
+        target_url=target_url,
+        mode=mode,
+        m3_results=merged,
+        canary_result=canary_result,
+        config_findings=config_findings,
+        operational_errors=operational_errors,
+    )
+    artifacts: dict[str, Path] = {}
+    if output_dir is not None:
+        artifacts = write_predeploy_artifacts(report, output_dir=output_dir, stem=stem)
+    return PredeployRunResult(report=report, artifacts=artifacts, refinements=[])
+
+
 def run_and_report(
     *,
     target_url: str,
@@ -222,6 +256,7 @@ __all__ = [
     "CATEGORY_SEVERITY",
     "PlanToValidate",
     "PredeployRunResult",
+    "build_report_from_executed",
     "report_meta_for",
     "run_and_report",
 ]

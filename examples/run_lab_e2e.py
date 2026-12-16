@@ -66,6 +66,11 @@ from websecuritycheck.pipeline import (  # noqa: E402
     run_module2,
 )
 from websecuritycheck.tactic_planning.contracts import SQLiSafetyPolicy  # noqa: E402
+from websecuritycheck.tactic_planning.predeploy_bridge import (  # noqa: E402
+    CATEGORY_CWE,
+    CATEGORY_SEVERITY,
+    build_report_from_executed,
+)
 from websecuritycheck.tactic_planning.stage_a import (  # noqa: E402
     FakeTacticAuthor,
     FileTacticRegistry,
@@ -343,9 +348,12 @@ async def _run(use_llm: bool, report_path: Path) -> int:
             findings.append(
                 {
                     "category": cat["label"],
+                    "category_enum": category,
                     "handoff": handoff,
                     "result": result,
                     "sink_code": sink_obj.code_window if sink_obj else None,
+                    "sink_file": sink_obj.file_path if sink_obj else None,
+                    "sink_line": sink_obj.start_line if sink_obj else None,
                     "rationale": hypothesis.rationale,
                 }
             )
@@ -397,11 +405,53 @@ async def _run(use_llm: bool, report_path: Path) -> int:
     confirmed = sum(1 for f in findings if f["result"].outcome.value == "CONFIRMED")
     print(f"\n[report] {len(findings)} endpoint(s), {confirmed} CONFIRMED -> {report_path}")
 
+    _emit_predeploy_report(findings, report_dir=report_path.parent)
+
     pdf_path = report_path.with_suffix(".pdf")
     print("[pdf] rendering with headless Chromium ...", flush=True)
     if await render_pdf(html_text, pdf_path):
         print(f"[pdf] {pdf_path}")
     return 0
+
+
+def _emit_predeploy_report(findings: list[dict], *, report_dir: Path) -> None:
+    """Aggregate the real M3 results into the SDK pre-deploy gate report.
+
+    The same findings that drive the human-facing HTML/PDF also feed the Task 4
+    pre-deploy report (JSON + SARIF + HTML + exit_code) via the Partner-zone
+    bridge - one run, both report systems, no re-execution.
+    """
+    executed = []
+    for finding in findings:
+        category = finding["category_enum"]
+        target = finding["handoff"]["resolved_target"]
+        executed.append((
+            finding["result"],
+            {
+                "category": category.value,
+                "cwe": CATEGORY_CWE.get(category, "CWE-74"),
+                "severity": CATEGORY_SEVERITY.get(category, "HIGH"),
+                "endpoint": target["endpoint"]["url"],
+                "parameter": target["input"]["parameter"],
+                "file_path": finding.get("sink_file"),
+                "line": finding.get("sink_line"),
+                "refinement_applied": False,
+            },
+        ))
+    run = build_report_from_executed(
+        target_url=LAB_URL,
+        mode="HYBRID",
+        executed=executed,
+        output_dir=report_dir,
+        stem="predeploy-report-e2e",
+    )
+    print(
+        f"[gate] pre-deploy exit_code {run.report.exit_code} "
+        f"({len(run.report.confirmed_vulnerabilities)} confirmed, "
+        f"{run.report.requests_budget_used} requests)"
+    )
+    for kind, path in run.artifacts.items():
+        print(f"[gate] {kind}: {path}")
 
 
 def main() -> int:

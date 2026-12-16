@@ -16,7 +16,9 @@ report.json
 *.sarif
 *.sarif.json
 source_to_plan_report.html
-reports/predeploy-report.*
+reports/predeploy-report*
+lab_a05_report*
+reports/lab_a05_report*
 
 # Python
 __pycache__/
