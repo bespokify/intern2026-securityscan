@@ -184,8 +184,15 @@ class GenerationResult:
     hypotheses: list[Hypothesis] = field(default_factory=list)
     limitations: list[str] = field(default_factory=list)
     #: hypothesis_id -> correlation_id, so the guard can re-check each one
-    #: against the record it came from.
+    #: against the record it came from. A hypothesis built from a blackbox
+    #: canary maps to the canary `signal_id` instead (see `hypothesis.canary`).
     provenance: dict[str, str] = field(default_factory=dict)
+    #: `EVD-` id used on a canary hypothesis -> the canary's own `CAN-EVD-` ref,
+    #: so a normalized reference can always be traced back to its HTTP exchange.
+    evidence_aliases: dict[str, str] = field(default_factory=dict)
+    #: static hypothesis_id -> canary signal_ids that hit the same endpoint,
+    #: input and category. Corroboration only: it never raises confidence.
+    corroborated_by_canary: dict[str, list[str]] = field(default_factory=dict)
 
 
 def heuristic_selector(request: SelectionRequest) -> list[int]:
@@ -256,11 +263,17 @@ def generate_hypotheses(
 
 
 class _Counter:
-    """Hands out `HYP-001` / `VCR-001` in order. Ids are the SDK's to assign."""
+    """Hands out `HYP-001` / `VCR-001` in order. Ids are the SDK's to assign.
 
-    def __init__(self) -> None:
-        self._hypothesis = 0
-        self._proposal = 0
+    `start` / `proposal_start` let a second generator (the canary one) continue
+    numbering after the first, so ids stay unique across a merged result.
+    """
+
+    def __init__(self, start: int = 1, proposal_start: int = 1) -> None:
+        if start < 1 or proposal_start < 1:
+            raise ValueError("id numbering starts at 1")
+        self._hypothesis = start - 1
+        self._proposal = proposal_start - 1
 
     def hypothesis_id(self) -> str:
         self._hypothesis += 1
