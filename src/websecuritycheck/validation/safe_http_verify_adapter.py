@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -116,6 +117,19 @@ def _inject_location(
     return url, headers, form_data, json_body
 
 
+_SAFE_CMD_CANARY_RE = re.compile(
+    r"^[A-Za-z0-9._-]{0,32}\s*"
+    r"(?:"
+    r"(?:;|\|\||&&|\|)\s*echo\s+\$\(\(\s*\d{1,6}\s*[*+-]\s*\d{1,6}\s*\)\)"
+    r"|\$\(\s*echo\s+\$\(\(\s*\d{1,6}\s*[*+-]\s*\d{1,6}\s*\)\)\s*\)"
+    r")\s*$"
+)
+
+
+def _is_safe_cmd_canary_payload(payload: str) -> bool:
+    return bool(_SAFE_CMD_CANARY_RE.match(payload))
+
+
 def _count_json_items(payload: Any) -> int:
     if isinstance(payload, list):
         return len(payload)
@@ -174,6 +188,10 @@ class SafeHttpVerifyAdapter:
             and request.parameter_name.casefold().strip() in _SENSITIVE_OR_TRANSPORT_HEADERS
         ):
             return "E_UNSUPPORTED_INPUT"
+        if request.verify_mode == SafeHttpVerifyMode.CMD_ECHO_CANARY and any(
+            not _is_safe_cmd_canary_payload(p) for p in request.payload_candidates
+        ):
+            return "E_INVALID_ARGUMENT"
         return None
 
     async def _send(
@@ -230,16 +248,33 @@ class SafeHttpVerifyAdapter:
                     )
             return None
 
-        if mode in {SafeHttpVerifyMode.SSTI_ARITHMETIC, SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC}:
-            marker = expected_marker or ""
+        if mode in {
+            SafeHttpVerifyMode.SSTI_ARITHMETIC,
+            SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC,
+            SafeHttpVerifyMode.CMD_ECHO_CANARY,
+        }:
+            marker = (expected_marker or "").strip()
             if not marker:
                 return None
+            if (
+                mode == SafeHttpVerifyMode.CMD_ECHO_CANARY
+                and marker.casefold() in payload.casefold()
+            ):
+                return None
+            max_status = 400 if mode == SafeHttpVerifyMode.CMD_ECHO_CANARY else 500
             probe_body = probe.text or ""
             base_body = baseline.text or ""
+            if marker.isdigit():
+                pat = re.compile(rf"(?<!\d){re.escape(marker)}(?!\d)")
+                marker_in_probe = bool(pat.search(probe_body))
+                marker_in_base = bool(pat.search(base_body))
+            else:
+                marker_in_probe = marker in probe_body
+                marker_in_base = marker in base_body
             if (
-                probe.status_code < 500
-                and marker in probe_body
-                and marker not in base_body
+                probe.status_code < max_status
+                and marker_in_probe
+                and not marker_in_base
                 and payload not in probe_body
             ):
                 return SafeHttpProof(

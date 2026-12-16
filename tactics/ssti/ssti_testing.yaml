@@ -10,8 +10,8 @@ scope:
     - "FORM"
     - "JSON_BODY"
   limitations:
-    - "Non-destructive context-aware arithmetic template-expression verification via SAFE_HTTP_VERIFY"
-    - "Excludes sandbox escapes, RCE gadget chains, filesystem access, and interactsh/OOB callbacks"
+    - "Non-destructive template arithmetic evaluation verification via SAFE_HTTP_VERIFY (SSTI_ARITHMETIC)"
+    - "Strictly forbids template sandbox escapes, OS commands, or file reads"
 
 references:
   - "WSTG-v42-INPV-18"
@@ -49,10 +49,10 @@ capabilities:
     role: "required"
 
 safety_rules:
-  - "Only execute location-aware SAFE_HTTP_VERIFY with verify_mode=SSTI_ARITHMETIC using benign arithmetic template expressions"
-  - "Never attempt sandbox escape, gadget-chain RCE, file reads, or outbound interactsh/OOB traffic"
+  - "Only execute location-aware SAFE_HTTP_VERIFY with verify_mode=SSTI_ARITHMETIC using benign template math probes"
+  - "Never attempt template sandbox escapes, object traversal RCE, or outbound callbacks"
   - "Use risk_profile=LOW, <= 5 payload candidates, and bounded max_requests <= 10"
-  - "CONFIRMED requires benign arithmetic template evaluation proof via SAFE_HTTP_VERIFY with verified=true and redacted evidence_excerpt"
+  - "CONFIRMED requires evaluated arithmetic marker absent from both baseline and literal payload"
 
 steps:
   - id: "preflight"
@@ -73,11 +73,11 @@ steps:
         reason: "Proceed to baseline HTTP reachability check"
 
   - id: "baseline"
-    goal: "Confirm target reachability and verify baseline does not contain the arithmetic marker"
+    goal: "Confirm target reachability and verify baseline does not contain arithmetic marker"
     recommended_capability: "HTTP_REQUEST"
     guidance: >-
       Call HTTP_REQUEST (1-2 samples) to verify the target responds cleanly and does not already
-      contain the template evaluation marker.
+      contain the expected template arithmetic marker.
     suggested_inputs:
       sample_count: 2
       timeout_seconds: 15
@@ -90,14 +90,14 @@ steps:
         reason: "Auth failure, rate limit, or WAF blocked baseline request"
       - when: "baseline_ready"
         action: "safe_ssti_verify"
-        reason: "Target reachable; proceed to context-aware template evaluation verification"
+        reason: "Target reachable; proceed to template arithmetic verification"
 
   - id: "safe_ssti_verify"
-    goal: "Run location-aware SAFE_HTTP_VERIFY (SSTI_ARITHMETIC) tailored to redacted template syntax"
+    goal: "Run location-aware SAFE_HTTP_VERIFY (SSTI_ARITHMETIC) tailored to template engine"
     recommended_capability: "SAFE_HTTP_VERIFY"
     guidance: >-
-      Inspect the redacted sink context (template engine syntax and input location) and invoke
-      SAFE_HTTP_VERIFY with verify_mode=SSTI_ARITHMETIC using at most 5 benign arithmetic candidates.
+      Choose benign arithmetic template expressions matching the detected engine (Jinja2/Nunjucks
+      '{{137*73}}', EJS '<%= 137*73 %>', Pug '#{137*73}') with expected_marker='10001'.
     suggested_inputs:
       risk_profile: "LOW"
       max_requests: 6
@@ -105,7 +105,7 @@ steps:
     next_options:
       - when: "proof_matched"
         action: "finalize"
-        reason: "Benign arithmetic marker evaluated in response; verify proof invariants"
+        reason: "Template arithmetic marker evaluated in response; verify proof invariants"
       - when: "not_detected"
         action: "finalize"
         reason: "SAFE_HTTP_VERIFY completed cleanly with no template evaluation"
@@ -114,15 +114,15 @@ steps:
         reason: "Rate limit, auth barrier, or transport error prevented verification"
 
   - id: "finalize"
-    goal: "Evaluate SAFE_HTTP_VERIFY proof and evidence invariants"
+    goal: "Evaluate SAFE_HTTP_VERIFY SSTI proof and evidence invariants"
     recommended_capability: null
     guidance: >-
-      Confirm only when SAFE_HTTP_VERIFY (SSTI_ARITHMETIC) returns a SafeHttpProof with verified=true,
-      non-empty redacted evidence_excerpt, and the marker was absent in baseline.
+      Confirm only when SAFE_HTTP_VERIFY (SSTI_ARITHMETIC) returns a SafeHttpProof with
+      verified=true, non-empty redacted evidence_excerpt, and the marker was absent in baseline.
     next_options:
       - when: "verified_safe_http_proof"
         action: "CONFIRMED"
-        reason: "SAFE_HTTP_VERIFY confirmed benign template-expression evaluation with redacted evidence"
+        reason: "SAFE_HTTP_VERIFY confirmed template arithmetic evaluation with redacted evidence"
       - when: "missing_evidence_or_ambiguous"
         action: "INCONCLUSIVE"
         reason: "Verification lacked verified proof or was interrupted by auth/rate-limit"

@@ -6,9 +6,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surface
+from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
+from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
+from .checks.misconfig_audit import run_misconfig_probes
 from .results.predeploy import (
     ConfigFinding,
     ConfirmedFinding,
+    DeployGatePolicy,
     PotentialFinding,
     PreDeployScanReport,
 )
@@ -47,6 +52,10 @@ def build_predeploy_report(
     m3_results: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]] = (),
     canary_result: CanaryRunResult | None = None,
     config_findings: Sequence[ConfigFinding | Mapping[str, Any]] = (),
+    secret_findings: Sequence[SecretFindingRecord] = (),
+    auth_guard_anomalies: Sequence[AuthGuardSurfaceRecord] = (),
+    misconfig_findings: Sequence[MisconfigAuditRecord] = (),
+    gate_policy: DeployGatePolicy | None = None,
     operational_errors: Sequence[str] = (),
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
@@ -104,8 +113,63 @@ def build_predeploy_report(
         confirmed_vulnerabilities=confirmed,
         potential_findings=potentials,
         config_findings=configs,
+        secret_findings=list(secret_findings),
+        auth_guard_anomalies=list(auth_guard_anomalies),
+        misconfig_findings=list(misconfig_findings),
+        gate_policy=gate_policy or DeployGatePolicy(),
         operational_errors=list(operational_errors),
         requests_budget_used=budget_used,
+    )
+
+
+async def run_predeploy_sdk_checklist(
+    target_url: str,
+    *,
+    source_dir: str | Path | None = None,
+    authorized_scope: Sequence[str] | None = None,
+    auth_headers: Mapping[str, str] | None = None,
+    gate_policy: DeployGatePolicy | None = None,
+    timeout_seconds: float = 10.0,
+    transport: Any = None,
+) -> PreDeployScanReport:
+    """Run deterministic Plan 2 SDK checklist (Secrets + Auth-Guard + Misconfig)."""
+    scope = list(authorized_scope) if authorized_scope else [target_url]
+    secrets: list[SecretFindingRecord] = []
+    auth_anomalies: list[AuthGuardSurfaceRecord] = []
+    misconfigs: list[MisconfigAuditRecord] = []
+    op_errors: list[str] = []
+
+    if source_dir is not None:
+        repo = Path(source_dir)
+        if not repo.is_dir():
+            op_errors.append(f"source_dir does not exist: {source_dir}")
+        else:
+            sec_res = scan_repository_secrets(repo)
+            secrets.extend(sec_res.findings)
+            ag_res = analyze_auth_guard_surface(repo)
+            auth_anomalies.extend(ag_res.anomalies)
+            misconfigs.extend(scan_repository_misconfigurations(repo))
+
+    try:
+        dyn_misconfigs = await run_misconfig_probes(
+            target_url,
+            authorized_scope=scope,
+            headers=auth_headers,
+            timeout_seconds=timeout_seconds,
+            transport=transport,
+        )
+        misconfigs.extend(dyn_misconfigs)
+    except Exception as exc:
+        op_errors.append(f"Dynamic misconfig probes failed: {exc}")
+
+    return build_predeploy_report(
+        target_url=target_url,
+        mode="WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST",
+        secret_findings=secrets,
+        auth_guard_anomalies=auth_anomalies,
+        misconfig_findings=misconfigs,
+        gate_policy=gate_policy,
+        operational_errors=op_errors,
     )
 
 
@@ -127,4 +191,8 @@ def write_predeploy_artifacts(
     return {"json": json_path, "sarif": sarif_path, "html": html_path}
 
 
-__all__ = ["build_predeploy_report", "write_predeploy_artifacts"]
+__all__ = [
+    "build_predeploy_report",
+    "run_predeploy_sdk_checklist",
+    "write_predeploy_artifacts",
+]

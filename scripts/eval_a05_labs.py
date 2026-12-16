@@ -350,8 +350,8 @@ async def _evaluate_target_blackbox(
     print(f"[{name}][BLACKBOX] Stage 2/2: Lightweight Canary Triage ...", flush=True)
     canary_cfg = CanaryConfig(
         enable_blackbox_canary=True,
-        max_requests_per_input=12,
-        max_total_requests=220,
+        max_requests_per_input=15,
+        max_total_requests=260,
         extra_headers=auth_headers,
     )
     canary_res = await run_blackbox_canary_triage(

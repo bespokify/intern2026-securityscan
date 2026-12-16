@@ -5,6 +5,7 @@ from __future__ import annotations
 from .detectors import (
     DBMS_ERROR_SIGNATURES,
     XSS_CANARY_PAYLOAD,
+    CMDiCanaryDetector,
     CRLFCanaryDetector,
     NoSQLiCanaryDetector,
     SQLiCanaryDetector,
@@ -39,6 +40,7 @@ __all__ = [
     "DBMS_ERROR_SIGNATURES",
     "DEFAULT_DESTRUCTIVE_PATH_TOKENS",
     "XSS_CANARY_PAYLOAD",
+    "CMDiCanaryDetector",
     "CRLFCanaryDetector",
     "CanaryBaseline",
     "CanaryBudgetExhaustedError",

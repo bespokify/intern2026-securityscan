@@ -30,6 +30,10 @@ from .models import (
     SQLiTechnique,
     TemplateProof,
     TestCaseExecutionRecord,
+    UnauthAccessCapabilityInput,
+    UnauthAccessCapabilityOutput,
+    UnauthAccessMode,
+    UnauthAccessProof,
     ValidationOutcome,
     XssDetectionCapabilityInput,
     XssDetectionCapabilityOutput,
@@ -46,6 +50,7 @@ from .resolvers import (
 )
 from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
+from .unauth_access_adapter import UnauthAccessAdapter
 from .verifier import (
     verify_browser_xss_proofs,
     verify_cve_safe_check_proofs,
@@ -93,6 +98,11 @@ __all__ = [
     "SqlmapDetectionAdapter",
     "TemplateProof",
     "TestCaseExecutionRecord",
+    "UnauthAccessAdapter",
+    "UnauthAccessCapabilityInput",
+    "UnauthAccessCapabilityOutput",
+    "UnauthAccessMode",
+    "UnauthAccessProof",
     "ValidationOutcome",
     "ValidationPlanExecutor",
     "XSSProof",
