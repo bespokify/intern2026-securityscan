@@ -7,7 +7,7 @@ explaining why no plan was produced.
 
 from __future__ import annotations
 
-from .coordinator import prepare_sql_injection_plan
+from .coordinator import prepare_sql_injection_plan, prepare_validation_plan
 from .handoff import build_m3_handoff, render_report_html
 from .models import (
     ExecutionLimits,
@@ -36,15 +36,26 @@ from .planner import (
     StrandsPlanner,
     prompt_for,
 )
+from .refinement import (
+    MAX_REFINEMENTS,
+    MIN_REMAINING_BUDGET,
+    PlanExecutor,
+    RefinementConfig,
+    RefinementOutcome,
+    run_with_refinement,
+)
 from .report import format_test_plan
 from .validation import assemble_plan, validate_plan
 
 __all__ = [
+    "MAX_REFINEMENTS",
+    "MIN_REMAINING_BUDGET",
     "PROMPT_VERSION",
     "DefaultRequestTemplateResolver",
     "ExecutionLimits",
     "FakePlanner",
     "GuardedHypothesisContext",
+    "PlanExecutor",
     "Planner",
     "PlannerError",
     "PlanningContext",
@@ -52,6 +63,8 @@ __all__ = [
     "PlanningPreparationResult",
     "PlanningStage",
     "PlanningStatus",
+    "RefinementConfig",
+    "RefinementOutcome",
     "RequestTemplateResolver",
     "ResolvedRequestTemplate",
     "StopCondition",
@@ -66,7 +79,9 @@ __all__ = [
     "build_m3_handoff",
     "format_test_plan",
     "prepare_sql_injection_plan",
+    "prepare_validation_plan",
     "prompt_for",
     "render_report_html",
+    "run_with_refinement",
     "validate_plan",
 ]

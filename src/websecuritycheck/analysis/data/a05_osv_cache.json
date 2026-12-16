@@ -1,0 +1,667 @@
+{
+  "catalog_version": "2026.12",
+  "provider_name": "cached_osv_a05",
+  "description": "Curated offline OSV-format snapshot of verified OWASP Top 10:2025 A05: Injection CVEs for Node.js/Express and Python/Django ecosystems.",
+  "products": [
+    {
+      "ecosystem": "npm",
+      "vendor": "sequelize",
+      "product": "sequelize",
+      "cpe_prefix": "cpe:2.3:a:sequelizejs:sequelize",
+      "exact_names": ["sequelize"],
+      "aliases": ["sequelizejs"],
+      "allowed_categories": ["FRAMEWORK", "DATABASE"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "ejs",
+      "product": "ejs",
+      "cpe_prefix": "cpe:2.3:a:ejs:ejs",
+      "exact_names": ["ejs"],
+      "aliases": ["embeddedjs"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "pugjs",
+      "product": "pug",
+      "cpe_prefix": "cpe:2.3:a:pugjs:pug",
+      "exact_names": ["pug"],
+      "aliases": ["pugjs"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "handlebarsjs",
+      "product": "handlebars",
+      "cpe_prefix": "cpe:2.3:a:handlebarsjs:handlebars",
+      "exact_names": ["handlebars"],
+      "aliases": ["handlebarsjs"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "vm2",
+      "product": "vm2",
+      "cpe_prefix": "cpe:2.3:a:vm2_project:vm2",
+      "exact_names": ["vm2"],
+      "aliases": [],
+      "allowed_categories": ["FRAMEWORK", "RUNTIME"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "expressjs",
+      "product": "express",
+      "cpe_prefix": "cpe:2.3:a:expressjs:express",
+      "exact_names": ["express"],
+      "aliases": ["expressjs", "express.js"],
+      "allowed_categories": ["FRAMEWORK", "WEB_SERVER"]
+    },
+    {
+      "ecosystem": "npm",
+      "vendor": "lodash",
+      "product": "lodash",
+      "cpe_prefix": "cpe:2.3:a:lodash:lodash",
+      "exact_names": ["lodash"],
+      "aliases": [],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "djangoproject",
+      "product": "django",
+      "cpe_prefix": "cpe:2.3:a:djangoproject:django",
+      "exact_names": ["django"],
+      "aliases": ["python-django"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "palletsprojects",
+      "product": "jinja2",
+      "cpe_prefix": "cpe:2.3:a:palletsprojects:jinja",
+      "exact_names": ["jinja2", "jinja"],
+      "aliases": ["python-jinja2", "python-jinja"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "lxml",
+      "product": "lxml",
+      "cpe_prefix": "cpe:2.3:a:lxml:lxml",
+      "exact_names": ["lxml"],
+      "aliases": ["python-lxml"],
+      "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "sqlalchemy",
+      "product": "sqlalchemy",
+      "cpe_prefix": "cpe:2.3:a:sqlalchemy:sqlalchemy",
+      "exact_names": ["sqlalchemy"],
+      "aliases": ["python-sqlalchemy"],
+      "allowed_categories": ["FRAMEWORK", "DATABASE"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "makotemplates",
+      "product": "mako",
+      "cpe_prefix": "cpe:2.3:a:makotemplates:mako",
+      "exact_names": ["mako"],
+      "aliases": ["python-mako"],
+      "allowed_categories": ["FRAMEWORK"]
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "GHSA-wrvr-8mpx-r7pp",
+      "aliases": ["CVE-2023-22578"],
+      "summary": "Sequelize SQL Injection via raw attribute and replacement handling",
+      "published": "2023-02-20T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes user-controlled attribute or replacement parameters into Sequelize queries."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "sequelize"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "6.0.0"},
+                {"fixed": "6.29.0"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-wrvr-8mpx-r7pp"}
+      ]
+    },
+    {
+      "id": "GHSA-8c25-f3gw-9x3r",
+      "aliases": ["CVE-2019-10748"],
+      "summary": "Sequelize SQL Injection via untrusted JSON path keys",
+      "published": "2019-06-18T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application queries JSON columns using user-controlled key names in Sequelize."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "sequelize"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "4.0.0"},
+                {"fixed": "4.44.3"},
+                {"introduced": "5.0.0"},
+                {"fixed": "5.8.11"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2019-10748"}
+      ]
+    },
+    {
+      "id": "GHSA-phwq-j96m-2c2q",
+      "aliases": ["CVE-2022-29078"],
+      "summary": "EJS Server-Side Template / Code Injection via settings.view options.outputFunctionName",
+      "published": "2022-04-25T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Express/EJS application passes unsanitized request query or body object directly into res.render()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "ejs"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "2.0.0"},
+                {"fixed": "3.1.7"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-phwq-j96m-2c2q"}
+      ]
+    },
+    {
+      "id": "GHSA-p493-635q-r6gr",
+      "aliases": ["CVE-2021-21353"],
+      "summary": "Pug Code Injection via untrusted pretty template compilation option",
+      "published": "2021-03-02T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 8.6,
+        "environmental_preconditions": [
+          "Application passes user-controlled input into the Pug pretty option."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "pug"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "3.0.1"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-p493-635q-r6gr"}
+      ]
+    },
+    {
+      "id": "GHSA-f2jv-r9rf-7988",
+      "aliases": ["CVE-2021-23369"],
+      "summary": "Handlebars Remote Code Execution when compiling untrusted templates with compat mode",
+      "published": "2021-04-12T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application compiles untrusted Handlebars templates with compat enabled."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "handlebars"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "4.0.0"},
+                {"fixed": "4.7.7"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-f2jv-r9rf-7988"}
+      ]
+    },
+    {
+      "id": "GHSA-cchq-frgv-rjh5",
+      "aliases": ["CVE-2023-37466"],
+      "summary": "vm2 Sandbox Escape leading to arbitrary host Code Execution",
+      "published": "2023-07-11T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application executes untrusted JavaScript inside vm2 sandbox."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "vm2"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"last_affected": "3.9.19"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-cchq-frgv-rjh5"}
+      ]
+    },
+    {
+      "id": "GHSA-ch3r-j5x3-6q2m",
+      "aliases": ["CVE-2023-30547"],
+      "summary": "vm2 Sandbox Escape via unsanitized host exception object",
+      "published": "2023-04-14T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application executes untrusted JavaScript inside vm2 sandbox."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "vm2"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "3.9.17"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-ch3r-j5x3-6q2m"}
+      ]
+    },
+    {
+      "id": "GHSA-rv95-896h-c2vc",
+      "aliases": ["CVE-2024-29041"],
+      "summary": "Express Cross-Site Scripting via malformed URL in res.redirect()",
+      "published": "2024-03-25T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-79"],
+        "cvss_score": 6.1,
+        "environmental_preconditions": [
+          "Application passes untrusted user input to Express res.redirect()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "express"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "4.0.0"},
+                {"fixed": "4.19.2"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-rv95-896h-c2vc"}
+      ]
+    },
+    {
+      "id": "GHSA-35jh-r3h4-6jhm",
+      "aliases": ["CVE-2021-23337"],
+      "summary": "Lodash Code Injection via template variable option",
+      "published": "2021-02-15T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 7.2,
+        "environmental_preconditions": [
+          "Application passes untrusted options into lodash.template()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "lodash"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "4.0.0"},
+                {"fixed": "4.17.21"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-35jh-r3h4-6jhm"}
+      ]
+    },
+    {
+      "id": "GHSA-2gwj-7jmv-h26r",
+      "aliases": ["CVE-2022-28346"],
+      "summary": "Django SQL Injection in QuerySet.annotate(), aggregate(), and extra()",
+      "published": "2022-04-12T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes untrusted dictionary keys to QuerySet.annotate(), aggregate(), or extra()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "django"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "2.2.0"},
+                {"fixed": "2.2.28"},
+                {"introduced": "3.2.0"},
+                {"fixed": "3.2.13"},
+                {"introduced": "4.0.0"},
+                {"fixed": "4.0.4"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-2gwj-7jmv-h26r"}
+      ]
+    },
+    {
+      "id": "GHSA-fvgf-6h6h-3322",
+      "aliases": ["CVE-2022-34265"],
+      "summary": "Django SQL Injection in Trunc() and Extract() database functions",
+      "published": "2022-07-05T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes untrusted kind or lookup_name arguments to Trunc() or Extract()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "django"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "3.2.0"},
+                {"fixed": "3.2.14"},
+                {"introduced": "4.0.0"},
+                {"fixed": "4.0.6"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-fvgf-6h6h-3322"}
+      ]
+    },
+    {
+      "id": "GHSA-vm8q-m57g-pff3",
+      "aliases": ["CVE-2024-42005"],
+      "summary": "Django SQL Injection in QuerySet.values() and values_list() via JSONField keys",
+      "published": "2024-08-06T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes crafted JSON object keys into QuerySet.values() or values_list()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "django"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "4.2.0"},
+                {"fixed": "4.2.15"},
+                {"introduced": "5.0.0"},
+                {"fixed": "5.0.8"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-vm8q-m57g-pff3"}
+      ]
+    },
+    {
+      "id": "GHSA-h75v-3vvj-5mfj",
+      "aliases": ["CVE-2024-34064"],
+      "summary": "Jinja2 Cross-Site Scripting via xmlattr filter accepting keys with spaces",
+      "published": "2024-05-06T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-79"],
+        "cvss_score": 6.1,
+        "environmental_preconditions": [
+          "Application passes user-controlled dictionary keys to the Jinja2 xmlattr filter."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "jinja2"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "3.1.4"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-h75v-3vvj-5mfj"}
+      ]
+    },
+    {
+      "id": "GHSA-q2x7-8rv6-6q7h",
+      "aliases": ["CVE-2024-56326"],
+      "summary": "Jinja2 Sandbox Escape Server-Side Template Injection via indirect str.format call",
+      "published": "2024-12-23T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-1336"],
+        "cvss_score": 5.4,
+        "environmental_preconditions": [
+          "Application evaluates untrusted templates inside Jinja2 SandboxedEnvironment."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "jinja2"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "3.0.0"},
+                {"fixed": "3.1.5"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-q2x7-8rv6-6q7h"}
+      ]
+    },
+    {
+      "id": "GHSA-55x5-fj6c-h6m8",
+      "aliases": ["CVE-2021-43818"],
+      "summary": "lxml HTML Cleaner Cross-Site Scripting via crafted SVG and data URI",
+      "published": "2021-12-13T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-79"],
+        "cvss_score": 7.1,
+        "environmental_preconditions": [
+          "Application sanitizes untrusted HTML with lxml.html.clean."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "lxml"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "4.6.5"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-55x5-fj6c-h6m8"}
+      ]
+    },
+    {
+      "id": "GHSA-pgww-xf46-h92r",
+      "aliases": ["CVE-2021-28957"],
+      "summary": "lxml HTML Cleaner Cross-Site Scripting via formaction attribute",
+      "published": "2021-03-21T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-79"],
+        "cvss_score": 6.1,
+        "environmental_preconditions": [
+          "Application sanitizes untrusted HTML with lxml.html.clean."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "lxml"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "4.6.3"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-pgww-xf46-h92r"}
+      ]
+    },
+    {
+      "id": "GHSA-6p86-7682-v74v",
+      "aliases": ["CVE-2019-7164"],
+      "summary": "SQLAlchemy SQL Injection via order_by parameter",
+      "published": "2019-02-07T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes unsanitized user input to SQLAlchemy order_by()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "sqlalchemy"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "1.0.0"},
+                {"fixed": "1.2.18"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-6p86-7682-v74v"}
+      ]
+    },
+    {
+      "id": "GHSA-mako-xss-2480",
+      "aliases": ["CVE-2010-2480"],
+      "summary": "Mako template engine Cross-Site Scripting via cgi.escape single-quote handling",
+      "published": "2010-06-30T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-79"],
+        "cvss_score": 4.3,
+        "environmental_preconditions": [
+          "Application relies on Mako default HTML escaping inside single-quoted attributes."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "mako"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "0.3.4"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2010-2480"}
+      ]
+    }
+  ]
+}

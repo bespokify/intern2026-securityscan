@@ -28,10 +28,16 @@ from .analysis.correlation import (
     build_correlation_envelope,
     correlate_evidence,
 )
-from .analysis.cve import extract_cve_candidates
+from .analysis.cve import (
+    AsyncVulnerabilityKnowledgePort,
+    VulnerabilityKnowledgeProvider,
+    aextract_cve_candidates,
+    extract_cve_candidates,
+    seed_manifest_technologies,
+)
 from .analysis.inputs import extract_input_candidates
 from .analysis.opengrep_adapter import AsyncSourceAnalysisPort
-from .analysis.route_binding import extract_route_bindings
+from .analysis.route_binding import extract_route_bindings, seed_source_routes
 from .analysis.sinks import aextract_sink_candidates
 from .domain import (
     ArtifactManifest,
@@ -177,6 +183,7 @@ async def collect_m1_with_diagnostics(
     target_id: str = "TGT-001",
     source_repo_path: str | None = None,
     allocator: RecordIdAllocator | None = None,
+    include_source_routes: bool = False,
 ) -> M1CollectionResult:
     """Run recon `steps`, folding results into one `Module2AnalysisRequest` with diagnostics."""
     allocator = allocator or RecordIdAllocator()
@@ -256,6 +263,13 @@ async def collect_m1_with_diagnostics(
         evidence_records=evidence,
         source_repo_path=source_repo_path,
     )
+    if include_source_routes:
+        seed_res = seed_source_routes(request, evidence_allocator=allocator)
+        request = seed_res.seeded_request
+        for item in seed_res.warnings:
+            if item not in seen_warnings:
+                seen_warnings.add(item)
+                warnings.append(item)
     return M1CollectionResult(
         request=request,
         step_diagnostics=tuple(diagnostics),
@@ -270,6 +284,7 @@ async def collect_m1(
     target_id: str = "TGT-001",
     source_repo_path: str | None = None,
     allocator: RecordIdAllocator | None = None,
+    include_source_routes: bool = False,
 ) -> Module2AnalysisRequest:
     """Run recon `steps` and fold each result into one `Module2AnalysisRequest`.
 
@@ -289,6 +304,7 @@ async def collect_m1(
         target_id=target_id,
         source_repo_path=source_repo_path,
         allocator=allocator,
+        include_source_routes=include_source_routes,
     )
     return collected.request
 
@@ -299,6 +315,9 @@ async def run_module2(
     trust_policy: CorrelationTrustPolicy,
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
+    include_source_routes: bool = False,
+    cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
+    include_dependency_manifests: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run the Module 2 analysis pipeline over `request` and seal the envelope.
 
@@ -307,30 +326,66 @@ async def run_module2(
     reads source either from a live `analyzer` (Opengrep) or from a pre-captured
     `opengrep_payload` - the latter is what makes this testable offline.
 
+    When `include_source_routes=True` (opt-in, default `False`), uncrawled routes
+    from authorized source code are seeded into `TargetModel.endpoints` with
+    `DiscoverySource.SOURCE_CODE` before input/route extraction and capped at
+    `<= MEDIUM` confidence (`SOURCE_CODE_SEEDED_CAP`) during correlation.
+
+    When `include_dependency_manifests=True` (opt-in, default `False`), exact-version
+    dependencies from authorized repo manifests are grounded into
+    `TargetModel.technologies` before CVE extraction.
+
     `validate_module2_handoff` runs before the envelope is built: every ID the
     output references is checked back against the request, failing closed.
     """
-    input_result = extract_input_candidates(request)
-    cve_result = extract_cve_candidates(request)
+    effective_request = request
+    seed_limitations: list[str] = []
+    seed_warnings: list[str] = []
+    if include_source_routes:
+        seed_res = seed_source_routes(effective_request)
+        effective_request = seed_res.seeded_request
+        seed_limitations.extend(seed_res.limitations)
+        seed_warnings.extend(seed_res.warnings)
+
+    if include_dependency_manifests:
+        manifest_res = seed_manifest_technologies(effective_request)
+        effective_request = manifest_res.seeded_request
+        seed_limitations.extend(manifest_res.limitations)
+        seed_warnings.extend(manifest_res.warnings)
+
+    input_result = extract_input_candidates(effective_request)
+    if cve_provider is not None and hasattr(cve_provider, "aquery_by_product"):
+        cve_result = await aextract_cve_candidates(
+            effective_request,
+            provider=cve_provider,  # type: ignore[arg-type]
+        )
+    else:
+        cve_result = extract_cve_candidates(
+            effective_request,
+            provider=cve_provider,  # type: ignore[arg-type]
+        )
     sink_result = await aextract_sink_candidates(
-        request,
+        effective_request,
         analyzer=analyzer,
         opengrep_payload=opengrep_payload,
-        existing_evidence_ids={item.evidence_id for item in request.evidence_records},
+        existing_evidence_ids={item.evidence_id for item in effective_request.evidence_records},
     )
     route_result = extract_route_bindings(
-        request,
+        effective_request,
         existing_evidence_ids={
             item.evidence_id
-            for item in [*request.evidence_records, *sink_result.analysis_evidence_records]
+            for item in [
+                *effective_request.evidence_records,
+                *sink_result.analysis_evidence_records,
+            ]
         },
     )
     # Route-binding evidence is itself analysis evidence; correlation must see
     # it among the request's records to ground an ENDPOINT_SINK relation.
-    request_with_routes = request.model_copy(
+    request_with_routes = effective_request.model_copy(
         update={
             "evidence_records": [
-                *request.evidence_records,
+                *effective_request.evidence_records,
                 *route_result.analysis_evidence_records,
             ]
         }
@@ -347,6 +402,7 @@ async def run_module2(
 
     limitations = sorted(
         {
+            *seed_limitations,
             *input_result.limitations,
             *sink_result.limitations,
             *cve_result.limitations,
@@ -356,6 +412,7 @@ async def run_module2(
     )
     warnings = sorted(
         {
+            *seed_warnings,
             *input_result.warnings,
             *sink_result.warnings,
             *getattr(cve_result, "warnings", ()),
@@ -365,8 +422,8 @@ async def run_module2(
     )
 
     output = Module2Output(
-        assessment_id=request.target_model.assessment_id,
-        target_id=request.target_model.target_id,
+        assessment_id=effective_request.target_model.assessment_id,
+        target_id=effective_request.target_model.target_id,
         generated_at=datetime.now(UTC),
         analysis_evidence_records=[
             *sink_result.analysis_evidence_records,
@@ -379,11 +436,11 @@ async def run_module2(
         limitations=limitations,
         warnings=warnings,
     )
-    validate_module2_handoff(output, request)
+    validate_module2_handoff(output, effective_request)
     return build_correlation_envelope(
         output,
         correlation,
-        request,
+        effective_request,
         expected_trust_policy_fingerprint=trust_policy.fingerprint,
     )
 
@@ -397,6 +454,9 @@ async def run_pipeline(
     target_id: str = "TGT-001",
     analyzer: AsyncSourceAnalysisPort | None = None,
     opengrep_payload: Mapping[str, Any] | None = None,
+    include_source_routes: bool = False,
+    cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
+    include_dependency_manifests: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run M1 recon then M2 analysis end to end, returning the sealed envelope."""
     request = await collect_m1(
@@ -404,12 +464,16 @@ async def run_pipeline(
         steps,
         target_id=target_id,
         source_repo_path=source_repo_path,
+        include_source_routes=include_source_routes,
     )
     return await run_module2(
         request,
         trust_policy=trust_policy,
         analyzer=analyzer,
         opengrep_payload=opengrep_payload,
+        include_source_routes=include_source_routes,
+        cve_provider=cve_provider,
+        include_dependency_manifests=include_dependency_manifests,
     )
 
 
@@ -473,20 +537,35 @@ def build_multi_source_recon_steps(
     include_openapi: bool | None = None,
     include_browser: bool | None = None,
     include_zap_crawl: bool | None = None,
+    include_js_bundles: bool = False,
+    include_graphql: bool = False,
+    include_html_spider: bool = False,
+    graphql_path: str = "/graphql",
     auth: ReconAuthConfig | None = None,
     openapi_paths: Sequence[str] = OPENAPI_PATHS,
     browser_max_pages: int = 10,
     browser_max_depth: int = 2,
+    html_spider_max_pages: int = 25,
+    html_spider_max_depth: int = 2,
 ) -> list[ReconStep]:
     """Build composable multi-source Module 1 recon steps.
 
     Combines passive HTTP probing, optional WhatWeb technology fingerprinting
     (populates `TargetModel.technologies` without ever passing credentials on
     CLI argv), optional OpenAPI discovery, optional/required Playwright browser
-    exploration, and optional ZAP crawling.
+    exploration, optional JS bundle surface extraction, optional read-only
+    GraphQL introspection, and optional ZAP crawling.
     """
     from mcp_servers.websec_tools import probes
-    from mcp_servers.websec_tools.recon import browser, openapi, whatweb, zap
+    from mcp_servers.websec_tools.recon import (
+        browser,
+        graphql,
+        html_spider,
+        js_bundle,
+        openapi,
+        whatweb,
+        zap,
+    )
 
     resolved_profile = ReconProfile(profile) if isinstance(profile, str) else profile
     def_openapi, def_browser, def_zap = _PROFILE_DEFAULTS[resolved_profile]
@@ -558,4 +637,108 @@ def build_multi_source_recon_steps(
             )
         )
 
+    if include_js_bundles:
+        steps.append(
+            ReconStep(
+                "extract_js_bundle_surface",
+                "JS_BUNDLE_SURFACE",
+                url,
+                lambda h=http_headers: js_bundle.extract_js_bundle_surface(url, headers=h),
+                optional=True,
+            )
+        )
+
+    if include_html_spider:
+        steps.append(
+            ReconStep(
+                "crawl_html_surface",
+                "HTML_SPIDER",
+                url,
+                lambda h=http_headers: html_spider.crawl_html_surface(
+                    url,
+                    headers=h,
+                    max_pages=html_spider_max_pages,
+                    max_depth=html_spider_max_depth,
+                ),
+                optional=True,
+            )
+        )
+
+    if include_graphql:
+        gql_url = url.rstrip("/") + "/" + graphql_path.lstrip("/")
+        steps.append(
+            ReconStep(
+                "introspect_graphql",
+                "GRAPHQL_INTROSPECTION",
+                gql_url,
+                lambda u=gql_url, h=http_headers: graphql.introspect_graphql(u, headers=h),
+                optional=True,
+            )
+        )
+
     return steps
+
+
+def _extract_json_dot_path(payload: Any, path: str) -> str | None:
+    current: Any = payload
+    for segment in path.split("."):
+        if not segment or not isinstance(current, Mapping):
+            return None
+        current = current.get(segment)
+    return str(current) if isinstance(current, (str, int, float)) and str(current).strip() else None
+
+
+async def bootstrap_recon_auth(
+    *,
+    login_url: str,
+    authorized_scope: Sequence[str],
+    json_body: Mapping[str, Any] | None = None,
+    form_body: Mapping[str, str] | None = None,
+    token_json_path: str | None = None,
+    token_header_name: str = "Authorization",
+    token_prefix: str = "Bearer ",
+    timeout_seconds: float = 15.0,
+    transport: Any = None,
+) -> ReconAuthConfig:
+    """Authenticate against an in-scope login endpoint and return in-memory ReconAuthConfig."""
+    import httpx
+
+    from .policy.scope_guard import in_scope, normalize_scope
+
+    scope_entries = normalize_scope(list(authorized_scope))
+    if not in_scope(login_url, scope_entries).allowed:
+        raise ValueError(f"login_url {login_url!r} is outside authorized_scope")
+
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout_seconds,
+        "follow_redirects": False,
+    }
+    if transport is not None:
+        client_kwargs["transport"] = transport
+
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        if json_body is not None:
+            resp = await client.post(login_url, json=dict(json_body))
+        elif form_body is not None:
+            resp = await client.post(login_url, data=dict(form_body))
+        else:
+            raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
+
+    if resp.status_code >= 400:
+        raise ValueError(f"login endpoint rejected credentials (HTTP {resp.status_code})")
+
+    headers: dict[str, str] = {}
+    cookies: dict[str, str] = dict(resp.cookies.items())
+
+    if token_json_path:
+        try:
+            body_json = resp.json()
+        except Exception as exc:
+            msg = f"login response was not valid JSON (status {resp.status_code})"
+            raise ValueError(msg) from exc
+        token = _extract_json_dot_path(body_json, token_json_path)
+        if not token:
+            raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
+        headers[token_header_name] = f"{token_prefix}{token}"
+
+    return ReconAuthConfig(headers=headers, cookies=cookies)

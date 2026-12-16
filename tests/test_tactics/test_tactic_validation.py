@@ -73,6 +73,8 @@ def test_capabilities_catalog_matches_contracts_and_domain_enums():
         "XSS_DETECTION",
         "BROWSER_INTERACTION",
         "CVE_SAFE_CHECK",
+        "SAFE_HTTP_VERIFY",
+        "UNAUTH_ACCESS_CHECK",
     }
 
     valid_vulns = {item.value for item in VulnerabilityCategory}

@@ -1095,3 +1095,37 @@ def test_read_sink_code_window_fails_closed_on_missing_file(tmp_path: Path):
     from websecuritycheck.analysis.sinks.extractor import read_sink_code_window
 
     assert read_sink_code_window(str(tmp_path), "does/not/exist.js", 5, None) is None
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "metadata", "expected_kind"),
+    [
+        ("websec.js.a05.crlf-injection", {"cwe": "CWE-93"}, SinkKind.HEADER_OUTPUT),
+        ("websec.py.a05.header-injection", {"cwe": "CWE-113"}, SinkKind.HEADER_OUTPUT),
+        ("websec.js.a05.xml-injection", {"cwe": "CWE-91"}, SinkKind.LDAP_OR_XPATH),
+        ("websec.java.a05.el-injection", {"cwe": "CWE-917"}, SinkKind.CODE_EVAL),
+    ],
+)
+def test_classify_sink_kind_supports_stage1_a05_cwes(
+    rule_id: str, metadata: dict[str, object], expected_kind: SinkKind
+) -> None:
+    kind, cwes, reason = classify_sink_kind(rule_id, metadata)
+    assert kind == expected_kind
+    assert cwes == [metadata["cwe"]]
+    assert reason is None
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "metadata"),
+    [
+        ("express.hsts-missing", {"cwe": "CWE-16", "category": "security"}),
+        ("express.cookie-httponly", {"cwe": "CWE-1004", "category": "security"}),
+        ("express.cors-misconfiguration", {"cwe": "CWE-942", "category": "security"}),
+    ],
+)
+def test_header_config_non_sinks_are_not_classified_as_header_output(
+    rule_id: str, metadata: dict[str, object]
+) -> None:
+    kind, _cwes, reason = classify_sink_kind(rule_id, metadata, has_taint_trace=False)
+    assert kind is None
+    assert reason is not None

@@ -96,11 +96,13 @@ def _record(
 
 _OBSERVATION_SOURCES = {
     "HTTPPROBERESULT": ObservationSource.HTTP_OBSERVATION,
+    "JS_BUNDLE_SURFACE": ObservationSource.HTTP_OBSERVATION,
     "ZAP_CRAWL": ObservationSource.ZAP,
     "ZAP_PASSIVE": ObservationSource.ZAP,
     "ZAP_PROXY_TRAFFIC": ObservationSource.ZAP_PROXY,
     "OPENAPI_SPEC": ObservationSource.API_SPEC,
     "APISPECRESULT": ObservationSource.API_SPEC,
+    "GRAPHQL_INTROSPECTION": ObservationSource.API_SPEC,
     "WHATWEB_FINGERPRINT": ObservationSource.WHATWEB,
     "BROWSER_FLOW": ObservationSource.BROWSER,
     "NMAP_SCAN": ObservationSource.NMAP,
@@ -487,7 +489,10 @@ def _browser_forms(
             req_content_types = [effective_enctype]
         form_params: list[ObservedParameter] = []
         if ctrl_location is not None:
-            for ctrl in form.get("controls") or []:
+            raw_controls = form.get("controls")
+            if raw_controls is None:
+                raw_controls = form.get("inputs")
+            for ctrl in raw_controls or []:
                 if not isinstance(ctrl, dict) or ctrl.get("disabled") is True:
                     continue
                 ctrl_name = str(ctrl.get("name") or "").strip()
@@ -723,6 +728,181 @@ def _nmap(
     return records
 
 
+def _js_bundle_surface(
+    execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
+) -> list[ObservationRecord]:
+    data = _data(execution)
+    default_origin = str(data.get("origin") or "")
+    if not default_origin and execution.target:
+        default_origin, _path = _url_parts(execution.target)
+    records: list[ObservationRecord] = []
+    for index, endpoint in enumerate(data.get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        origin = str(endpoint.get("origin") or default_origin)
+        path = str(endpoint.get("path") or "").strip()
+        if not origin or not path:
+            continue
+        method = str(endpoint.get("method") or "GET").strip().upper() or "GET"
+        query_params = [
+            ObservedParameter(
+                name=str(name).strip(),
+                location=InputLocation.QUERY,
+                evidence_refs=refs,
+            )
+            for name in endpoint.get("query_params") or []
+            if str(name).strip()
+        ]
+        body_params = [
+            ObservedParameter(
+                name=str(name).strip(),
+                location=InputLocation.JSON_BODY,
+                content_type="application/json",
+                evidence_refs=refs,
+            )
+            for name in endpoint.get("body_params") or []
+            if str(name).strip()
+        ]
+        req_content_types = ["application/json"] if body_params else []
+        records.append(
+            _record(
+                execution,
+                allocator,
+                ObservationType.ENDPOINT,
+                EndpointObservationPayload(
+                    origin=origin,
+                    path=path,
+                    method=method,
+                    request_content_types=req_content_types,
+                    parameters=[*query_params, *body_params],
+                ),
+                refs,
+                f"endpoints[{index}]",
+            )
+        )
+    return records
+
+
+def _graphql_introspection(
+    execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
+) -> list[ObservationRecord]:
+    data = _data(execution)
+    fallback_url = str(data.get("endpoint_url") or execution.target or "")
+    default_origin = str(data.get("origin") or "")
+    default_path = str(data.get("path") or "")
+    if fallback_url and (not default_origin or not default_path):
+        parsed_origin, parsed_path = _url_parts(fallback_url)
+        default_origin = default_origin or parsed_origin
+        default_path = default_path or parsed_path
+
+    records: list[ObservationRecord] = []
+    for index, endpoint in enumerate(data.get("endpoints") or []):
+        if not isinstance(endpoint, dict):
+            continue
+        origin = str(endpoint.get("origin") or default_origin)
+        path = str(endpoint.get("path") or default_path or "/graphql")
+        if not origin:
+            continue
+        method = str(endpoint.get("method") or "POST").strip().upper() or "POST"
+        req_ct = str(endpoint.get("request_content_type") or "application/json")
+        params: list[ObservedParameter] = []
+        for param in endpoint.get("parameters") or []:
+            if not isinstance(param, dict):
+                continue
+            name = str(param.get("name") or "").strip()
+            if not name:
+                continue
+            raw_loc = str(param.get("location") or InputLocation.JSON_BODY.value).upper()
+            try:
+                loc = InputLocation(raw_loc)
+            except ValueError:
+                loc = InputLocation.JSON_BODY
+            required = param.get("required") if isinstance(param.get("required"), bool) else None
+            data_type = str(param["data_type"]) if param.get("data_type") else None
+            params.append(
+                ObservedParameter(
+                    name=name,
+                    location=loc,
+                    data_type=data_type,
+                    required=required,
+                    content_type=req_ct,
+                    evidence_refs=refs,
+                )
+            )
+        records.append(
+            _record(
+                execution,
+                allocator,
+                ObservationType.ENDPOINT,
+                EndpointObservationPayload(
+                    origin=origin,
+                    path=path,
+                    method=method,
+                    request_content_types=[req_ct],
+                    parameters=params,
+                ),
+                refs,
+                f"endpoints[{index}]",
+            )
+        )
+    return records
+
+
+def _html_spider(
+    execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
+) -> list[ObservationRecord]:
+    data = _data(execution)
+    endpoints = data.get("endpoints")
+    if not isinstance(endpoints, list):
+        return []
+    records: list[ObservationRecord] = []
+    for index, ep in enumerate(endpoints):
+        if not isinstance(ep, dict):
+            continue
+        url = str(ep.get("url") or "").strip()
+        if not url:
+            continue
+        origin, path = _url_parts(url)
+        method = str(ep.get("method") or "GET").upper()
+        params: list[ObservedParameter] = []
+        for qname in ep.get("query_params") or []:
+            if isinstance(qname, str) and qname.strip():
+                params.append(
+                    ObservedParameter(
+                        name=qname.strip(),
+                        location=InputLocation.QUERY,
+                        evidence_refs=refs,
+                    )
+                )
+        for fname in ep.get("form_params") or []:
+            if isinstance(fname, str) and fname.strip():
+                params.append(
+                    ObservedParameter(
+                        name=fname.strip(),
+                        location=InputLocation.FORM,
+                        evidence_refs=refs,
+                    )
+                )
+        req_cts = ["application/x-www-form-urlencoded"] if method == "POST" else []
+        records.append(
+            _record(
+                execution,
+                allocator,
+                ObservationType.ENDPOINT,
+                EndpointObservationPayload(
+                    origin=origin,
+                    path=path,
+                    method=method,
+                    request_content_types=req_cts,
+                    parameters=params,
+                ),
+                refs,
+                f"endpoints[{index}]",
+            )
+        )
+    return records
+
+
 def _zap_passive(
     execution: ToolExecutionResult, allocator: RecordIdAllocator, refs: list[str]
 ) -> list[ObservationRecord]:
@@ -731,11 +911,14 @@ def _zap_passive(
 
 _OBSERVATION_EXTRACTORS = {
     "HTTPPROBERESULT": _http,
+    "HTML_SPIDER": _html_spider,
+    "JS_BUNDLE_SURFACE": _js_bundle_surface,
     "ZAP_CRAWL": _zap,
     "ZAP_PROXY_TRAFFIC": _zap_proxy,
     "ZAP_PASSIVE": _zap_passive,
     "OPENAPI_SPEC": _openapi,
     "APISPECRESULT": _openapi,
+    "GRAPHQL_INTROSPECTION": _graphql_introspection,
     "WHATWEB_FINGERPRINT": _whatweb,
     "BROWSER_FLOW": _browser,
     "NMAP_SCAN": _nmap,

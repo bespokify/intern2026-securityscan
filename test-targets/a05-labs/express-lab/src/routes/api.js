@@ -1,9 +1,9 @@
 "use strict";
 
 const express = require("express");
-const { exec } = require("child_process");
+const { exec, execFile } = require("child_process");
 const ejs = require("ejs");
-const { db, usersCollection, escapeHtml } = require("../db");
+const { db, usersCollection, escapeHtml, escapeLDAP, ldapClient } = require("../db");
 
 const router = express.Router();
 const DEMO_TOKEN = "Bearer lab-demo-token";
@@ -88,6 +88,41 @@ router.get("/admin/audit", (req, res) => {
   }
 });
 
+// 8. CRLF Injection
+router.get("/redirect", (req, res) => {
+  const nextUrl = req.query.next || "/";
+  try {
+    res.setHeader("X-Lab-Next", nextUrl);
+    res.json({ redirected: nextUrl });
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || err) });
+  }
+});
+
+// 9. Argument Injection (execFile without "--" option terminator)
+router.get("/grep", (req, res) => {
+  const flag = req.query.flag || "hello";
+  execFile("echo", [flag], { timeout: 2000 }, (err, stdout) => {
+    if (err) {
+      res.status(500).json({ error: "command failed" });
+      return;
+    }
+    res.json({ output: stdout.trim() });
+  });
+});
+
+// 10. LDAP Injection
+router.get("/ldap", (req, res) => {
+  const user = req.query.user || "guest";
+  ldapClient.search("dc=lab,dc=local", { filter: `(uid=${user})` }, (err, entries) => {
+    if (err) {
+      res.status(500).json({ error: "ldap error" });
+      return;
+    }
+    res.json({ matches: entries });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // NEGATIVE CONTROLS (Safe / Sanitized Endpoints — Must Yield 0 False Positives)
 // ---------------------------------------------------------------------------
@@ -121,6 +156,34 @@ router.get("/safe/json", (req, res) => {
   const q = req.query.q || "";
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.send(JSON.stringify({ q }));
+});
+
+router.get("/safe/redirect", (req, res) => {
+  const nextUrl = (req.query.next || "/").replace(/[\r\n]/g, "");
+  res.setHeader("X-Lab-Next", nextUrl);
+  res.json({ redirected: nextUrl });
+});
+
+router.get("/safe/grep", (req, res) => {
+  const flag = req.query.flag || "hello";
+  execFile("echo", ["--", flag], { timeout: 2000 }, (err, stdout) => {
+    if (err) {
+      res.status(500).json({ error: "command failed" });
+      return;
+    }
+    res.json({ output: stdout.trim() });
+  });
+});
+
+router.get("/safe/ldap", (req, res) => {
+  const user = escapeLDAP(req.query.user || "guest");
+  ldapClient.search("dc=lab,dc=local", { filter: `(uid=${user})` }, (err, entries) => {
+    if (err) {
+      res.status(500).json({ error: "ldap error" });
+      return;
+    }
+    res.json({ matches: entries });
+  });
 });
 
 module.exports = router;

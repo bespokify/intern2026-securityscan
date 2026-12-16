@@ -63,6 +63,12 @@ rules:
       - patterns:
           - pattern: $DB.raw($QUERY, ...)
           - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $PRISMA.$queryRawUnsafe($QUERY, ...)
+          - focus-metavariable: $QUERY
+      - patterns:
+          - pattern: $PRISMA.$executeRawUnsafe($QUERY, ...)
+          - focus-metavariable: $QUERY
 
   - id: websec.js.a05.nosql-injection
     languages:
@@ -112,6 +118,10 @@ rules:
       - patterns:
           - pattern: $COL.aggregate($PIPELINE, ...)
           - focus-metavariable: $PIPELINE
+      - patterns:
+          - pattern: $COL.update($FILTER, ...)
+          - pattern-not: "$COL.update({ where: $W, ... }, ...)"
+          - focus-metavariable: $FILTER
       - patterns:
           - pattern: $COL.updateOne($FILTER, ...)
           - focus-metavariable: $FILTER
@@ -226,6 +236,9 @@ rules:
           - pattern: pug.render($TPL, ...)
           - focus-metavariable: $TPL
       - patterns:
+          - pattern: pug.compile($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
           - pattern: nunjucks.renderString($TPL, ...)
           - focus-metavariable: $TPL
       - patterns:
@@ -273,9 +286,12 @@ rules:
       - pattern: Number(...)
     pattern-sinks:
       - pattern: eval($CODE)
+      - pattern: $OBJ.eval($CODE)
       - pattern: new Function($CODE)
       - pattern: vm.runInNewContext($CODE, ...)
+      - pattern: vm.runInContext($CODE, ...)
       - pattern: vm.runInThisContext($CODE, ...)
+      - pattern: $VM.run($CODE, ...)
 
   - id: websec.js.a05.xss-html-output
     languages:
@@ -345,3 +361,219 @@ rules:
       - pattern: document.writeln($HTML)
       - pattern: $EL.insertAdjacentHTML($POS, $HTML)
       - pattern: new Response($HTML, ...)
+
+  - id: websec.js.a05.crlf-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into an HTTP response header or redirect without stripping CR/LF characters.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-93: Improper Neutralization of CRLF Sequences ('CRLF Injection')"
+        - "CWE-113: Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Request/Response Splitting')"
+      technology:
+        - javascript
+        - typescript
+        - express
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $REQ.headers.$P
+      - pattern: $URL.searchParams.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: $X.replace(/[\r\n]/g, ...)
+      - pattern: $X.replace(/\r|\n/g, ...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $RES.setHeader($NAME, $VAL)
+          - focus-metavariable: $VAL
+      - patterns:
+          - pattern: $RES.header($NAME, $VAL)
+          - focus-metavariable: $VAL
+      - patterns:
+          - pattern: $RES.set($NAME, $VAL)
+          - focus-metavariable: $VAL
+      - patterns:
+          - pattern: $RES.redirect($TARGET)
+          - focus-metavariable: $TARGET
+
+  - id: websec.js.a05.dom-xss
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted DOM or client input flows into a dangerous HTML/DOM rendering sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      technology:
+        - javascript
+        - typescript
+        - dom
+        - react
+        - angular
+        - vue
+    pattern-sources:
+      - pattern: location.search
+      - pattern: location.hash
+      - pattern: location.href
+      - pattern: window.location.search
+      - pattern: window.location.hash
+      - pattern: window.location.href
+      - pattern: document.URL
+      - pattern: document.documentURI
+      - pattern: document.referrer
+      - pattern: $URL.searchParams.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: $DOMPURIFY.sanitize(...)
+      - pattern: sanitizeHtml(...)
+      - pattern: escapeHtml(...)
+    pattern-sinks:
+      - pattern: $EL.innerHTML = $HTML
+      - pattern: $EL.outerHTML = $HTML
+      - pattern: document.write($HTML)
+      - pattern: document.writeln($HTML)
+      - pattern: $EL.insertAdjacentHTML($POS, $HTML)
+      - pattern: $SAN.bypassSecurityTrustHtml($HTML)
+      - pattern: "{ __html: $HTML }"
+
+  - id: websec.js.a05.xpath-xml-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into an XPath or XML query expression.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-91: XML Injection (aka Blind XPath Injection)"
+        - "CWE-643: Improper Neutralization of Data within XPath Expressions"
+      technology:
+        - javascript
+        - typescript
+        - nodejs
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $XP.select($EXPR, ...)
+          - focus-metavariable: $EXPR
+      - patterns:
+          - pattern: $XP.evaluate($EXPR, ...)
+          - focus-metavariable: $EXPR
+      - patterns:
+          - pattern: $DOC.evaluate($EXPR, ...)
+          - focus-metavariable: $EXPR
+
+  - id: websec.js.a05.ldap-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into an LDAP search filter sink.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-90: Improper Neutralization of Special Elements used in an LDAP Query"
+      technology:
+        - javascript
+        - typescript
+        - ldap
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+      - pattern: escapeLDAP(...)
+      - pattern: escapeFilter(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $CLIENT.search($BASE, $OPTS, ...)
+          - focus-metavariable: $OPTS
+
+  - id: websec.js.a05.argument-injection
+    languages:
+      - javascript
+      - typescript
+    mode: taint
+    message: Untrusted request input flows into child process arguments without an option-terminator separator.
+    severity: ERROR
+    metadata:
+      category: security
+      confidence: HIGH
+      owasp:
+        - "A05:2025 - Injection"
+      cwe:
+        - "CWE-88: Improper Neutralization of Argument Delimiters in a Command ('Argument Injection')"
+      technology:
+        - javascript
+        - typescript
+        - nodejs
+    pattern-sources:
+      - pattern: $REQ.query.$P
+      - pattern: $REQ.query[$P]
+      - pattern: $REQ.body.$P
+      - pattern: $REQ.body[$P]
+      - pattern: $REQ.params.$P
+      - pattern: $URL.searchParams.get(...)
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: Number(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $CP.execFile($BIN, $ARGS, ...)
+          - pattern-not: $CP.execFile($BIN, [..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: execFile($BIN, $ARGS, ...)
+          - pattern-not: execFile($BIN, [..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: $CP.execFileSync($BIN, $ARGS, ...)
+          - pattern-not: $CP.execFileSync($BIN, [..., "--", ...], ...)
+          - focus-metavariable: $ARGS
+      - patterns:
+          - pattern: execFileSync($BIN, $ARGS, ...)
+          - pattern-not: execFileSync($BIN, [..., "--", ...], ...)
+          - focus-metavariable: $ARGS

@@ -19,12 +19,21 @@ from .models import (
     PlanExecutionResult,
     ReflectionContext,
     RiskProfile,
+    SafeHttpProof,
+    SafeHttpVerifyCapabilityInput,
+    SafeHttpVerifyCapabilityOutput,
+    SafeHttpVerifyMode,
+    SingleStepRefinementFeedback,
     SqliDetectionCapabilityInput,
     SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
     TemplateProof,
     TestCaseExecutionRecord,
+    UnauthAccessCapabilityInput,
+    UnauthAccessCapabilityOutput,
+    UnauthAccessMode,
+    UnauthAccessProof,
     ValidationOutcome,
     XssDetectionCapabilityInput,
     XssDetectionCapabilityOutput,
@@ -32,13 +41,16 @@ from .models import (
 )
 from .nuclei_adapter import NucleiCveAdapter
 from .playwright_adapter import PlaywrightXssAdapter
+from .registry import CapabilityHandler, CapabilityRegistry
 from .resolvers import (
     InMemoryRequestMaterializer,
     MaterializedRequest,
     RequestMaterializerProtocol,
     ResolvedAuthContext,
 )
+from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
+from .unauth_access_adapter import UnauthAccessAdapter
 from .verifier import (
     verify_browser_xss_proofs,
     verify_cve_safe_check_proofs,
@@ -49,11 +61,14 @@ from .verifier import (
 __all__ = [
     "SUPPORTED_BROWSER_XSS_LOCATIONS",
     "SUPPORTED_CVE_LOCATIONS",
+    "SUPPORTED_SAFE_HTTP_LOCATIONS",
     "SUPPORTED_SQLI_LOCATIONS",
     "SUPPORTED_XSS_DETECTION_LOCATIONS",
     "BrowserInteractionCapabilityInput",
     "BrowserInteractionCapabilityOutput",
     "CapabilityExecutionStatus",
+    "CapabilityHandler",
+    "CapabilityRegistry",
     "CveSafeCheckCapabilityInput",
     "CveSafeCheckCapabilityOutput",
     "DalfoxDetectionAdapter",
@@ -72,11 +87,22 @@ __all__ = [
     "RiskProfile",
     "SQLiProof",
     "SQLiTechnique",
+    "SafeHttpProof",
+    "SafeHttpVerifyAdapter",
+    "SafeHttpVerifyCapabilityInput",
+    "SafeHttpVerifyCapabilityOutput",
+    "SafeHttpVerifyMode",
+    "SingleStepRefinementFeedback",
     "SqliDetectionCapabilityInput",
     "SqliDetectionCapabilityOutput",
     "SqlmapDetectionAdapter",
     "TemplateProof",
     "TestCaseExecutionRecord",
+    "UnauthAccessAdapter",
+    "UnauthAccessCapabilityInput",
+    "UnauthAccessCapabilityOutput",
+    "UnauthAccessMode",
+    "UnauthAccessProof",
     "ValidationOutcome",
     "ValidationPlanExecutor",
     "XSSProof",

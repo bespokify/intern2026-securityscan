@@ -306,8 +306,12 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
         "ssti-template-injection",
         "ldap-injection",
         "xpath-injection",
+        "xpath-xml-injection",
         "code-injection",
         "xss-html-output",
+        "dom-xss",
+        "crlf-injection",
+        "argument-injection",
     }
     pos_findings = [*_scan("positive/app.py"), *_scan("positive/app.js")]
     pos_rule_ids = {f.get("rule_id", "").split(".")[-1] for f in pos_findings}
@@ -326,3 +330,32 @@ def test_curated_a05_rulesets_live_opengrep_positive_and_negative() -> None:
     assert neg_findings == [], [
         (f.get("rule_id"), f.get("file"), f.get("start_line")) for f in neg_findings
     ]
+
+
+def test_python_a05_ruleset_includes_django_subscript_sources_and_unsafe_yaml() -> None:
+    py_path = DEFAULT_A05_RULESETS_DIR / "a05-python-injection.yml"
+    py_doc = yaml.safe_load(py_path.read_text(encoding="utf-8"))
+    rules_by_id = {r["id"]: r for r in py_doc["rules"]}
+
+    for rule_id in (
+        "websec.py.a05.command-injection",
+        "websec.py.a05.ssti-template-injection",
+        "websec.py.a05.code-injection",
+        "websec.py.a05.xss-html-output",
+        "websec.py.a05.crlf-injection",
+    ):
+        sources = [s.get("pattern") for s in rules_by_id[rule_id]["pattern-sources"]]
+        assert "request.POST[...]" in sources, f"{rule_id} missing request.POST[...]"
+        assert "request.GET[...]" in sources, f"{rule_id} missing request.GET[...]"
+
+    code_raw = py_path.read_text(encoding="utf-8")
+    assert "yaml.load(" in code_raw
+    assert "SafeLoader" in code_raw
+    assert "pickle.loads(" in code_raw
+
+
+def test_js_ts_a05_ruleset_includes_legacy_nosql_update_and_member_eval() -> None:
+    js_path = DEFAULT_A05_RULESETS_DIR / "a05-js-ts-injection.yml"
+    raw = js_path.read_text(encoding="utf-8")
+    assert "$COL.update($FILTER, ...)" in raw
+    assert "$OBJ.eval($CODE)" in raw

@@ -57,9 +57,10 @@ def _extract_python_module(
     routes: list[ExtractedRawRoute] = []
     mounts: list[RouterMount] = []
 
-    # 1. Collect top-level function spans, imports, and local router prefixes.
+    # 1. Collect top-level function spans, imports, wildcard imports, and local router prefixes.
     fn_spans: dict[str, tuple[int, int]] = {}
     imports: dict[str, tuple[str, str | None]] = {}
+    wildcard_modules: list[str] = []
     local_prefixes: dict[str, str] = {}
 
     for stmt in mod.body:
@@ -74,6 +75,8 @@ def _extract_python_module(
             base_mod = f"{prefix_dots}{stmt.module or ''}"
             for alias in stmt.names:
                 if alias.name == "*":
+                    if base_mod:
+                        wildcard_modules.append(base_mod)
                     continue
                 local = alias.asname or alias.name
                 # `from . import views` -> module is `.views`, symbol is None
@@ -209,17 +212,19 @@ def _extract_python_module(
                     )
             continue
 
-        # 3b. Django path("items/<int:id>/", view) / re_path(r"^items/(?P<id>\d+)/$", view)
+        # 3b. Django path("items/<int:id>/", view) / re_path(...) / legacy url(...)
         callee_name = (
             node.func.id
             if isinstance(node.func, ast.Name)
             else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
         )
-        if callee_name in {"path", "re_path"} and len(node.args) >= 2:
+        if callee_name in {"path", "re_path", "url"} and len(node.args) >= 2:
             raw_pattern = _str_const(node.args[0])
             if raw_pattern is None:
                 continue
-            norm_path = _normalize_django_route(raw_pattern, is_regex=(callee_name == "re_path"))
+            norm_path = _normalize_django_route(
+                raw_pattern, is_regex=(callee_name in {"re_path", "url"})
+            )
             view_arg = node.args[1]
 
             # Django include("app.urls")
@@ -253,6 +258,12 @@ def _extract_python_module(
                 elif view_arg.id in imports:
                     v_mod, sym = imports[view_arg.id]
                     v_sym = sym or view_arg.id
+                elif wildcard_modules:
+                    v_mod = next(
+                        (m for m in wildcard_modules if m.casefold().endswith("views")),
+                        wildcard_modules[0],
+                    )
+                    v_sym = view_arg.id
             elif isinstance(view_arg, ast.Attribute) and isinstance(view_arg.value, ast.Name):
                 base_name = view_arg.value.id
                 if base_name in imports:
@@ -280,6 +291,20 @@ def _extract_python_module(
         mounts=tuple(mounts),
         function_spans=fn_span_tuples,
     )
+
+
+def infer_django_view_methods(view_source: str) -> tuple[str, ...]:
+    """Infer HTTP methods handled by a Django view body."""
+    methods: list[str] = ["GET"]
+    if any(
+        tok in view_source
+        for tok in ("request.POST", "request.body", '"POST"', "'POST'", "request.FILES")
+    ):
+        methods.append("POST")
+    for verb in ("PUT", "PATCH", "DELETE"):
+        if f'"{verb}"' in view_source or f"'{verb}'" in view_source:
+            methods.append(verb)
+    return tuple(methods) if len(methods) > 1 else ()
 
 
 def _extract_python_routes(

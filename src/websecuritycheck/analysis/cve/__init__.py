@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from .extractor import aextract_cve_candidates, extract_cve_candidates
+from .manifest import (
+    ManifestDependency,
+    ManifestExtractionResult,
+    ManifestTechSeedingResult,
+    extract_dependency_manifests,
+    seed_manifest_technologies,
+)
 from .models import (
     CPEProductEntry,
     CVEAdvisoryRecord,
@@ -17,6 +24,11 @@ from .models import (
     TrustedInjectionClassification,
     VersionApplicability,
     VersionScheme,
+)
+from .osv_provider import (
+    CachedOSVCVEProvider,
+    LiveOSVCVEProvider,
+    osv_record_to_advisories,
 )
 from .policy import (
     CONTEXT_DEPENDENT_CWES,
@@ -47,11 +59,16 @@ __all__ = [
     "CVEEvaluationDiagnostic",
     "CVEExtractionResult",
     "CVEProviderError",
+    "CachedOSVCVEProvider",
     "InjectionScopeEvaluation",
     "InjectionScopePolicy",
     "InjectionScopeStatus",
     "InjectionSubtype",
+    "LiveOSVCVEProvider",
     "LocalSeedCVEProvider",
+    "ManifestDependency",
+    "ManifestExtractionResult",
+    "ManifestTechSeedingResult",
     "ProductMatchKind",
     "TrustedInjectionClassification",
     "VersionApplicability",
@@ -60,5 +77,8 @@ __all__ = [
     "aextract_cve_candidates",
     "evaluate_version_applicability",
     "extract_cve_candidates",
+    "extract_dependency_manifests",
     "normalize_technology_fingerprint",
+    "osv_record_to_advisories",
+    "seed_manifest_technologies",
 ]

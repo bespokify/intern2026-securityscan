@@ -1,0 +1,88 @@
+{
+  "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
+  "target": "juiceshop",
+  "display_name": "OWASP Juice Shop",
+  "default_port": 3000,
+  "stack": "js-ts",
+  "health_path": "/rest/admin/application-version",
+  "whitebox_expected": [
+    {
+      "id": "JS-WB-01",
+      "method": "GET",
+      "path_contains": "/rest/products/search",
+      "injection_subtype": "SQL_INJECTION",
+      "notes": "Sequelize raw query concatenation on search term q"
+    },
+    {
+      "id": "JS-WB-02",
+      "method": "POST",
+      "path_contains": "/rest/user/login",
+      "injection_subtype": "SQL_INJECTION",
+      "notes": "Sequelize raw query concatenation on email/password"
+    },
+    {
+      "id": "JS-WB-03",
+      "method": "PATCH",
+      "path_contains": "/rest/products/reviews",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB/Mongo-like update query using unvalidated body id"
+    },
+    {
+      "id": "JS-WB-04",
+      "method": "POST",
+      "path_contains": "/rest/track-order",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB $where JavaScript expression injection"
+    },
+    {
+      "id": "JS-WB-05",
+      "method": "POST",
+      "path_contains": "/profile",
+      "injection_subtype": "SSTI",
+      "notes": "Pug template compilation of user-controlled username"
+    },
+    {
+      "id": "JS-WB-06",
+      "method": "POST",
+      "path_contains": "/b2b/v2/orders",
+      "injection_subtype": "CODE_INJECTION",
+      "notes": "vm2/eval execution on orderLinesData"
+    }
+  ],
+  "blackbox_expected": [
+    {
+      "id": "JS-BB-01",
+      "method": "GET",
+      "path_contains": "/rest/products/search",
+      "vulnerability_category": "SQL_INJECTION",
+      "notes": "SQLite/Sequelize syntax error differential on q='"
+    },
+    {
+      "id": "JS-BB-02",
+      "method": "POST",
+      "path_contains": "/rest/user/login",
+      "vulnerability_category": "SQL_INJECTION",
+      "notes": "SQLite syntax error differential on email='"
+    }
+  ],
+  "expected_cve_packages": [
+    "sequelize",
+    "express-jwt",
+    "pug",
+    "lodash"
+  ],
+  "negative_controls": [
+    {
+      "method": "GET",
+      "path": "/rest/admin/application-version"
+    },
+    {
+      "method": "GET",
+      "path": "/assets/public/favicon_js.ico"
+    },
+    {
+      "method": "GET",
+      "path": "/rest/languages"
+    }
+  ]
+}

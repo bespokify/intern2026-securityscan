@@ -38,3 +38,45 @@ app.post("/ejs-unescaped-xss", (req, res) => {
   const name = req.body.name;
   res.send(ejs.render("<h1><%- name %></h1>", { name }));
 });
+
+app.get("/crlf", (req, res) => {
+  const nextUrl = req.query.next;
+  res.setHeader("X-Custom", nextUrl);
+  res.redirect(nextUrl);
+});
+
+app.get("/dom-xss", (req, res) => {
+  const hash = window.location.hash;
+  document.getElementById("out").innerHTML = hash;
+  sanitizer.bypassSecurityTrustHtml(hash);
+});
+
+app.get("/xpath", (req, res) => {
+  const user = req.query.user;
+  xpath.select(`//user[@name='${user}']`, xmlDoc);
+});
+
+app.get("/ldap", (req, res) => {
+  const uid = req.query.uid;
+  ldapClient.search("dc=lab,dc=local", { filter: `(uid=${uid})` });
+});
+
+app.get("/arg-inj", (req, res) => {
+  const flag = req.query.flag;
+  childProcess.execFile("git", ["log", flag]);
+});
+
+app.post("/vm-code-inj", (req, res) => {
+  const code = req.body.code;
+  vm.runInContext(code, sandbox);
+});
+
+app.post("/pug-ssti", (req, res) => {
+  const tpl = req.body.tpl;
+  pug.compile(tpl)({ user: "guest" });
+});
+
+app.get("/prisma-sqli", (req, res) => {
+  const name = req.query.name;
+  prisma.$queryRawUnsafe(`SELECT * FROM users WHERE name = '${name}'`);
+});

@@ -787,3 +787,51 @@ def test_coroutine_candidate_extraction() -> None:
     res = asyncio.run(aextract_cve_candidates(req))
     assert len(res.cve_candidates) >= 2
     assert all(isinstance(c.is_confirmed, bool) and not c.is_confirmed for c in res.cve_candidates)
+
+
+@pytest.mark.parametrize(
+    ("cwe", "expected_subtype"),
+    [
+        ("CWE-88", InjectionSubtype.OS_COMMAND_INJECTION),
+        ("CWE-93", InjectionSubtype.CRLF_INJECTION),
+        ("CWE-113", InjectionSubtype.CRLF_INJECTION),
+    ],
+)
+def test_scope_policy_allows_argument_and_crlf_injection_cwes(
+    cwe: str, expected_subtype: InjectionSubtype
+) -> None:
+    policy = InjectionScopePolicy()
+    advisory = CVEAdvisoryRecord(
+        cve_id="CVE-2025-10001",
+        vendor="example",
+        product="demo",
+        cpe_prefix="cpe:2.3:a:example:demo",
+        affected_range="<2.0.0",
+        primary_cwe_id=cwe,
+        cwe_ids=(cwe,),
+        summary="Test advisory for A05:2025 CWE coverage.",
+        advisory_source="unit_test",
+        published_date="2025-01-01",
+    )
+    res = policy.evaluate(advisory)
+    assert res.status == InjectionScopeStatus.ALLOWED
+    assert res.subtype == expected_subtype
+
+
+@pytest.mark.parametrize("secondary_cwe", ["CWE-89", "CWE-200"])
+def test_scope_policy_fails_closed_on_crlf_cwe_conflict(secondary_cwe: str) -> None:
+    policy = InjectionScopePolicy()
+    advisory = CVEAdvisoryRecord(
+        cve_id="CVE-2025-10002",
+        vendor="example",
+        product="demo",
+        cpe_prefix="cpe:2.3:a:example:demo",
+        affected_range="<2.0.0",
+        primary_cwe_id="CWE-93",
+        cwe_ids=("CWE-93", secondary_cwe),
+        summary="Conflicting CWE advisory must fail closed.",
+        advisory_source="unit_test",
+        published_date="2025-01-01",
+    )
+    res = policy.evaluate(advisory)
+    assert res.status == InjectionScopeStatus.UNKNOWN

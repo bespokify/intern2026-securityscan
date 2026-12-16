@@ -215,3 +215,16 @@ Chạy kiểm chứng không phá hoại các `KNOWN_CVE` bằng danh sách temp
 4. **Tính toàn vẹn của phép đối chứng**: Nếu `target_stable == false`, `rate_limited == true`, hoặc `auth_failure_detected == true` làm sai lệch đối chứng → kết luận bắt buộc là `INCONCLUSIVE`.
 5. **Điều kiện riêng cho `TIME`**: Bằng chứng `TIME` chỉ được chấp nhận `verified == true` khi `target_stable == true`, `repeatable == true` và độ trễ vượt biến thiên nền qua nhiều cặp đo control/test.
 6. **Quan hệ với Domain Models của SDK**: Mọi `artifact_refs` phát sinh ở Module 3 đều lưu qua `EvidenceArtifactRecord` (`HTTP_RAW_EXCHANGE`, `TOOL_RAW_OUTPUT`) gắn với `ToolExecutionResult` trong hợp đồng hiện tại của [`domain/models.py`](../src/websecuritycheck/domain/models.py).
+
+---
+
+## 7. `SAFE_HTTP_VERIFY`
+- **Mục đích:** Xác minh đơn bước, nhận biết vị trí tham số (`QUERY`, `FORM`, `JSON_BODY`, `HEADER`, `PATH`) và không phá hủy cho `SSTI_ARITHMETIC`, `CRLF_HEADER_INJECTION`, `NOSQL_OPERATOR_DIFF`, `CODE_EVAL_ARITHMETIC`, và `CMD_ECHO_CANARY` (toán học shell vô hại theo strict allowlist).
+- **Ràng buộc an toàn:** Chỉ cho phép `GET`/`POST`, `risk_profile=LOW`, tối đa `5` `payload_candidates`, tối đa `10` `max_requests`, đi qua `ScopeGuard` và `policy/redaction.py`.
+
+
+## 8. UNAUTH_ACCESS_CHECK
+
+- **Purpose**: Non-destructive `GET`/`HEAD` verification that a sensitive endpoint returns protected data without valid authentication (`NO_AUTH_HEADER`, `INVALID_BEARER_TOKEN`) compared against an authenticated baseline.
+- **Safety Bounds**: `risk_profile=LOW`, `method in {"GET", "HEAD"}`, `max_requests <= 4`, `follow_redirects=False`, `ScopeGuard` enforced.
+- **Outputs**: `execution_status`, `detection_status`, `requests_sent`, `proofs` (`UnauthAccessProof`), `artifact_refs`, `last_http_status`, `last_response_excerpt`, `error_code`.

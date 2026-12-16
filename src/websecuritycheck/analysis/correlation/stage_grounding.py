@@ -9,11 +9,12 @@ from websecuritycheck.domain.analysis_models import (
     AuthoritativeReferenceIndex,
     ConfidenceLevel,
     CVECandidate,
+    InputCandidate,
     Module2AnalysisRequest,
     SinkCandidate,
     SinkKind,
 )
-from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.enums import DiscoverySource, InputLocation
 from websecuritycheck.domain.models import (
     ArtifactManifest,
     EndpointDefinition,
@@ -410,6 +411,24 @@ def _check_revision_alignment(
     )
 
 
+def _is_source_code_only_endpoint(ep: EndpointDefinition | None) -> bool:
+    """Return True when an endpoint was seeded solely from static source code."""
+    return (
+        ep is not None
+        and bool(ep.discovery_sources)
+        and set(ep.discovery_sources) == {DiscoverySource.SOURCE_CODE}
+    )
+
+
+def _is_source_code_only_input(inp: InputCandidate | None) -> bool:
+    """Return True when an input candidate was seeded solely from static source code."""
+    return (
+        inp is not None
+        and bool(inp.discovery_sources)
+        and set(inp.discovery_sources) == {DiscoverySource.SOURCE_CODE}
+    )
+
+
 def _compute_caps_and_independence(
     evd: EvidenceArtifactRecord,
     man: ArtifactManifest,
@@ -428,7 +447,9 @@ def _compute_caps_and_independence(
         caps.append((ConfidenceLevel.MEDIUM, f"INDEPENDENCE_{ind_assess.status.value}"))
 
     matched_ep = endpoint_map.get(matched_b.endpoint_id)
-    if matched_ep and not matched_ep.runtime_observed:
+    if _is_source_code_only_endpoint(matched_ep):
+        caps.append((ConfidenceLevel.MEDIUM, "SOURCE_CODE_SEEDED_CAP"))
+    elif matched_ep and not matched_ep.runtime_observed:
         caps.append((ConfidenceLevel.MEDIUM, "ENDPOINT_NOT_RUNTIME_OBSERVED"))
 
     if man.redaction_applied or man.truncated:
@@ -440,6 +461,8 @@ def _compute_caps_and_independence(
 __all__ = [
     "_check_revision_alignment",
     "_compute_caps_and_independence",
+    "_is_source_code_only_endpoint",
+    "_is_source_code_only_input",
     "_stage1_ground_candidates",
     "_stage2_evaluate_scope",
     "correlation_identity_key",

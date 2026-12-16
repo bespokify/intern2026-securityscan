@@ -29,6 +29,7 @@ from ..opengrep_adapter import (
 from ..sinks import is_safe_sink_path, normalize_sink_file_path
 from .js_ts_extractor import _extract_js_ts_module
 from .models import (
+    METHOD_PY_DJANGO_URL,
     STATIC_ROUTE_PRODUCER_ID,
     ExtractedRawRoute,
     FileRouteExtraction,
@@ -38,7 +39,7 @@ from .models import (
     apply_local_router_mounts,
     join_route_prefix,
 )
-from .python_extractor import _extract_python_module
+from .python_extractor import _extract_python_module, infer_django_view_methods
 
 _JS_EXTENSIONS = (".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx")
 _MAX_MOUNT_DEPTH = 4
@@ -104,6 +105,7 @@ def _resolve_target_file(
 
 def _resolve_cross_file_views_and_mounts(
     extractions: dict[str, FileRouteExtraction],
+    file_contents: dict[str, str] | None = None,
 ) -> list[ExtractedRawRoute]:
     """Pass 2: resolve cross-file view spans and mounted router prefixes deterministically."""
     known_files = set(extractions.keys())
@@ -127,6 +129,16 @@ def _resolve_cross_file_views_and_mounts(
                         span = next(iter(file_fns.values()))
                     if span is not None:
                         sl, el = span
+                        inferred_methods = r.methods
+                        if (
+                            not inferred_methods
+                            and r.extraction_method == METHOD_PY_DJANGO_URL
+                            and file_contents
+                            and target_file in file_contents
+                        ):
+                            lines = file_contents[target_file].splitlines()
+                            view_snippet = "\n".join(lines[max(0, sl - 1) : el])
+                            inferred_methods = infer_django_view_methods(view_snippet)
                         resolved_list.append(
                             ExtractedRawRoute(
                                 path_template=r.path_template,
@@ -135,7 +147,7 @@ def _resolve_cross_file_views_and_mounts(
                                 end_line=el,
                                 extraction_method=r.extraction_method,
                                 extraction_method_digest=r.extraction_method_digest,
-                                methods=r.methods,
+                                methods=inferred_methods,
                                 router_var=r.router_var,
                             )
                         )
@@ -236,41 +248,13 @@ def _resolve_cross_file_views_and_mounts(
     return list(dedup.values())
 
 
-def extract_route_bindings(
-    request: Module2AnalysisRequest,
-    *,
-    evidence_allocator: RecordIdAllocator | None = None,
-    execution_ref: str | None = None,
-    captured_at: datetime | None = None,
-    existing_evidence_ids: Set[str] | None = None,
-) -> RouteBindingExtractionResult:
-    """Deterministically extract RouteBindingArtifactRef items from repository source code."""
-    # Step 1: Validate scope and authorization
-    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=False)
-    if refusal is not None:
-        return RouteBindingExtractionResult(limitations=(refusal,))
-
-    rules = request.target_model.scope_rules
-    if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
-        return RouteBindingExtractionResult(limitations=("BLACKBOX_OR_MISSING_SOURCE_REPO",))
-
-    repo_root = Path(request.source_repo_path).resolve()
-    if not repo_root.exists() or not repo_root.is_dir():
-        return RouteBindingExtractionResult(
-            limitations=(f"Source repository path does not exist on disk: {repo_root}",)
-        )
-
-    # Step 2: Resolve snapshot identity
-    snapshot = resolve_source_snapshot(repo_root)
-    if snapshot.error:
-        return RouteBindingExtractionResult(limitations=(f"Snapshot error: {snapshot.error}",))
-    if not snapshot.source_revision:
-        return RouteBindingExtractionResult(limitations=("MISSING_SOURCE_REVISION",))
-
+def _scan_repository_routes(
+    repo_root: Path,
+) -> tuple[list[ExtractedRawRoute], list[str], list[str]]:
+    """Run Pass 1 (AST per-file extraction) and Pass 2 (cross-file views & mounts)."""
     limitations: list[str] = []
     warnings: list[str] = []
 
-    # Step 3 (Pass 1): Scan and parse all supported source files.
     all_files: list[Path] = []
     for cand in sorted(repo_root.rglob("*")):
         if cand.is_file():
@@ -282,6 +266,7 @@ def extract_route_bindings(
                 all_files.append(cand)
 
     extractions: dict[str, FileRouteExtraction] = {}
+    py_file_contents: dict[str, str] = {}
     for file_path in all_files:
         rel_posix = normalize_sink_file_path(file_path.relative_to(repo_root).as_posix())
         if not is_safe_sink_path(rel_posix):
@@ -318,11 +303,49 @@ def extract_route_bindings(
                 continue
             ext = _extract_python_module(file_path, rel_posix, c_str)
             extractions[rel_posix] = ext
+            py_file_contents[rel_posix] = c_str
             limitations.extend(ext.limitations)
             warnings.extend(ext.warnings)
 
-    # Step 3 (Pass 2): Resolve cross-file views and mounted router prefixes.
-    extracted_routes = _resolve_cross_file_views_and_mounts(extractions)
+    extracted_routes = _resolve_cross_file_views_and_mounts(
+        extractions, file_contents=py_file_contents
+    )
+    return extracted_routes, limitations, warnings
+
+
+def extract_route_bindings(
+    request: Module2AnalysisRequest,
+    *,
+    evidence_allocator: RecordIdAllocator | None = None,
+    execution_ref: str | None = None,
+    captured_at: datetime | None = None,
+    existing_evidence_ids: Set[str] | None = None,
+) -> RouteBindingExtractionResult:
+    """Deterministically extract RouteBindingArtifactRef items from repository source code."""
+    # Step 1: Validate scope and authorization
+    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=False)
+    if refusal is not None:
+        return RouteBindingExtractionResult(limitations=(refusal,))
+
+    rules = request.target_model.scope_rules
+    if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
+        return RouteBindingExtractionResult(limitations=("BLACKBOX_OR_MISSING_SOURCE_REPO",))
+
+    repo_root = Path(request.source_repo_path).resolve()
+    if not repo_root.exists() or not repo_root.is_dir():
+        return RouteBindingExtractionResult(
+            limitations=(f"Source repository path does not exist on disk: {repo_root}",)
+        )
+
+    # Step 2: Resolve snapshot identity
+    snapshot = resolve_source_snapshot(repo_root)
+    if snapshot.error:
+        return RouteBindingExtractionResult(limitations=(f"Snapshot error: {snapshot.error}",))
+    if not snapshot.source_revision:
+        return RouteBindingExtractionResult(limitations=("MISSING_SOURCE_REVISION",))
+
+    # Step 3 (Pass 1 & 2): Scan source files and resolve cross-file views/mounts.
+    extracted_routes, limitations, warnings = _scan_repository_routes(repo_root)
 
     # Step 4: Deterministically match against TargetModel.endpoints
     known_endpoints = request.target_model.endpoints

@@ -22,25 +22,53 @@ result.errors     # failures of the SDK, a tool, or the model
 result.trace      # every step the agent took
 ```
 
-> **Status: the `headers` check runs end to end.** The two lines above work
-> today and return a typed result with findings, evidence and a trace.
+> **Status: Passive checks (`headers`, `cookies`, `tls`, `cors`), M1 Recon, M2 Static/CVE Analysis, Blackbox Canary Triage, AI Hypothesis/Tactic Planning, M3 `ValidationPlanExecutor` (`CapabilityRegistry`), and Pre-Deploy Report export (JSON/SARIF/HTML) are implemented.**
 >
 > | Working | |
 > |---|---|
-> | `check_headers` — the whole turn, start to report | `checker.py`, `engine/` |
-> | Ten security tools, served over MCP | `mcp_servers/websec_tools/` |
-> | Scope guard + tool allowlist (`BeforeToolCall`) | `policy/scope_guard.py` |
-> | Injection guard (`AfterToolCall`) | `policy/injection_guard.py` |
-> | Trace, status rules, JSON and SARIF export | `telemetry/`, `results/` |
->
-> | Not written yet | |
-> |---|---|
-> | `cookies`, `tls`, `cors` | a `Check` and a skill document each |
-> | Steering — did the answer cover every required topic? | `policy/steering.py` |
-> | Retry, the run diff, long-term memory | `policy/retry.py`, `memory/` |
+> | Passive web config checks (`headers`, `cookies`, `tls`, `cors`, `surface`) | `checker.py`, `checks/`, `engine/` |
+> | Multi-source M1 Recon + Auth bootstrap (`bootstrap_recon_auth`) | `pipeline.py`, `recon/`, `mcp_servers/websec_tools/recon/` |
+> | M2 Static & CVE Analysis (Opengrep A05, Route Binding, AST Taint, OSV CVE) | `analysis/` |
+> | Blackbox Canary Triage (SQLi, XSS, SSTI, CRLF, NoSQLi) + Canary → Hypothesis | `triage/`, `hypothesis/generate.py` |
+> | M3 `ValidationPlanExecutor` + `CapabilityRegistry` + `SingleStepRefinementFeedback` | `validation/` |
+> | Centralized redaction, Scope guard, Injection guard | `policy/redaction.py`, `policy/scope_guard.py`, `policy/injection_guard.py` |
+> | Unified Pre-Deploy Report (JSON, SARIF 2.1.0, HTML, exit codes) | `predeploy.py`, `results/predeploy.py` |
 >
 > [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) walks through a check in plain
 > language. `pytest` is 235 tests, no network and no model.
+
+---
+
+## Injection vertical (A05) — run as a container
+
+Beyond the passive checks, the **active A05 injection vertical** (SQLi / XSS,
+white-box) ships as a self-contained image: it bundles `opengrep`, `sqlmap`,
+`dalfox` and Chromium, so there is nothing to install but Docker. It reads your
+source locally (opengrep taint), then validates each hypothesis against the
+running app and writes an HTML/PDF report.
+
+```bash
+docker run --rm \
+  -v /path/to/your/repo:/src \     # white-box source (must be a git repo)
+  -v "$PWD/out:/out" \             # where the report lands
+  -e OPENAI_API_KEY=sk-... \       # LLM planner (needed for SQLi hints)
+  ghcr.io/bespokify/websec-injection:latest scan \
+    --target https://staging.your-app.com \
+    --source /src \
+    --header "Authorization: Bearer <token>" \
+    --categories sqli,xss \
+    --report /out/report.html
+```
+
+`--deterministic` skips the model (no key; XSS still confirms, SQLi stays
+inconclusive). **`scan` sends active payloads** — only run it on a target you
+are authorized to test. Full usage, the version contract and the programmatic
+`InjectionScanner` API: [deploy/e2e/README.md](deploy/e2e/README.md) and
+[docs/WRAP_SDK_STRATEGY.md](docs/WRAP_SDK_STRATEGY.md).
+
+> The image is not published yet — build it locally with
+> `docker build -t websec-injection -f deploy/e2e/Dockerfile .` and drop the
+> `ghcr.io/bespokify/` prefix until it is pushed.
 
 ---
 

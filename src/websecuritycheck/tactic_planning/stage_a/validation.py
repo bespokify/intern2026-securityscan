@@ -12,20 +12,29 @@ constructing a `TacticDocument`, so the function starts at the semantic gates
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+from ...domain.analysis_models import VulnerabilityCategory
+from ..category_spec import spec_for
 from ..contracts import (
     CAPABILITY_CONTRACTS,
+    SafeHttpSafetyPolicy,
+    SafetyPolicy,
     SQLiSafetyPolicy,
     SQLiTechnique,
+    XssSafetyPolicy,
 )
 from .models import (
-    CANONICAL_TACTIC_ID,
-    CANONICAL_TACTIC_NAME,
     TACTIC_SCHEMA_VERSION,
     TacticDocument,
 )
 from .wstg import WstgSnapshot
 
+if TYPE_CHECKING:
+    from ..category_spec import CategorySpec
+
 #: The versioned WSTG reference an admitted SQLi tactic must cite.
+#: Kept for back-compat; the authoritative value now lives on the SQLi spec.
 REQUIRED_WSTG_REFERENCE = "WSTG-v42-INPV-05"
 
 TERMINAL_OUTCOMES = frozenset(
@@ -54,54 +63,63 @@ def admit_tactic(
     document: TacticDocument,
     *,
     snapshot: WstgSnapshot,
-    safety_policy: SQLiSafetyPolicy,
+    safety_policy: SafetyPolicy,
+    spec: CategorySpec | None = None,
 ) -> list[str]:
-    """Run every semantic admission gate; return violations in gate order."""
+    """Run every semantic admission gate; return violations in gate order.
+
+    `spec` selects the category's identity/WSTG/capability/safety rules; it
+    defaults to the SQL injection spec so existing callers keep working.
+    """
+    spec = spec or spec_for(VulnerabilityCategory.SQL_INJECTION)
     violations: list[str] = []
-    violations.extend(_gate_identity(document))
-    violations.extend(_gate_wstg_provenance(document, snapshot))
-    violations.extend(_gate_capabilities(document))
+    violations.extend(_gate_identity(document, spec))
+    violations.extend(_gate_wstg_provenance(document, snapshot, spec))
+    violations.extend(_gate_capabilities(document, spec))
     violations.extend(_gate_context(document))
     violations.extend(_gate_control_flow(document))
-    violations.extend(_gate_safety(document, safety_policy))
-    violations.extend(_gate_confirmation(document))
+    violations.extend(spec.safety_gate(document, safety_policy))
+    violations.extend(_gate_confirmation(document, spec))
     return violations
 
 
-def _gate_identity(doc: TacticDocument) -> list[str]:
+def _gate_identity(doc: TacticDocument, spec: CategorySpec) -> list[str]:
     out: list[str] = []
-    if doc.tactic_id != CANONICAL_TACTIC_ID:
-        out.append(f"identity: tactic_id must be {CANONICAL_TACTIC_ID}, got {doc.tactic_id}")
-    if doc.name != CANONICAL_TACTIC_NAME:
-        out.append(f"identity: name must be {CANONICAL_TACTIC_NAME}, got {doc.name}")
+    if doc.tactic_id != spec.canonical_tactic_id:
+        out.append(f"identity: tactic_id must be {spec.canonical_tactic_id}, got {doc.tactic_id}")
+    if doc.name != spec.canonical_tactic_name:
+        out.append(f"identity: name must be {spec.canonical_tactic_name}, got {doc.name}")
     if doc.schema_version != TACTIC_SCHEMA_VERSION:
         out.append(f"identity: schema_version must be {TACTIC_SCHEMA_VERSION}")
-    if doc.scope.vulnerability != "SQL_INJECTION":
+    if doc.scope.vulnerability != spec.scope_token:
         out.append(
-            f"identity: scope.vulnerability must be SQL_INJECTION, got {doc.scope.vulnerability}"
+            f"identity: scope.vulnerability must be {spec.scope_token}, "
+            f"got {doc.scope.vulnerability}"
         )
     return out
 
 
-def _gate_wstg_provenance(doc: TacticDocument, snapshot: WstgSnapshot) -> list[str]:
+def _gate_wstg_provenance(
+    doc: TacticDocument, snapshot: WstgSnapshot, spec: CategorySpec
+) -> list[str]:
     out: list[str] = []
-    if REQUIRED_WSTG_REFERENCE not in doc.references:
+    if spec.required_wstg_reference not in doc.references:
         out.append(
-            f"wstg: references must include {REQUIRED_WSTG_REFERENCE} "
+            f"wstg: references must include {spec.required_wstg_reference} "
             f"(the preserved snapshot), got {doc.references}"
         )
-    if snapshot.wstg_version not in REQUIRED_WSTG_REFERENCE and snapshot.wstg_version != "v42":
+    if snapshot.wstg_version not in spec.required_wstg_reference and snapshot.wstg_version != "v42":
         out.append(f"wstg: snapshot version {snapshot.wstg_version} is not the configured v42")
     return out
 
 
-def _gate_capabilities(doc: TacticDocument) -> list[str]:
+def _gate_capabilities(doc: TacticDocument, spec: CategorySpec) -> list[str]:
     out: list[str] = []
     declared = {cap.id for cap in doc.capabilities}
     for cap in doc.capabilities:
         if cap.id not in CAPABILITY_CONTRACTS:
             out.append(f"capability: {cap.id} is not in the MVP capability registry")
-    for required in REQUIRED_CAPABILITIES:
+    for required in spec.required_capabilities:
         if required not in declared:
             out.append(f"capability: required capability {required} is not declared")
     for step in doc.steps:
@@ -167,7 +185,8 @@ def _gate_control_flow(doc: TacticDocument) -> list[str]:
     return out
 
 
-def _gate_safety(doc: TacticDocument, policy: SQLiSafetyPolicy) -> list[str]:
+def sqli_safety_gate(doc: TacticDocument, policy: SQLiSafetyPolicy) -> list[str]:
+    """SQLi Stage A safety gate (the SQLi spec's `safety_gate` hook)."""
     out: list[str] = []
     allowed = {technique.value for technique in policy.allowed_techniques}
     for step in doc.steps:
@@ -207,7 +226,74 @@ def _gate_safety(doc: TacticDocument, policy: SQLiSafetyPolicy) -> list[str]:
     return out
 
 
-def _gate_confirmation(doc: TacticDocument) -> list[str]:
+def xss_safety_gate(doc: TacticDocument, policy: XssSafetyPolicy) -> list[str]:
+    """XSS Stage A safety gate (the XSS spec's `safety_gate` hook).
+
+    XSS has no technique axis, so this checks only the per-step request/timeout
+    ceilings and that the scope states its prohibited actions.
+    """
+    out: list[str] = []
+    for step in doc.steps:
+        suggested = step.suggested_inputs
+        if suggested is None:
+            continue
+        if (
+            suggested.max_requests is not None
+            and suggested.max_requests > policy.detection_max_requests
+        ):
+            out.append(
+                f"safety: step {step.id} max_requests {suggested.max_requests} "
+                f"exceeds ceiling {policy.detection_max_requests}"
+            )
+        if (
+            suggested.timeout_seconds is not None
+            and suggested.timeout_seconds > policy.detection_timeout_seconds
+        ):
+            out.append(
+                f"safety: step {step.id} timeout_seconds {suggested.timeout_seconds} "
+                f"exceeds ceiling {policy.detection_timeout_seconds}"
+            )
+    joined = " ".join(doc.scope.limitations).lower()
+    if "no " not in joined and "exclud" not in joined:
+        out.append("safety: scope.limitations must state the excluded/prohibited actions")
+    return out
+
+
+def safe_http_safety_gate(doc: TacticDocument, policy: SafeHttpSafetyPolicy) -> list[str]:
+    """SAFE_HTTP_VERIFY Stage A safety gate (the SAFE_HTTP spec's `safety_gate`).
+
+    Single-step verification has no technique axis, so this checks only the
+    per-step request/timeout ceilings (bounded, non-destructive probes) and that
+    the scope states its prohibited actions.
+    """
+    out: list[str] = []
+    for step in doc.steps:
+        suggested = step.suggested_inputs
+        if suggested is None:
+            continue
+        if (
+            suggested.max_requests is not None
+            and suggested.max_requests > policy.detection_max_requests
+        ):
+            out.append(
+                f"safety: step {step.id} max_requests {suggested.max_requests} "
+                f"exceeds ceiling {policy.detection_max_requests}"
+            )
+        if (
+            suggested.timeout_seconds is not None
+            and suggested.timeout_seconds > policy.detection_timeout_seconds
+        ):
+            out.append(
+                f"safety: step {step.id} timeout_seconds {suggested.timeout_seconds} "
+                f"exceeds ceiling {policy.detection_timeout_seconds}"
+            )
+    joined = " ".join(doc.scope.limitations).lower()
+    if not any(token in joined for token in ("no ", "exclud", "forbid")):
+        out.append("safety: scope.limitations must state the excluded/prohibited actions")
+    return out
+
+
+def _gate_confirmation(doc: TacticDocument, spec: CategorySpec) -> list[str]:
     out: list[str] = []
     if "CONFIRMED" not in doc.outcomes:
         out.append("confirmation: CONFIRMED must be a declared outcome")
@@ -216,6 +302,9 @@ def _gate_confirmation(doc: TacticDocument) -> list[str]:
         out.append("confirmation: rules must require verified technique-specific proof")
     if "evidence" not in text:
         out.append("confirmation: rules must require non-empty evidence references")
-    if "observation" not in text and "control" not in text:
+    # A single-step SAFE_HTTP_VERIFY proves itself by a baseline/probe differential
+    # the adapter owns, not by the SQLi-shaped control/test observation records;
+    # the verified-proof + evidence requirements above are sufficient for it.
+    if spec.detection_verify_mode is None and "observation" not in text and "control" not in text:
         out.append("confirmation: rules must require control/test observation references")
     return out

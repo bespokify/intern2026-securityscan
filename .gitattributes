@@ -1,2 +1,3 @@
 config/opengrep_rules/*.yml text eol=lf
+tests/test_analysis/rules/*.yml text eol=lf
 scripts/*.sh text eol=lf

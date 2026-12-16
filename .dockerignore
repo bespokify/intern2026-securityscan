@@ -1,0 +1,13 @@
+# Keep the build context small and the product image clean.
+.git
+.github
+reports
+docs
+test-targets
+deploy
+**/__pycache__
+**/*.pyc
+.venv*
+.env
+node_modules
+*.md
