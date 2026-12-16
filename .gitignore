@@ -14,7 +14,9 @@
 # Reports produced by a local run
 report.json
 *.sarif
+*.sarif.json
 source_to_plan_report.html
+reports/predeploy-report.*
 
 # Python
 __pycache__/
