@@ -1,7 +1,7 @@
-"""Stage A/B coverage for the SAFE_HTTP_VERIFY categories (CRLF, CODE).
+"""Stage A/B coverage for the SAFE_HTTP_VERIFY categories (CRLF, CODE, SSTI, NoSQL).
 
-These assert that CRLF and CODE injection plug into the same Stage A/B machinery
-as SQLi/XSS: the reference tactic admits clean, the planner assembles a
+These assert that each plugs into the same Stage A/B machinery as
+SQLi/XSS: the reference tactic admits clean, the planner assembles a
 baseline -> SAFE_HTTP_VERIFY plan whose capability arguments carry the
 code-chosen verify_mode and benign probes, and the shared coordinator reaches
 READY - plus the invariant that keeps SQLi's capability fingerprint fixed when
@@ -51,6 +51,8 @@ from ._factories import (
 SAFE_HTTP_CATEGORIES = [
     VulnerabilityCategory.CRLF_INJECTION,
     VulnerabilityCategory.CODE_INJECTION,
+    VulnerabilityCategory.SSTI,
+    VulnerabilityCategory.NOSQL_INJECTION,
 ]
 
 

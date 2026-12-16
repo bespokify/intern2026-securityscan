@@ -145,4 +145,81 @@ CODE_SPEC = CategorySpec(
 
 register_spec(CODE_SPEC)
 
-__all__ = ["CODE_SPEC", "CRLF_SPEC", "SQLI_SPEC", "XSS_SPEC"]
+
+SSTI_SPEC = CategorySpec(
+    category=VulnerabilityCategory.SSTI,
+    scope_token="SSTI",
+    canonical_tactic_id="TACTIC-SSTI-001",
+    canonical_tactic_name="ssti_testing",
+    required_capabilities=("HTTP_REQUEST", "SAFE_HTTP_VERIFY"),
+    optional_capabilities=(),
+    detection_capability_id="SAFE_HTTP_VERIFY",
+    wstg_bare_id="WSTG-INPV-18",
+    wstg_versioned_id="WSTG-v42-INPV-18",
+    required_wstg_reference="WSTG-v42-INPV-18",
+    wstg_doc_path=WSTG_DOC_PATHS["WSTG-INPV-18"],
+    not_authorized_code="E_SSTI_NOT_AUTHORIZED",
+    author_prompt_version="ssti-author-v1",
+    planner_prompt_version="safe-http-planner-v1",
+    author_system_prompt=_author.make_safe_http_author_system_prompt(
+        tactic_id="TACTIC-SSTI-001",
+        name="ssti_testing",
+        scope_token="SSTI",
+        wstg_reference="WSTG-v42-INPV-18",
+        verify_mode="SSTI_ARITHMETIC",
+        vulnerability_label="server-side template injection (SSTI)",
+    ),
+    planner_system_prompt=_planner.SAFE_HTTP_SYSTEM_PROMPT,
+    safety_gate=_stage_a_validation.safe_http_safety_gate,
+    plan_shape_gate=_stage_b_validation.safe_http_plan_shape_gate,
+    capability_arguments=_stage_b_validation.safe_http_capability_arguments,
+    author_prompt_body=_author.safe_http_author_prompt_body,
+    planner_prompt_body=_planner.safe_http_planner_prompt_body,
+    detection_verify_mode="SSTI_ARITHMETIC",
+)
+
+register_spec(SSTI_SPEC)
+
+
+NOSQL_SPEC = CategorySpec(
+    category=VulnerabilityCategory.NOSQL_INJECTION,
+    scope_token="NOSQL_INJECTION",
+    canonical_tactic_id="TACTIC-NOSQL-001",
+    canonical_tactic_name="nosql_testing",
+    required_capabilities=("HTTP_REQUEST", "SAFE_HTTP_VERIFY"),
+    optional_capabilities=(),
+    detection_capability_id="SAFE_HTTP_VERIFY",
+    wstg_bare_id="WSTG-INPV-05",
+    wstg_versioned_id="WSTG-v42-INPV-05",
+    required_wstg_reference="WSTG-v42-INPV-05",
+    wstg_doc_path=WSTG_DOC_PATHS["WSTG-INPV-05"],
+    not_authorized_code="E_NOSQL_NOT_AUTHORIZED",
+    author_prompt_version="nosql-author-v1",
+    planner_prompt_version="safe-http-planner-v1",
+    author_system_prompt=_author.make_safe_http_author_system_prompt(
+        tactic_id="TACTIC-NOSQL-001",
+        name="nosql_testing",
+        scope_token="NOSQL_INJECTION",
+        wstg_reference="WSTG-v42-INPV-05",
+        verify_mode="NOSQL_OPERATOR_DIFF",
+        vulnerability_label="NoSQL injection",
+    ),
+    planner_system_prompt=_planner.SAFE_HTTP_SYSTEM_PROMPT,
+    safety_gate=_stage_a_validation.safe_http_safety_gate,
+    plan_shape_gate=_stage_b_validation.safe_http_plan_shape_gate,
+    capability_arguments=_stage_b_validation.safe_http_capability_arguments,
+    author_prompt_body=_author.safe_http_author_prompt_body,
+    planner_prompt_body=_planner.safe_http_planner_prompt_body,
+    detection_verify_mode="NOSQL_OPERATOR_DIFF",
+)
+
+register_spec(NOSQL_SPEC)
+
+__all__ = [
+    "CODE_SPEC",
+    "CRLF_SPEC",
+    "NOSQL_SPEC",
+    "SQLI_SPEC",
+    "SSTI_SPEC",
+    "XSS_SPEC",
+]

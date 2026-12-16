@@ -86,6 +86,8 @@ REF_YAML = REPO_ROOT / "tactics" / "sqli" / "sqli_testing.yaml"
 REF_XSS_YAML = REPO_ROOT / "tactics" / "xss" / "xss_testing.yaml"
 REF_CRLF_YAML = REPO_ROOT / "tactics" / "crlf" / "crlf_testing.yaml"
 REF_CODE_YAML = REPO_ROOT / "tactics" / "code_injection" / "code_injection_testing.yaml"
+REF_SSTI_YAML = REPO_ROOT / "tactics" / "ssti" / "ssti_testing.yaml"
+REF_NOSQL_YAML = REPO_ROOT / "tactics" / "nosql" / "nosql_testing.yaml"
 WSTG_DIR = FIXTURES / "wstg"
 NOW = datetime(2026, 11, 16, 12, 0, 0, tzinfo=UTC)
 
@@ -570,6 +572,20 @@ SAFE_HTTP_META: dict[VulnerabilityCategory, _SafeHttpMeta] = {
         subtype=InjectionSubtype.CODE_INJECTION,
         sink_kind=SinkKind.CODE_EVAL,
         verify_step_ref="safe_code_eval_verify",
+    ),
+    VulnerabilityCategory.SSTI: _SafeHttpMeta(
+        yaml_path=REF_SSTI_YAML,
+        bare_wstg="WSTG-INPV-18",
+        subtype=InjectionSubtype.SSTI,
+        sink_kind=SinkKind.TEMPLATE_RENDER,
+        verify_step_ref="safe_ssti_verify",
+    ),
+    VulnerabilityCategory.NOSQL_INJECTION: _SafeHttpMeta(
+        yaml_path=REF_NOSQL_YAML,
+        bare_wstg="WSTG-INPV-05",
+        subtype=InjectionSubtype.NOSQL_INJECTION,
+        sink_kind=SinkKind.NOSQL_QUERY,
+        verify_step_ref="safe_nosql_verify",
     ),
 }
 
