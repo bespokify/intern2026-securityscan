@@ -98,3 +98,23 @@ def test_misconfig_probes_enforce_authorized_scope() -> None:
                 authorized_scope=["https://app.test"],
             )
         )
+
+
+def test_misconfig_probes_never_forward_auth_headers_to_unauth_graphql_probe() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql" and request.headers.get("authorization"):
+            return httpx.Response(
+                200,
+                json={"data": {"__schema": {"queryType": {"name": "Query"}}}},
+            )
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    findings = asyncio.run(
+        run_misconfig_probes(
+            "https://app.test",
+            authorized_scope=["https://app.test"],
+            headers={"Authorization": "Bearer admin-token", "Cookie": "sid=secret"},
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert findings == ()

@@ -10,16 +10,19 @@ from websecuritycheck.analysis.secrets import SecretFindingRecord, scan_reposito
 def test_secrets_scanner_detects_real_secrets_and_never_leaks_raw_values(tmp_path: Path) -> None:
     aws_key = "AKIAIOSFODNN7EXAMPLE"
     gh_token = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz9823746510"
+    gh_token_2 = "ghp_ZzYyXxWwVvUuTtSsRrQqPpOoNnMm87654321"
     stripe_key = "sk_live_9876543210abcdefABCDEF98765432"
     db_pass = "Sup3rS3cretDbPass99!"
+    short_db_pass = "Ab9!xQ7#z"
     pem_body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
 
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "config.py").write_text(
         f'AWS_KEY = "{aws_key}"\n'
-        f'GH = "{gh_token}"  # mirror={gh_token}\n'
+        f'GH = "{gh_token}"  # backup="{gh_token_2}"\n'
         f'STRIPE = "{stripe_key}"\n'
         f'DATABASE_URL = "postgres://admin:{db_pass}@db.internal:5432/prod"\n'
+        f'REPLICA_URL = "postgres://ro:{short_db_pass}@db2.internal:5432/prod"\n'
         "PRIVATE_KEY = '''\n"
         "-----BEGIN RSA PRIVATE KEY-----\n"
         f"{pem_body}\n"
@@ -40,9 +43,10 @@ def test_secrets_scanner_detects_real_secrets_and_never_leaks_raw_values(tmp_pat
     assert all(f.is_test_or_example_path is False for f in result.findings)
 
     serialized = result.model_dump_json()
-    for raw in (aws_key, gh_token, stripe_key, db_pass):
+    for raw in (aws_key, gh_token, gh_token_2, stripe_key, db_pass, short_db_pass, pem_body):
         assert raw not in serialized, f"Raw secret leaked into serialized output: {raw[:6]}"
     assert "[REDACTED_SECRET_LEN_" in serialized
+    assert "[REDACTED_PEM_BODY]" in serialized
 
 
 def test_secrets_scanner_flags_test_and_example_paths_and_skips_placeholders(

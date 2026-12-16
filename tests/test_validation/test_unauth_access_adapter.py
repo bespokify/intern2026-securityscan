@@ -177,3 +177,53 @@ def test_unauth_access_adapter_blocks_mutating_methods_scope_and_wires_into_exec
     assert res.outcome == ValidationOutcome.CONFIRMED
     assert res.stop_reason == "VERIFIED_PROOF_FOUND"
     assert len(res.proofs) == 1
+
+
+def test_unauth_access_clears_baseline_cookies_and_requires_auth_ref_when_comparing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        has_token = request.headers.get("authorization") == "Bearer real-token"
+        has_sess = "sid=valid_sess" in request.headers.get("cookie", "")
+        if has_token or has_sess:
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "sid=valid_sess; Path=/"},
+                json={"users": [{"id": 1}, {"id": 2}]},
+            )
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    materializer = InMemoryRequestMaterializer()
+    auth_ref = "auth-admin"
+    materializer.register_auth(
+        auth_ref,
+        ResolvedAuthContext(headers={"Authorization": "Bearer real-token"}),
+    )
+    adapter = UnauthAccessAdapter(
+        authorized_scope=["https://app.test"],
+        materializer=materializer,
+        transport=httpx.MockTransport(handler),
+    )
+
+    # Set-Cookie from baseline MUST NOT leak to NO_AUTH_HEADER / INVALID_BEARER_TOKEN probes
+    safe_res = asyncio.run(
+        adapter.execute(
+            UnauthAccessCapabilityInput(
+                target_url="https://app.test/api/admin/users",
+                method="GET",
+                auth_ref=auth_ref,
+            )
+        )
+    )
+    assert safe_res.detection_status == DetectionStatus.NOT_DETECTED
+
+    # Missing auth_ref when compare_with_authenticated_baseline=True => INCONCLUSIVE
+    missing_auth = asyncio.run(
+        adapter.execute(
+            UnauthAccessCapabilityInput(
+                target_url="https://app.test/api/admin/users",
+                method="GET",
+                auth_ref=None,
+                compare_with_authenticated_baseline=True,
+            )
+        )
+    )
+    assert missing_auth.detection_status == DetectionStatus.INCONCLUSIVE

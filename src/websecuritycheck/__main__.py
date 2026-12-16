@@ -110,6 +110,8 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
         f"auth_anomalies={len(report.auth_guard_anomalies)} "
         f"misconfig={len(report.misconfig_findings)}"
     )
+    for err in report.operational_errors:
+        print(f"error: {err}", file=sys.stderr)
     if args.output_dir:
         paths = write_predeploy_artifacts(report, output_dir=args.output_dir)
         for kind, path in paths.items():

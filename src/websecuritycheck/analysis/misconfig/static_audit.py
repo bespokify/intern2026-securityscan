@@ -177,7 +177,11 @@ def _audit_js_file(
                     is_deploy_blocker=True,
                 )
             )
-        if _JS_INSECURE_COOKIE_RE.search(line):
+        if _JS_INSECURE_COOKIE_RE.search(line) and (
+            "httponly" in line.casefold()
+            or "cookie" in line.casefold()
+            or "session" in line.casefold()
+        ):
             seq += 1
             findings.append(
                 MisconfigAuditRecord(

@@ -47,10 +47,15 @@ async def run_misconfig_probes(
     findings: list[MisconfigAuditRecord] = []
     seq = 0
 
+    unauth_headers = {
+        k: v
+        for k, v in (headers or {}).items()
+        if k.casefold() not in {"authorization", "proxy-authorization", "cookie"}
+    }
     client_kwargs: dict[str, Any] = {
         "timeout": float(timeout_seconds),
         "follow_redirects": False,
-        "headers": dict(headers or {}),
+        "headers": unauth_headers,
     }
     if transport is not None:
         client_kwargs["transport"] = transport
@@ -58,6 +63,7 @@ async def run_misconfig_probes(
     async with httpx.AsyncClient(**client_kwargs) as client:
         # 1. Exposed /.env (strictly rejects SPA HTML 200 fallbacks and redacts values)
         try:
+            client.cookies.clear()
             env_resp = await client.get(f"{base}/.env")
             if (
                 env_resp.status_code == 200
@@ -171,6 +177,7 @@ async def run_misconfig_probes(
 
         # 5. Unauthenticated GraphQL introspection
         try:
+            client.cookies.clear()
             gql_resp = await client.post(
                 f"{base}/graphql",
                 headers={"Content-Type": "application/json"},

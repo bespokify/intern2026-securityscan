@@ -52,6 +52,7 @@ def test_static_misconfig_audit_suppresses_safe_code_and_test_files(tmp_path: Pa
     (tmp_path / "src" / "safe.js").write_text(
         "const token = jwt.sign(payload, process.env.JWT_SECRET, { algorithm: 'HS256' });\n"
         "console.error(err.stack);\n"
+        "const mailer = nodemailer.createTransport({ host: 'smtp.local', secure: false });\n"
         "app.use(session({ cookie: { httpOnly: true, secure: true } }));\n",
         encoding="utf-8",
     )

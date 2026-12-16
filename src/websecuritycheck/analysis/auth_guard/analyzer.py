@@ -20,7 +20,7 @@ _AUTH_HINT_RE = re.compile(
 _PY_DEPENDS_RE = re.compile(r"(?:Depends|Security)\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)")
 _PY_DECORATOR_RE = re.compile(r"^\s*@([A-Za-z_][A-Za-z0-9_.]*)")
 _JS_ROUTE_ARGS_RE = re.compile(
-    r"""\.(?:get|post|put|patch|delete|all)\s*\(\s*['"`][^'"`]+['"`]\s*,([^()]+(?:,\s*(?:function|\())?)"""
+    r"""\.(?:get|post|put|patch|delete|all)\s*\(\s*['"`][^'"`]+['"`]\s*,([^\n]+)"""
 )
 _JS_ROUTER_USE_AUTH_RE = re.compile(
     r"""(?:router|app)\.use\s*\(\s*(?:['"`]([^'"`]+)['"`]\s*,\s*)?([A-Za-z_][A-Za-z0-9_.$]*)"""

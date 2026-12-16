@@ -111,8 +111,8 @@ _SECRET_RULES: tuple[_RuleTuple, ...] = (
     (
         "generic_high_entropy_secret",
         re.compile(
-            r"""(?i)\b(?:api[_-]?key|secret[_-]?key|jwt[_-]?secret|client[_-]?secret|access[_-]?token|auth[_-]?token|private[_-]?token)\b"""
-            r"""\s*[:=]\s*["']([A-Za-z0-9_\-+/=]{20,})["']"""
+            r"""(?i)\b[A-Za-z0-9_]*(?:api[_-]?key|secret[_-]?key|jwt[_-]?secret|client[_-]?secret|access[_-]?token|auth[_-]?token|private[_-]?token)\b"""
+            r"""\s*[:=]\s*["']?([A-Za-z0-9_\-+/=]{20,})["']?"""
         ),
         "HIGH",
         3.8,
@@ -152,23 +152,49 @@ def _is_test_or_example_path(rel_posix: str) -> bool:
 def _mask_secret(raw: str, detector_id: str) -> str:
     if detector_id == "pem_private_key":
         return f"{raw}****"
-    if len(raw) <= 8:
-        return "****"
+    if len(raw) <= 12:
+        return f"{raw[:2]}****" if len(raw) >= 6 else "****"
     prefix_len = 8 if raw.startswith(("sk_live_", "rk_live_", "github_")) else 4
     prefix_len = min(prefix_len, max(2, len(raw) - 6))
     return f"{raw[:prefix_len]}****{raw[-4:]}"
+
+
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
+
+
+def _collect_pem_body_line_indices(lines: list[str]) -> frozenset[int]:
+    body_indices: set[int] = set()
+    in_pem = False
+    for idx, line in enumerate(lines):
+        if _PEM_BEGIN_RE.search(line):
+            in_pem = not bool(_PEM_END_RE.search(line))
+            continue
+        if in_pem:
+            if _PEM_END_RE.search(line):
+                in_pem = False
+            else:
+                body_indices.add(idx)
+    return frozenset(body_indices)
 
 
 def _build_redacted_context(
     lines: list[str],
     line_idx: int,
     raw_secrets_in_file: list[str],
+    pem_body_lines: frozenset[int],
 ) -> tuple[str, ...]:
     start = max(0, line_idx - 1)
     end = min(len(lines), line_idx + 2)
     out: list[str] = []
     for idx in range(start, end):
+        if idx in pem_body_lines:
+            out.append(f"{idx + 1}: [REDACTED_PEM_BODY]")
+            continue
         text = lines[idx]
+        if _PEM_BEGIN_RE.search(text) and "\\n" in text:
+            text = _PEM_BEGIN_RE.sub("[REDACTED_PEM_BODY]", text)
+            text = text.split("\\n", 1)[0] + "\\n[REDACTED_PEM_BODY]"
         for secret in raw_secrets_in_file:
             if secret and secret in text:
                 text = text.replace(secret, f"[REDACTED_SECRET_LEN_{len(secret)}]")
@@ -226,8 +252,9 @@ def scan_repository_secrets(
         file_matches: list[
             tuple[int, str, str, Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"], float]
         ] = []
-        seen_line_detector: set[tuple[int, str]] = set()
+        seen_line_detector: set[tuple[int, str, str]] = set()
         raw_secrets_in_file: list[str] = []
+        pem_body_lines = _collect_pem_body_line_indices(lines)
 
         for line_idx, line_text in enumerate(lines):
             for detector_id, pattern, severity, min_entropy, group_idx in _SECRET_RULES:
@@ -238,7 +265,7 @@ def scan_repository_secrets(
                     ent = _shannon_entropy(secret_val)
                     if ent < min_entropy:
                         continue
-                    key = (line_idx, detector_id)
+                    key = (line_idx, detector_id, secret_val)
                     if key in seen_line_detector:
                         continue
                     seen_line_detector.add(key)
@@ -260,7 +287,7 @@ def scan_repository_secrets(
                     entropy=ent,
                     is_test_or_example_path=is_test_path,
                     redacted_context_lines=_build_redacted_context(
-                        lines, line_idx, raw_secrets_sorted
+                        lines, line_idx, raw_secrets_sorted, pem_body_lines
                     ),
                     severity=severity,
                 )

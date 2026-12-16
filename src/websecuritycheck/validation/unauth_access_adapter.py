@@ -161,8 +161,20 @@ class UnauthAccessAdapter:
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:
                 baseline: httpx.Response | None = None
-                if request.compare_with_authenticated_baseline and request.auth_ref:
+                if request.compare_with_authenticated_baseline:
+                    if not request.auth_ref:
+                        return UnauthAccessCapabilityOutput(
+                            execution_status=CapabilityExecutionStatus.COMPLETED,
+                            detection_status=DetectionStatus.INCONCLUSIVE,
+                            requests_sent=0,
+                        )
                     mat_req = self._materializer.resolve_request(auth_ref=request.auth_ref)
+                    if not mat_req.headers and not mat_req.cookies:
+                        return UnauthAccessCapabilityOutput(
+                            execution_status=CapabilityExecutionStatus.COMPLETED,
+                            detection_status=DetectionStatus.INCONCLUSIVE,
+                            requests_sent=0,
+                        )
                     auth_headers = dict(mat_req.headers)
                     if mat_req.cookies:
                         auth_headers["Cookie"] = "; ".join(
@@ -187,6 +199,7 @@ class UnauthAccessAdapter:
                 for mode in request.check_modes:
                     if requests_sent >= request.max_requests:
                         break
+                    client.cookies.clear()
                     probe_headers: dict[str, str] = {}
                     if mode == UnauthAccessMode.INVALID_BEARER_TOKEN:
                         probe_headers["Authorization"] = "Bearer invalid-websec-probe-token-0000"
