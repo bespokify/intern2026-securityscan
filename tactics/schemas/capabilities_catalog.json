@@ -275,10 +275,11 @@
     {
       "id": "SAFE_HTTP_VERIFY",
       "underlying_tool": "httpx_safe_verify_adapter",
-      "purpose": "Single-step location-aware non-destructive HTTP verification for SSTI, CRLF, NoSQLi, and benign arithmetic code evaluation",
+      "purpose": "Single-step location-aware non-destructive HTTP verification for SSTI, CRLF, NoSQLi, benign arithmetic code evaluation, and strict-allowlist shell arithmetic CMDi",
       "contract_ref": "docs/CAPABILITY_CONTRACTS.md#7-safe_http_verify",
       "wstg_ids": [
         "WSTG-v42-INPV-11",
+        "WSTG-v42-INPV-12",
         "WSTG-v42-INPV-15",
         "WSTG-v42-INPV-18"
       ],
@@ -286,7 +287,8 @@
         "SSTI",
         "CRLF_INJECTION",
         "NOSQL_INJECTION",
-        "CODE_INJECTION"
+        "CODE_INJECTION",
+        "OS_COMMAND_INJECTION"
       ],
       "supported_input_locations": [
         "QUERY",
@@ -326,7 +328,7 @@
       ],
       "forbidden_operations": [
         "DELETE/PUT/PATCH methods",
-        "OS command execution or file writes",
+        "Destructive OS commands, local file reads/writes, or arbitrary shell execution",
         "interactsh/OOB callbacks",
         "More than 5 payload_candidates or 10 max_requests"
       ]

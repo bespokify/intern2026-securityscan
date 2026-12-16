@@ -592,6 +592,91 @@ class NoSQLiCanaryDetector:
         )
 
 
+_CMDI_PROBE_PAIRS: tuple[tuple[str, str, str, str], ...] = (
+    ("; echo $((137*73))", "10001", "; echo $((139*71))", "9869"),
+    ("$(echo $((137*73)))", "10001", "$(echo $((139*71)))", "9869"),
+)
+
+
+class CMDiCanaryDetector:
+    """Lightweight non-blind OS Command Injection canary using dual shell arithmetic probes."""
+
+    detector_id: str = "cmdi_canary"
+
+    async def probe(
+        self,
+        *,
+        endpoint: EndpointDefinition,
+        candidate: InputCandidate,
+        baseline: CanaryBaseline,
+        client: CanaryProbeClient,
+    ) -> Sequence[CanarySignalRecord]:
+        if re.search(r"(?<!\d)10001(?!\d)", baseline.body_excerpt) or re.search(
+            r"(?<!\d)9869(?!\d)", baseline.body_excerpt
+        ):
+            return ()
+
+        for expr1, expected1, expr2, expected2 in _CMDI_PROBE_PAIRS:
+            if client.remaining_input_budget < 2 or client.remaining_total_budget < 2:
+                break
+
+            resp1 = await _send_input_probe(
+                endpoint,
+                candidate,
+                client,
+                value=expr1,
+                payload_summary=f"cmdi_probe_1:{expr1}",
+            )
+            if resp1 is None:
+                break
+
+            pat1 = re.compile(rf"(?<!\d){re.escape(expected1)}(?!\d)")
+            pat2 = re.compile(rf"(?<!\d){re.escape(expected2)}(?!\d)")
+            if (
+                resp1.status_code >= 500
+                or not pat1.search(resp1.body_text)
+                or pat2.search(resp1.body_text)
+                or pat1.search(baseline.body_excerpt)
+                or expr1 in resp1.body_text
+            ):
+                continue
+
+            resp2 = await _send_input_probe(
+                endpoint,
+                candidate,
+                client,
+                value=expr2,
+                payload_summary=f"cmdi_probe_2:{expr2}",
+            )
+            if resp2 is None:
+                break
+
+            if (
+                resp2.status_code < 500
+                and resp2.body_sha256 != resp1.body_sha256
+                and pat2.search(resp2.body_text)
+                and not pat1.search(resp2.body_text)
+                and not pat2.search(baseline.body_excerpt)
+                and expr2 not in resp2.body_text
+            ):
+                return (
+                    _make_signal_record(
+                        detector_id=self.detector_id,
+                        category=VulnerabilityCategory.OS_COMMAND_INJECTION,
+                        endpoint=endpoint,
+                        candidate=candidate,
+                        confidence=ConfidenceLevel.MEDIUM,
+                        rationale=(
+                            f"Dual shell arithmetic evaluation confirmed ({expr1}->{expected1} "
+                            f"and {expr2}->{expected2})"
+                        ),
+                        evidences=(resp1.evidence, resp2.evidence),
+                    ),
+                )
+
+        return ()
+
+
 def build_default_a05_canary_detectors() -> tuple[CanaryDetector, ...]:
     """Return the default ordered tuple of Stage 8 lightweight A05 canary detectors."""
     return (
@@ -600,12 +685,14 @@ def build_default_a05_canary_detectors() -> tuple[CanaryDetector, ...]:
         SSTICanaryDetector(),
         CRLFCanaryDetector(),
         NoSQLiCanaryDetector(),
+        CMDiCanaryDetector(),
     )
 
 
 __all__ = [
     "DBMS_ERROR_SIGNATURES",
     "XSS_CANARY_PAYLOAD",
+    "CMDiCanaryDetector",
     "CRLFCanaryDetector",
     "NoSQLiCanaryDetector",
     "SQLiCanaryDetector",
