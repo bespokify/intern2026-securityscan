@@ -340,7 +340,7 @@ async def test_live_m3_nosqli_on_python_lab_and_negative_clean() -> None:
             ],
         },
         "resolved_target": {
-            "endpoint": {"url": f"{py_origin}/vuln/nosqli", "method": "POST"},
+            "endpoint": {"url": f"{py_origin}/v1/vuln/nosqli", "method": "POST"},
             "input": {"parameter": "username", "location": InputLocation.JSON_BODY.value},
             "auth_ref": auth_ref,
         },
@@ -354,7 +354,7 @@ async def test_live_m3_nosqli_on_python_lab_and_negative_clean() -> None:
         **handoff_pos,
         "plan": {**handoff_pos["plan"], "plan_id": "LIVE-NOSQLI-NEG-001"},
         "resolved_target": {
-            "endpoint": {"url": f"{py_origin}/safe/nosqli", "method": "POST"},
+            "endpoint": {"url": f"{py_origin}/v1/safe/nosqli", "method": "POST"},
             "input": {"parameter": "username", "location": InputLocation.JSON_BODY.value},
             "auth_ref": auth_ref,
         },
