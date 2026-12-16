@@ -1,0 +1,11 @@
+{
+  "requested_id": "WSTG-INPV-15",
+  "returned_id": "WSTG-v42-INPV-15",
+  "wstg_version": "v42",
+  "content": "# Testing for HTTP Splitting Smuggling\n\n|ID          |\n|------------|\n|WSTG-INPV-15|\n\n## Summary\n\nHTTP response splitting (CRLF injection) occurs when unvalidated input containing carriage-return and line-feed characters is reflected into an HTTP response header, allowing an attacker to inject additional response headers. Non-destructive verification sends a benign canary header payload and checks whether a newly injected response header, absent from the baseline, appears in the response.\n\n## Test Objectives\n\n- Identify parameters routed into HTTP response headers or redirect Location values.\n- Confirm whether CR/LF sequences in those parameters create a new response header.\n\n## How to Test\n\nSend a baseline request, then a probe whose value embeds a CRLF plus a unique canary header. Compare the two response header sets; a confirmed finding requires the injected header to be present only in the probe response.\n",
+  "truncated": false,
+  "warnings": [],
+  "source_uri": "test-fixture://WSTG-INPV-15",
+  "license": "CC BY-SA 4.0",
+  "attribution": "OWASP Web Security Testing Guide v4.2 (CC BY-SA 4.0)"
+}

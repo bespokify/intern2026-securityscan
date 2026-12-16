@@ -71,4 +71,78 @@ XSS_SPEC = CategorySpec(
 
 register_spec(XSS_SPEC)
 
-__all__ = ["SQLI_SPEC", "XSS_SPEC"]
+
+# --------------------------------------------------------------------------- #
+# SAFE_HTTP_VERIFY categories (single-step, location-aware verification)
+# --------------------------------------------------------------------------- #
+
+CRLF_SPEC = CategorySpec(
+    category=VulnerabilityCategory.CRLF_INJECTION,
+    scope_token="CRLF_INJECTION",
+    canonical_tactic_id="TACTIC-CRLF-001",
+    canonical_tactic_name="crlf_testing",
+    required_capabilities=("HTTP_REQUEST", "SAFE_HTTP_VERIFY"),
+    optional_capabilities=(),
+    detection_capability_id="SAFE_HTTP_VERIFY",
+    wstg_bare_id="WSTG-INPV-15",
+    wstg_versioned_id="WSTG-v42-INPV-15",
+    required_wstg_reference="WSTG-v42-INPV-15",
+    wstg_doc_path=WSTG_DOC_PATHS["WSTG-INPV-15"],
+    not_authorized_code="E_CRLF_NOT_AUTHORIZED",
+    author_prompt_version="crlf-author-v1",
+    planner_prompt_version="safe-http-planner-v1",
+    author_system_prompt=_author.make_safe_http_author_system_prompt(
+        tactic_id="TACTIC-CRLF-001",
+        name="crlf_testing",
+        scope_token="CRLF_INJECTION",
+        wstg_reference="WSTG-v42-INPV-15",
+        verify_mode="CRLF_HEADER_INJECTION",
+        vulnerability_label="HTTP response-header (CRLF) injection",
+    ),
+    planner_system_prompt=_planner.SAFE_HTTP_SYSTEM_PROMPT,
+    safety_gate=_stage_a_validation.safe_http_safety_gate,
+    plan_shape_gate=_stage_b_validation.safe_http_plan_shape_gate,
+    capability_arguments=_stage_b_validation.safe_http_capability_arguments,
+    author_prompt_body=_author.safe_http_author_prompt_body,
+    planner_prompt_body=_planner.safe_http_planner_prompt_body,
+    detection_verify_mode="CRLF_HEADER_INJECTION",
+)
+
+register_spec(CRLF_SPEC)
+
+
+CODE_SPEC = CategorySpec(
+    category=VulnerabilityCategory.CODE_INJECTION,
+    scope_token="CODE_INJECTION",
+    canonical_tactic_id="TACTIC-CODE-INJ-001",
+    canonical_tactic_name="code_injection_testing",
+    required_capabilities=("HTTP_REQUEST", "SAFE_HTTP_VERIFY"),
+    optional_capabilities=(),
+    detection_capability_id="SAFE_HTTP_VERIFY",
+    wstg_bare_id="WSTG-INPV-11",
+    wstg_versioned_id="WSTG-v42-INPV-11",
+    required_wstg_reference="WSTG-v42-INPV-11",
+    wstg_doc_path=WSTG_DOC_PATHS["WSTG-INPV-11"],
+    not_authorized_code="E_CODE_NOT_AUTHORIZED",
+    author_prompt_version="code-author-v1",
+    planner_prompt_version="safe-http-planner-v1",
+    author_system_prompt=_author.make_safe_http_author_system_prompt(
+        tactic_id="TACTIC-CODE-INJ-001",
+        name="code_injection_testing",
+        scope_token="CODE_INJECTION",
+        wstg_reference="WSTG-v42-INPV-11",
+        verify_mode="CODE_EVAL_ARITHMETIC",
+        vulnerability_label="server-side code injection",
+    ),
+    planner_system_prompt=_planner.SAFE_HTTP_SYSTEM_PROMPT,
+    safety_gate=_stage_a_validation.safe_http_safety_gate,
+    plan_shape_gate=_stage_b_validation.safe_http_plan_shape_gate,
+    capability_arguments=_stage_b_validation.safe_http_capability_arguments,
+    author_prompt_body=_author.safe_http_author_prompt_body,
+    planner_prompt_body=_planner.safe_http_planner_prompt_body,
+    detection_verify_mode="CODE_EVAL_ARITHMETIC",
+)
+
+register_spec(CODE_SPEC)
+
+__all__ = ["CODE_SPEC", "CRLF_SPEC", "SQLI_SPEC", "XSS_SPEC"]

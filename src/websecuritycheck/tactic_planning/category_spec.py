@@ -72,6 +72,15 @@ class CategorySpec:
     #: StrandsPlanner user-prompt body: (context) -> list[str].
     planner_prompt_body: Callable[..., list[str]]
 
+    # --- SAFE_HTTP_VERIFY categories (CRLF / CODE / SSTI / NoSQL) -----------
+    #: The single-step verification mode this category drives, as a
+    #: `SafeHttpVerifyMode` string value. Set only for SAFE_HTTP_VERIFY
+    #: categories; None for SQLi/XSS, whose detection is tool-managed. Code (not
+    #: a model) reads it to supply the deterministic verify_mode and probe
+    #: payloads, and the confirmation gate relaxes its SQLi-shaped
+    #: observation/control requirement for these single-step verifications.
+    detection_verify_mode: str | None = None
+
     @property
     def capability_set(self) -> tuple[str, ...]:
         """The capability ids this category fingerprints over (deduped, stable).

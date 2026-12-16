@@ -17,6 +17,8 @@ from ...policy.scope_guard import in_scope
 from ..category_spec import spec_for
 from ..contracts import (
     CAPABILITY_CONTRACTS,
+    SAFE_HTTP_PAYLOADS,
+    SafeHttpVerifyMode,
     SQLiTechnique,
     validate_capability_arguments,
 )
@@ -201,6 +203,33 @@ def xss_capability_arguments(draft_case: TestCaseDraft, context: PlanningContext
     if draft_case.capability_id == "BROWSER_INTERACTION":
         return {"timeout_seconds": draft_case.timeout_seconds}
     return {}
+
+
+def safe_http_capability_arguments(draft_case: TestCaseDraft, context: PlanningContext) -> dict:
+    """SAFE_HTTP_VERIFY per-capability args (CRLF/CODE/SSTI/NoSQL spec hook).
+
+    The planner only orders the case and sets the budgets. Code owns the
+    verify_mode and the benign probe payloads, read deterministically off the
+    category spec - a model never authors the attack strings.
+    """
+    if draft_case.capability_id != "SAFE_HTTP_VERIFY":
+        return {}
+    spec = spec_for(context.hypothesis.vulnerability_category)
+    mode_value = spec.detection_verify_mode
+    if mode_value is None:
+        # Misconfigured spec (a SAFE_HTTP case under a non-SAFE_HTTP category):
+        # return empty args so the capability-argument gate reports it readably.
+        return {}
+    mode = SafeHttpVerifyMode(mode_value)
+    payloads, marker = SAFE_HTTP_PAYLOADS[mode]
+    return {
+        "verify_mode": mode.value,
+        "payload_candidates": list(payloads),
+        "expected_marker": marker,
+        "risk_profile": context.safety_policy.risk_profile.value,
+        "max_requests": draft_case.max_requests,
+        "timeout_seconds": draft_case.timeout_seconds,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -456,6 +485,41 @@ def xss_plan_shape_gate(plan: StructuredTestPlan, context: PlanningContext) -> l
             out.append(
                 f"shape: {case.test_case_id} BROWSER_INTERACTION must depend on a "
                 "baseline or detection case"
+            )
+    return out
+
+
+def safe_http_plan_shape_gate(plan: StructuredTestPlan, context: PlanningContext) -> list[str]:
+    """SAFE_HTTP_VERIFY plan shape/budget gate (CRLF/CODE/SSTI/NoSQL spec hook).
+
+    Requires at least one SAFE_HTTP_VERIFY case (with evidence) that depends on
+    the HTTP_REQUEST baseline and stays within the single-step request ceiling.
+    No techniques, no per-technique budgets; verify_mode and payloads are code's.
+    """
+    out: list[str] = []
+    policy = context.safety_policy
+    ceiling = min(policy.detection_max_requests, 10)
+    baseline_ids = {
+        case.test_case_id for case in plan.test_cases if case.capability_id == "HTTP_REQUEST"
+    }
+
+    if not any(c.capability_id == "SAFE_HTTP_VERIFY" for c in plan.test_cases):
+        out.append("shape: plan has no SAFE_HTTP_VERIFY case")
+    for case in plan.test_cases:
+        if case.capability_id != "SAFE_HTTP_VERIFY":
+            continue
+        if case.max_requests > ceiling:
+            out.append(
+                f"budget: {case.test_case_id} max_requests {case.max_requests} "
+                f"exceeds SAFE_HTTP_VERIFY ceiling {ceiling}"
+            )
+        if not case.evidence_requirements:
+            out.append(
+                f"evidence: {case.test_case_id} verification case needs evidence requirements"
+            )
+        if not (set(case.dependencies) & baseline_ids):
+            out.append(
+                f"shape: {case.test_case_id} SAFE_HTTP_VERIFY must depend on a baseline case"
             )
     return out
 

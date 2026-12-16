@@ -29,7 +29,7 @@ from ...domain.analysis_models import (
 )
 from ...domain.enums import InputLocation
 from ...domain.models import EndpointDefinition, ExecutionPolicy, StrictModel
-from ..contracts import SQLiSafetyPolicy, SQLiTechnique, XssSafetyPolicy
+from ..contracts import SafeHttpSafetyPolicy, SQLiSafetyPolicy, SQLiTechnique, XssSafetyPolicy
 from ..stage_a.models import AdmittedTactic
 
 PlanId = Annotated[str, StringConstraints(pattern=r"^PLAN-[0-9]{3,}$")]
@@ -94,7 +94,7 @@ class PlanningContext(StrictModel):
     request_template: ResolvedRequestTemplate
     dbms_hint: str | None = None
     tactic: AdmittedTactic
-    safety_policy: SQLiSafetyPolicy | XssSafetyPolicy
+    safety_policy: SQLiSafetyPolicy | XssSafetyPolicy | SafeHttpSafetyPolicy
 
     @property
     def hypothesis(self) -> Hypothesis:

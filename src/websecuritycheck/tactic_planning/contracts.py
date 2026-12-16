@@ -321,6 +321,124 @@ class BrowserInteractionArgs(StrictModel):
 
 
 # --------------------------------------------------------------------------- #
+# SAFE_HTTP_VERIFY@1.0 (CRLF / CODE / SSTI / NoSQL single-step verification)
+# --------------------------------------------------------------------------- #
+
+
+class SafeHttpVerifyMode(StrEnum):
+    """The four location-aware verification modes the SDK adapter supports.
+
+    The string values mirror ``websecuritycheck.validation.models.SafeHttpVerifyMode``
+    exactly, because the Module 3 executor rebuilds its own enum from the plan's
+    ``verify_mode`` string. Kept local here so Stage A/B never imports the SDK
+    execution layer.
+    """
+
+    SSTI_ARITHMETIC = "SSTI_ARITHMETIC"
+    CRLF_HEADER_INJECTION = "CRLF_HEADER_INJECTION"
+    NOSQL_OPERATOR_DIFF = "NOSQL_OPERATOR_DIFF"
+    CODE_EVAL_ARITHMETIC = "CODE_EVAL_ARITHMETIC"
+
+
+#: Deterministic, non-destructive probe candidates per verify mode, with the
+#: expected marker the executor looks for (None when the mode proves itself
+#: structurally rather than by a reflected marker). Payloads are CODE's to pick,
+#: never a model's: the planner only orders the case and sets the budgets.
+#:
+#: - The two arithmetic modes use the product 191*193 = 36863, a value unlikely
+#:   to occur by chance in a baseline response, across common template/eval
+#:   syntaxes; a proof needs the marker present in the probe and absent in the
+#:   baseline, with the raw payload NOT reflected (i.e. actually evaluated).
+#: - CRLF injects a unique canary header via a real CR/LF; the proof is a new
+#:   response header matching the injected name, absent from the baseline.
+#: - NoSQL uses query-operator overrides ([$ne]/[$gt]/[$regex]) that widen a
+#:   result set; the proof is strictly more returned items than the baseline.
+_ARITHMETIC_MARKER = "36863"
+SAFE_HTTP_PAYLOADS: dict[SafeHttpVerifyMode, tuple[tuple[str, ...], str | None]] = {
+    SafeHttpVerifyMode.CRLF_HEADER_INJECTION: (
+        ("wsc\r\nX-Wsc-Canary: wsc_marker", "wsc\r\nX-Wsc-Verify: wsc_marker"),
+        None,
+    ),
+    SafeHttpVerifyMode.CODE_EVAL_ARITHMETIC: (
+        ("191*193", "(191*193)", "191 * 193"),
+        _ARITHMETIC_MARKER,
+    ),
+    SafeHttpVerifyMode.SSTI_ARITHMETIC: (
+        ("${191*193}", "{{191*193}}", "#{191*193}", "<%= 191*193 %>"),
+        _ARITHMETIC_MARKER,
+    ),
+    SafeHttpVerifyMode.NOSQL_OPERATOR_DIFF: (
+        ("[$ne]=wsc_nomatch", "[$gt]=", "[$regex]=.*"),
+        None,
+    ),
+}
+
+#: Hard ceilings the SDK adapter enforces on every SAFE_HTTP_VERIFY request.
+SAFE_HTTP_MAX_PAYLOAD_CANDIDATES = 5
+SAFE_HTTP_MAX_REQUESTS = 10
+SAFE_HTTP_MAX_TIMEOUT_SECONDS = 60
+
+
+class SafeHttpSafetyPolicy(StrictModel):
+    """Strict ceilings for single-step SAFE_HTTP_VERIFY testing.
+
+    Like the other category policies it fails closed (``enabled`` is False until
+    an assessment authorizes active testing) and every numeric field is a ceiling
+    a plan may come in under. The verification is non-destructive by construction
+    (one bounded baseline + a few benign probes), so there is no technique axis;
+    the per-request bounds mirror the SDK adapter's own hard limits.
+    """
+
+    enabled: bool = False
+    risk_profile: RiskProfile = RiskProfile.LOW
+    detection_max_requests: int = Field(
+        default=SAFE_HTTP_MAX_REQUESTS, ge=1, le=SAFE_HTTP_MAX_REQUESTS
+    )
+    aggregate_max_requests: int = Field(default=20, ge=1)
+    detection_timeout_seconds: int = Field(
+        default=30, ge=1, le=SAFE_HTTP_MAX_TIMEOUT_SECONDS
+    )
+    max_payload_candidates: int = Field(
+        default=SAFE_HTTP_MAX_PAYLOAD_CANDIDATES, ge=1, le=SAFE_HTTP_MAX_PAYLOAD_CANDIDATES
+    )
+
+    @model_validator(mode="after")
+    def validate_ceilings(self) -> SafeHttpSafetyPolicy:
+        if self.detection_max_requests > self.aggregate_max_requests:
+            raise ValueError("detection budget cannot exceed the aggregate budget")
+        return self
+
+    def fingerprint(self) -> str:
+        """Stable identity of the policy, for the compatibility fingerprint."""
+        return _canonical_hash(self.model_dump(mode="json"))
+
+
+class SafeHttpVerifyArgs(StrictModel):
+    """The only SAFE_HTTP_VERIFY fields carried in a plan's capability_arguments.
+
+    ``verify_mode`` and ``payload_candidates`` are chosen by CODE from the
+    category (never authored by a model), so this model is the admission contract
+    the assembled plan must satisfy, not a surface the planner fills in. The
+    executor adds the opaque target/parameter/auth references at Module 3.
+    """
+
+    verify_mode: SafeHttpVerifyMode
+    payload_candidates: list[str] = Field(
+        min_length=1, max_length=SAFE_HTTP_MAX_PAYLOAD_CANDIDATES
+    )
+    expected_marker: str | None = Field(default=None, max_length=128)
+    risk_profile: RiskProfile = RiskProfile.LOW
+    max_requests: int = Field(ge=1, le=SAFE_HTTP_MAX_REQUESTS)
+    timeout_seconds: int = Field(ge=1, le=SAFE_HTTP_MAX_TIMEOUT_SECONDS)
+
+    @model_validator(mode="after")
+    def payloads_non_empty(self) -> SafeHttpVerifyArgs:
+        if any(not p for p in self.payload_candidates):
+            raise ValueError("SafeHttpVerifyArgs.payload_candidates must not contain empty strings")
+        return self
+
+
+# --------------------------------------------------------------------------- #
 # Capability registry
 # --------------------------------------------------------------------------- #
 
@@ -364,6 +482,13 @@ CAPABILITY_CONTRACTS: dict[str, CapabilityContract] = {
         input_model="BrowserInteractionInput",
         output_model="BrowserInteractionOutput",
     ),
+    "SAFE_HTTP_VERIFY": CapabilityContract(
+        capability_id="SAFE_HTTP_VERIFY",
+        version=CONTRACT_VERSION,
+        args_model="SafeHttpVerifyArgs",
+        input_model="SafeHttpVerifyCapabilityInput",
+        output_model="SafeHttpVerifyCapabilityOutput",
+    ),
 }
 
 _ARGS_MODELS: dict[str, type[StrictModel]] = {
@@ -371,6 +496,7 @@ _ARGS_MODELS: dict[str, type[StrictModel]] = {
     "SQLI_DETECTION": SqliDetectionArgs,
     "XSS_DETECTION": XssDetectionArgs,
     "BROWSER_INTERACTION": BrowserInteractionArgs,
+    "SAFE_HTTP_VERIFY": SafeHttpVerifyArgs,
 }
 
 

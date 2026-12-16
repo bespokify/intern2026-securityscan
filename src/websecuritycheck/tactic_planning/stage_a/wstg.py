@@ -33,6 +33,8 @@ from .models import WstgSnapshot, WstgSnapshotMetadata
 CATEGORY_TO_WSTG: dict[VulnerabilityCategory, tuple[str, str]] = {
     VulnerabilityCategory.SQL_INJECTION: ("WSTG-INPV-05", "WSTG-v42-INPV-05"),
     VulnerabilityCategory.XSS: ("WSTG-INPV-01", "WSTG-v42-INPV-01"),
+    VulnerabilityCategory.CODE_INJECTION: ("WSTG-INPV-11", "WSTG-v42-INPV-11"),
+    VulnerabilityCategory.CRLF_INJECTION: ("WSTG-INPV-15", "WSTG-v42-INPV-15"),
 }
 
 EXPECTED_WSTG_VERSION = "v42"
@@ -51,6 +53,14 @@ WSTG_DOC_PATHS: dict[str, str] = {
     "WSTG-INPV-01": (
         "document/4-Web_Application_Security_Testing/"
         "07-Input_Validation_Testing/01-Testing_for_Reflected_Cross_Site_Scripting.md"
+    ),
+    "WSTG-INPV-11": (
+        "document/4-Web_Application_Security_Testing/"
+        "07-Input_Validation_Testing/11-Testing_for_Code_Injection.md"
+    ),
+    "WSTG-INPV-15": (
+        "document/4-Web_Application_Security_Testing/"
+        "07-Input_Validation_Testing/15-Testing_for_HTTP_Splitting_Smuggling.md"
     ),
 }
 
