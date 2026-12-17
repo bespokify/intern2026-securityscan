@@ -12,12 +12,14 @@ from .models import AuthGuardScanResult, AuthGuardSurfaceRecord
 
 _AUTH_HINT_RE = re.compile(
     r"\b([A-Za-z0-9_.]*(?:auth|jwt|token|session|login|guard|protect|verify|"
-    r"require_?auth|is_?authenticated|permission|role|acl|passport|current_user|security)"
+    r"require_?auth|is_?authenticated|permission|role|acl|passport|"
+    r"current_?user|super_?user|security)"
     r"[A-Za-z0-9_.]*)\b",
     re.IGNORECASE,
 )
 
 _PY_DEPENDS_RE = re.compile(r"(?:Depends|Security)\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)")
+_PY_TYPE_ANNOTATION_RE = re.compile(r":\s*([A-Za-z_][A-Za-z0-9_.]*)")
 _PY_DECORATOR_RE = re.compile(r"^\s*@([A-Za-z_][A-Za-z0-9_.]*)")
 _JS_ROUTE_ARGS_RE = re.compile(
     r"""\.(?:get|post|put|patch|delete|all)\s*\(\s*['"`][^'"`]+['"`]\s*,([^\n]+)"""
@@ -75,9 +77,12 @@ def _route_group_prefix(path: str) -> str:
     return "/"
 
 
-def _is_likely_public(path: str) -> bool:
-    low = path.casefold()
-    if low in {"/", ""}:
+def _is_likely_public(path: str, method: str = "GET") -> bool:
+    low = path.casefold().rstrip("/")
+    if low in {"", "/"}:
+        return True
+    # Standard REST user registration endpoints (e.g., POST /users, POST /api/users)
+    if method.upper() == "POST" and low.endswith("/users"):
         return True
     return any(tok in low for tok in _PUBLIC_PATH_TOKENS)
 
@@ -87,7 +92,7 @@ def _extract_python_auth_guards(
 ) -> tuple[str, ...]:
     # Inspect decorators immediately above def + function signature/first lines.
     dec_start = max(0, start_line - 6)
-    sig_end = min(len(lines), min(end_line, start_line + 5))
+    sig_end = min(len(lines), min(end_line, start_line + 8))
     guards: list[str] = []
 
     for idx in range(dec_start, sig_end):
@@ -100,6 +105,10 @@ def _extract_python_auth_guards(
             dep_name = m.group(1)
             if _AUTH_HINT_RE.search(dep_name):
                 guards.append(dep_name)
+        for m in _PY_TYPE_ANNOTATION_RE.finditer(line):
+            ann_name = m.group(1)
+            if _AUTH_HINT_RE.search(ann_name):
+                guards.append(ann_name)
     return tuple(dict.fromkeys(guards))
 
 
@@ -180,10 +189,10 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
 
         methods = r.methods or ("GET",)
         group_prefix = _route_group_prefix(r.path_template)
-        is_pub = _is_likely_public(r.path_template)
         has_auth = bool(mws)
 
         for method in methods:
+            is_pub = _is_likely_public(r.path_template, method)
             if not is_pub:
                 group_counts[group_prefix][1] += 1
                 if has_auth:

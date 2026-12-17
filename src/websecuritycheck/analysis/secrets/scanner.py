@@ -29,6 +29,11 @@ _TEST_OR_EXAMPLE_TOKENS = (
 
 _PLACEHOLDER_MARKERS = (
     "changeme",
+    "change_me",
+    "change-me",
+    "changethis",
+    "change_this",
+    "change-this",
     "your_api_key",
     "your-api-key",
     "replace_me",
