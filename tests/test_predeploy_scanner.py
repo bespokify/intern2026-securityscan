@@ -166,7 +166,10 @@ def test_deploy_gate_policy_checklist_runner_and_cli_predeploy(tmp_path: Path) -
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.env":
-            return httpx.Response(200, text="APP_SECRET=exposed_val_999\n")
+            return httpx.Response(
+                200,
+                text="APP_SECRET=exposed_val_999\nDATABASE_URL=postgres://localhost/app\n",
+            )
         return httpx.Response(404)
 
     report = asyncio.run(

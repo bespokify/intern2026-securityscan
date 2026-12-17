@@ -1,4 +1,4 @@
-"""Safe, scope-guarded dynamic misconfiguration probes (Plan 2 Contract C)."""
+"""Safe, scope-guarded dynamic misconfiguration probes (Plan 2 Contract C + Stage 2)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,36 @@ from websecuritycheck.analysis.misconfig import MisconfigAuditRecord
 from websecuritycheck.policy.redaction import redact_text, redact_url
 from websecuritycheck.policy.scope_guard import in_scope, normalize_scope
 
-_ENV_LINE_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{2,})\s*=\s*\S+", re.MULTILINE)
+_ENV_LINE_RE = re.compile(r"^([A-Z_][A-Z0-9_]{2,})=\S+")
 _HTML_TAG_RE = re.compile(r"<\s*(?:!doctype|html|head|body)\b", re.IGNORECASE)
 _UNTRUSTED_PROBE_ORIGIN = "https://untrusted-websec-check.invalid"
+
+_ENV_PATHS: tuple[str, ...] = (
+    "/.env",
+    "/.env.local",
+    "/.env.production",
+    "/.env.backup",
+)
+_API_DOC_PATHS: tuple[str, ...] = (
+    "/openapi.json",
+    "/swagger-ui.html",
+    "/docs",
+    "/redoc",
+    "/v3/api-docs",
+    "/swagger/index.html",
+)
+_GRAPHQL_PATHS: tuple[str, ...] = (
+    "/graphql",
+    "/api/graphql",
+    "/v1/graphql",
+)
+_API_DOC_HTML_SIGNATURES: tuple[str, ...] = (
+    "swagger-ui",
+    "swaggeruibundle",
+    "redoc",
+    "openapi.json",
+    "swagger-initializer",
+)
 
 
 def _is_html_response(resp: httpx.Response) -> bool:
@@ -24,10 +51,47 @@ def _is_html_response(resp: httpx.Response) -> bool:
     return bool(_HTML_TAG_RE.search((resp.text or "")[:512]))
 
 
-def _redact_env_preview(body: str) -> str:
-    keys = [m.group(1) for m in _ENV_LINE_RE.finditer(body)]
+def _extract_env_keys(body: str) -> list[str]:
+    """Return valid KEY=value keys after stripping blanks and '#' comment lines."""
+    keys: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ENV_LINE_RE.match(line)
+        if match:
+            keys.append(match.group(1))
+    return keys
+
+
+def _redact_env_preview(keys: Sequence[str]) -> str:
     preview = ", ".join(keys[:10])
     return f"Exposed .env keys (values redacted): {preview}"
+
+
+def _is_exposed_api_docs(doc_path: str, resp: httpx.Response) -> bool:
+    body = resp.text or ""
+    if doc_path in {"/openapi.json", "/v3/api-docs"}:
+        if _is_html_response(resp):
+            return False
+        return ('"openapi"' in body or '"swagger"' in body) and '"paths"' in body
+    lowered = body.casefold()
+    return any(sig in lowered for sig in _API_DOC_HTML_SIGNATURES)
+
+
+def _has_graphql_schema_data(payload: Any) -> bool:
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("data"), dict)
+        and isinstance(payload["data"].get("__schema"), dict)
+    )
+
+
+def _has_graphql_type_data(payload: Any) -> bool:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        return False
+    type_obj = payload["data"].get("__type")
+    return isinstance(type_obj, dict) and bool(type_obj.get("fields"))
 
 
 async def run_misconfig_probes(
@@ -61,31 +125,32 @@ async def run_misconfig_probes(
         client_kwargs["transport"] = transport
 
     async with httpx.AsyncClient(**client_kwargs) as client:
-        # 1. Exposed /.env (strictly rejects SPA HTML 200 fallbacks and redacts values)
-        try:
-            client.cookies.clear()
-            env_resp = await client.get(f"{base}/.env")
-            if (
-                env_resp.status_code == 200
-                and not _is_html_response(env_resp)
-                and _ENV_LINE_RE.search(env_resp.text or "")
-            ):
-                seq += 1
-                findings.append(
-                    MisconfigAuditRecord(
-                        audit_id=f"MIS-DYN-{seq:03d}",
-                        category="EXPOSED_ENV_FILE",
-                        severity="CRITICAL",
-                        source="DYNAMIC_PROBE",
-                        title="Environment file /.env is publicly accessible",
-                        detail="Public /.env exposure leaks credentials and runtime secrets.",
-                        target_or_file=redact_url(f"{base}/.env"),
-                        evidence_excerpt=_redact_env_preview(env_resp.text or ""),
-                        is_deploy_blocker=True,
+        # 1. Exposed /.env variants (stop early on first match, >= 2 valid KEY=val lines)
+        for env_path in _ENV_PATHS:
+            try:
+                client.cookies.clear()
+                env_resp = await client.get(f"{base}{env_path}")
+                if env_resp.status_code != 200 or _is_html_response(env_resp):
+                    continue
+                keys = _extract_env_keys(env_resp.text or "")
+                if len(keys) >= 2:
+                    seq += 1
+                    findings.append(
+                        MisconfigAuditRecord(
+                            audit_id=f"MIS-DYN-{seq:03d}",
+                            category="EXPOSED_ENV_FILE",
+                            severity="CRITICAL",
+                            source="DYNAMIC_PROBE",
+                            title=f"Environment file {env_path} is publicly accessible",
+                            detail="Public .env exposure leaks credentials and runtime secrets.",
+                            target_or_file=redact_url(f"{base}{env_path}"),
+                            evidence_excerpt=_redact_env_preview(keys),
+                            is_deploy_blocker=True,
+                        )
                     )
-                )
-        except httpx.HTTPError:
-            pass
+                    break
+            except httpx.HTTPError:
+                continue
 
         # 2. Exposed /.git/HEAD
         try:
@@ -113,18 +178,13 @@ async def run_misconfig_probes(
         except httpx.HTTPError:
             pass
 
-        # 3. Exposed OpenAPI / Swagger docs without auth
-        for doc_path in ("/openapi.json", "/swagger-ui.html"):
+        # 3. Exposed OpenAPI / Swagger / ReDoc docs without auth (bounded, stop early)
+        for doc_path in _API_DOC_PATHS:
             try:
                 doc_resp = await client.get(f"{base}{doc_path}")
                 if doc_resp.status_code != 200:
                     continue
-                body = doc_resp.text or ""
-                is_openapi = (
-                    doc_path.endswith(".json") and '"openapi"' in body and '"paths"' in body
-                )
-                is_swagger = doc_path.endswith(".html") and "swagger-ui" in body.casefold()
-                if is_openapi or is_swagger:
+                if _is_exposed_api_docs(doc_path, doc_resp):
                     seq += 1
                     findings.append(
                         MisconfigAuditRecord(
@@ -135,7 +195,9 @@ async def run_misconfig_probes(
                             title=f"API documentation exposed at {doc_path}",
                             detail="Verify whether public API docs are intended in production.",
                             target_or_file=redact_url(f"{base}{doc_path}"),
-                            evidence_excerpt=redact_text(body[:200], max_chars=200),
+                            evidence_excerpt=redact_text(
+                                (doc_resp.text or "")[:200], max_chars=200
+                            ),
                             is_deploy_blocker=False,
                         )
                     )
@@ -175,24 +237,27 @@ async def run_misconfig_probes(
         except httpx.HTTPError:
             pass
 
-        # 5. Unauthenticated GraphQL introspection
-        try:
-            client.cookies.clear()
-            gql_resp = await client.post(
-                f"{base}/graphql",
-                headers={"Content-Type": "application/json"},
-                json={"query": "{ __schema { queryType { name } } }"},
-            )
-            if gql_resp.status_code == 200:
-                try:
-                    gql_json = gql_resp.json()
-                except Exception:
-                    gql_json = None
-                if (
-                    isinstance(gql_json, dict)
-                    and isinstance(gql_json.get("data"), dict)
-                    and "__schema" in gql_json["data"]
-                ):
+        # 5. Unauthenticated GraphQL introspection (bounded variants + __type fallback)
+        gql_headers = {"Content-Type": "application/json"}
+        for gql_path in _GRAPHQL_PATHS:
+            try:
+                client.cookies.clear()
+                gql_resp = await client.post(
+                    f"{base}{gql_path}",
+                    headers=gql_headers,
+                    json={"query": "{ __schema { queryType { name } } }"},
+                )
+                if gql_resp.status_code in {404, 405}:
+                    continue
+
+                gql_json: Any = None
+                if gql_resp.status_code == 200:
+                    try:
+                        gql_json = gql_resp.json()
+                    except Exception:
+                        gql_json = None
+
+                if _has_graphql_schema_data(gql_json):
                     seq += 1
                     findings.append(
                         MisconfigAuditRecord(
@@ -200,15 +265,53 @@ async def run_misconfig_probes(
                             category="GRAPHQL_INTROSPECTION_ENABLED",
                             severity="MEDIUM",
                             source="DYNAMIC_PROBE",
-                            title="GraphQL introspection enabled without authentication",
+                            title=f"GraphQL introspection enabled at {gql_path}",
                             detail="Exposes the full GraphQL schema to unauthenticated clients.",
-                            target_or_file=redact_url(f"{base}/graphql"),
+                            target_or_file=redact_url(f"{base}{gql_path}"),
                             evidence_excerpt=redact_text(gql_resp.text[:200], max_chars=200),
                             is_deploy_blocker=False,
                         )
                     )
-        except httpx.HTTPError:
-            pass
+                    break
+
+                # Fallback probe when __schema is blocked/rejected
+                if gql_resp.status_code in {200, 400, 403}:
+                    client.cookies.clear()
+                    fb_resp = await client.post(
+                        f"{base}{gql_path}",
+                        headers=gql_headers,
+                        json={"query": '{ __type(name: "Query") { fields { name } } }'},
+                    )
+                    if fb_resp.status_code == 200:
+                        try:
+                            fb_json = fb_resp.json()
+                        except Exception:
+                            fb_json = None
+                        if _has_graphql_type_data(fb_json):
+                            seq += 1
+                            findings.append(
+                                MisconfigAuditRecord(
+                                    audit_id=f"MIS-DYN-{seq:03d}",
+                                    category="GRAPHQL_INTROSPECTION_ENABLED",
+                                    severity="MEDIUM",
+                                    source="DYNAMIC_PROBE",
+                                    title=(
+                                        f"GraphQL __type introspection enabled at {gql_path}"
+                                    ),
+                                    detail=(
+                                        "Although __schema was blocked, __type(name: 'Query') "
+                                        "still exposes GraphQL fields without authentication."
+                                    ),
+                                    target_or_file=redact_url(f"{base}{gql_path}"),
+                                    evidence_excerpt=redact_text(
+                                        fb_resp.text[:200], max_chars=200
+                                    ),
+                                    is_deploy_blocker=False,
+                                )
+                            )
+                            break
+            except httpx.HTTPError:
+                continue
 
     return tuple(findings)
 
