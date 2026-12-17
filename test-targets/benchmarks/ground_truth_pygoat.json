@@ -2,6 +2,8 @@
   "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
   "target": "pygoat",
   "display_name": "OWASP PyGoat",
+  "pinned_image_tag": "pygoat/pygoat:v2.0.1",
+  "pinned_source_ref": "v2.0.1",
   "default_port": 8000,
   "stack": "python-django",
   "health_path": "/",
@@ -66,15 +68,18 @@
   "negative_controls": [
     {
       "method": "GET",
-      "path": "/"
+      "path": "/",
+      "tier": "trivial"
     },
     {
       "method": "GET",
-      "path": "/login"
+      "path": "/login",
+      "tier": "hard"
     },
     {
       "method": "GET",
-      "path": "/register"
+      "path": "/register",
+      "tier": "hard"
     }
   ]
 }

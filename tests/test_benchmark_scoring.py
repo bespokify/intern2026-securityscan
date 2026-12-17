@@ -252,3 +252,71 @@ def test_docker_compose_has_no_latest_tags() -> None:
     ).read_text(encoding="utf-8").splitlines()
     active_lines = [ln for ln in compose_lines if not ln.strip().startswith("#")]
     assert not any(":latest" in ln for ln in active_lines)
+
+
+def test_eval_m3_benchmarks_builds_valid_handoffs_and_scores_offline(tmp_path: Path) -> None:
+    import asyncio
+
+    from scripts.eval_m3_benchmarks import build_m3_target_specs, evaluate_m3_target
+
+    from websecuritycheck.validation.models import PlanExecutionResult, ValidationOutcome
+
+    specs = build_m3_target_specs("127.0.0.1")
+    assert {"juiceshop", "pygoat", "dvna"} <= set(specs)
+
+    class FakeExecutor:
+        async def execute_handoff(self, handoff: dict) -> PlanExecutionResult:
+            return PlanExecutionResult(
+                plan_id=handoff["plan"]["plan_id"],
+                hypothesis_ref=handoff["plan"]["hypothesis_ref"],
+                outcome=ValidationOutcome.CONFIRMED,
+                stop_reason="VERIFIED_PROOF_FOUND",
+                proofs=[],
+            )
+
+    res = asyncio.run(
+        evaluate_m3_target(
+            "juiceshop",
+            specs["juiceshop"],
+            executor_factory=lambda origin, auth_ref: FakeExecutor(),
+            skip_preflight=True,
+        )
+    )
+    assert res["status"] == "OK"
+    assert res["score"]["tp"] == len(specs["juiceshop"]["cases"])
+    assert res["score"]["precision"] == 1.0
+
+
+def test_eval_tier3_clean_repos_passes_on_clean_repo_and_flags_high_fp(tmp_path: Path) -> None:
+    from scripts.eval_tier3_clean_repos import evaluate_clean_repository
+
+    clean_repo = tmp_path / "clean-fastapi"
+    (clean_repo / "app").mkdir(parents=True)
+    (clean_repo / "app" / "main.py").write_text(
+        'import os\nDEBUG = os.getenv("DEBUG", "false") == "true"\n',
+        encoding="utf-8",
+    )
+    clean_res = evaluate_clean_repository("clean-fastapi", clean_repo)
+    assert clean_res["passed_zero_crit_high_fp"] is True
+    assert clean_res["by_severity"]["CRITICAL"] == 0
+    assert clean_res["by_severity"]["HIGH"] == 0
+
+    dirty_repo = tmp_path / "dirty-repo"
+    (dirty_repo / "app").mkdir(parents=True)
+    (dirty_repo / "app" / "settings.py").write_text("DEBUG = True\n", encoding="utf-8")
+    dirty_res = evaluate_clean_repository("dirty-repo", dirty_repo)
+    assert dirty_res["passed_zero_crit_high_fp"] is False
+    assert dirty_res["by_severity"]["HIGH"] >= 1
+
+
+def test_ground_truth_files_have_pinned_refs_and_hard_negative_controls() -> None:
+    bench_dir = Path(__file__).resolve().parents[1] / "test-targets" / "benchmarks"
+    for name in (
+        "ground_truth_juiceshop.json",
+        "ground_truth_pygoat.json",
+        "ground_truth_dvna.json",
+    ):
+        gt = json.loads((bench_dir / name).read_text(encoding="utf-8"))
+        assert gt.get("pinned_image_tag")
+        assert gt.get("pinned_source_ref")
+        assert any(c.get("tier") == "hard" for c in gt.get("negative_controls", []))

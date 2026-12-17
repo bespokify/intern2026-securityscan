@@ -2,6 +2,8 @@
   "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
   "target": "juiceshop",
   "display_name": "OWASP Juice Shop",
+  "pinned_image_tag": "bkimminich/juice-shop:v17.1.1",
+  "pinned_source_ref": "v17.1.1",
   "default_port": 3000,
   "stack": "js-ts",
   "health_path": "/rest/admin/application-version",
@@ -74,15 +76,23 @@
   "negative_controls": [
     {
       "method": "GET",
-      "path": "/rest/admin/application-version"
+      "path": "/rest/admin/application-version",
+      "tier": "trivial"
     },
     {
       "method": "GET",
-      "path": "/assets/public/favicon_js.ico"
+      "path": "/assets/public/favicon_js.ico",
+      "tier": "trivial"
     },
     {
       "method": "GET",
-      "path": "/rest/languages"
+      "path": "/rest/languages",
+      "tier": "hard"
+    },
+    {
+      "method": "GET",
+      "path": "/api/Quantitys",
+      "tier": "hard"
     }
   ]
 }

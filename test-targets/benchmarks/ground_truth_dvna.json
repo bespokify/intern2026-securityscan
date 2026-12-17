@@ -2,6 +2,8 @@
   "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
   "target": "dvna",
   "display_name": "DVNA (Damn Vulnerable NodeJS Application)",
+  "pinned_image_tag": "appsecco/dvna:sqlite",
+  "pinned_source_ref": "sqlite",
   "default_port": 9090,
   "stack": "nodejs-express",
   "health_path": "/login",
@@ -59,15 +61,18 @@
   "negative_controls": [
     {
       "method": "GET",
-      "path": "/login"
+      "path": "/login",
+      "tier": "hard"
     },
     {
       "method": "GET",
-      "path": "/register"
+      "path": "/register",
+      "tier": "hard"
     },
     {
       "method": "GET",
-      "path": "/forgotpw"
+      "path": "/forgotpw",
+      "tier": "trivial"
     }
   ]
 }
