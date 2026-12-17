@@ -68,10 +68,13 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "category": "BROKEN_ACCESS_CONTROL",
                     "capability_id": "UNAUTH_ACCESS_CHECK",
                     "capability_arguments": {
-                        "check_modes": ["NO_AUTH", "INVALID_TOKEN"],
+                        "check_modes": ["NO_AUTH_HEADER", "INVALID_BEARER_TOKEN"],
                         "compare_with_authenticated_baseline": False,
                     },
                 },
+            ],
+            "negative_controls": [
+                {"method": "GET", "path": "/rest/languages"},
             ],
         },
         "pygoat": {
@@ -102,6 +105,9 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
                 },
             ],
+            "negative_controls": [
+                {"method": "GET", "path": "/login"},
+            ],
         },
         "dvna": {
             "display_name": "DVNA (Damn Vulnerable NodeJS Application)",
@@ -131,6 +137,9 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "capability_arguments": {"risk_profile": "LOW", "timeout_seconds": 60},
                 },
             ],
+            "negative_controls": [
+                {"method": "GET", "path": "/login"},
+            ],
         },
     }
 
@@ -153,32 +162,51 @@ def _build_handoff(
     if auth_ref:
         resolved["auth_ref"] = auth_ref
 
+    capability_id = str(case["capability_id"])
+    if capability_id == "UNAUTH_ACCESS_CHECK":
+        test_cases = [
+            {
+                "test_case_id": "TC-001",
+                "tactic_step_ref": "primary_m3_verify",
+                "capability_id": capability_id,
+                "dependencies": [],
+                "stop_conditions": ["VERIFIED_PROOF_FOUND", "RATE_LIMITED"],
+                "max_requests": 4,
+                "capability_arguments": dict(case.get("capability_arguments") or {}),
+            }
+        ]
+        agg_budget = 10
+    else:
+        primary_budget = 100 if capability_id == "SQLI_DETECTION" else 80
+        test_cases = [
+            {
+                "test_case_id": "TC-001",
+                "tactic_step_ref": "baseline",
+                "capability_id": "HTTP_REQUEST",
+                "dependencies": [],
+                "stop_conditions": ["BASELINE_NOT_READY", "AUTH_FAILURE", "RATE_LIMITED"],
+                "max_requests": 2,
+                "capability_arguments": {"sample_count": 2, "timeout_seconds": 15},
+            },
+            {
+                "test_case_id": "TC-002",
+                "tactic_step_ref": "primary_m3_verify",
+                "capability_id": capability_id,
+                "dependencies": ["TC-001"],
+                "stop_conditions": ["VERIFIED_PROOF_FOUND", "AUTH_FAILURE", "RATE_LIMITED"],
+                "max_requests": primary_budget,
+                "capability_arguments": dict(case.get("capability_arguments") or {}),
+            },
+        ]
+        agg_budget = primary_budget + 20
+
     return {
         "schema_version": "0.1.0",
         "plan": {
             "plan_id": f"M3-{case['id']}",
             "hypothesis_ref": f"HYP-{case['id']}",
-            "execution_limits": {"aggregate_max_requests": 80},
-            "test_cases": [
-                {
-                    "test_case_id": "TC-001",
-                    "tactic_step_ref": "baseline",
-                    "capability_id": "HTTP_REQUEST",
-                    "dependencies": [],
-                    "stop_conditions": ["BASELINE_NOT_READY", "AUTH_FAILURE", "RATE_LIMITED"],
-                    "max_requests": 2,
-                    "capability_arguments": {"sample_count": 2, "timeout_seconds": 15},
-                },
-                {
-                    "test_case_id": "TC-002",
-                    "tactic_step_ref": "primary_m3_verify",
-                    "capability_id": str(case["capability_id"]),
-                    "dependencies": ["TC-001"],
-                    "stop_conditions": ["VERIFIED_PROOF_FOUND", "AUTH_FAILURE", "RATE_LIMITED"],
-                    "max_requests": 60,
-                    "capability_arguments": dict(case.get("capability_arguments") or {}),
-                },
-            ],
+            "execution_limits": {"aggregate_max_requests": agg_budget},
+            "test_cases": test_cases,
         },
         "resolved_target": resolved,
     }
@@ -229,10 +257,21 @@ async def evaluate_m3_target(
 
     observed: list[dict[str, Any]] = []
     case_details: list[dict[str, Any]] = []
+    case_errors = 0
     for case in spec["cases"]:
         handoff = _build_handoff(origin, case, auth_ref=auth_ref)
-        res = await executor.execute_handoff(handoff)
-        confirmed = res.outcome == ValidationOutcome.CONFIRMED
+        try:
+            res = await executor.execute_handoff(handoff)
+            confirmed = res.outcome == ValidationOutcome.CONFIRMED
+            outcome_str = res.outcome.value
+            stop_reason = res.stop_reason
+            req_used = res.estimated_requests_budget_used
+        except Exception as exc:
+            case_errors += 1
+            confirmed = False
+            outcome_str = "ERROR"
+            stop_reason = str(exc)[:240]
+            req_used = 0
         observed.append(
             {
                 "id": case["id"],
@@ -246,18 +285,22 @@ async def evaluate_m3_target(
             {
                 "id": case["id"],
                 "capability": case["capability_id"],
-                "outcome": res.outcome.value,
-                "stop_reason": res.stop_reason,
-                "requests_used": res.estimated_requests_budget_used,
+                "outcome": outcome_str,
+                "stop_reason": stop_reason,
+                "requests_used": req_used,
             }
         )
 
-    score = score_m3_confirmed(spec["cases"], observed)
+    score = score_m3_confirmed(
+        spec["cases"],
+        observed,
+        negative_controls=spec.get("negative_controls") or (),
+    )
     return {
         "target": target_name,
         "display_name": spec["display_name"],
         "origin": origin,
-        "status": "OK",
+        "status": "OK" if case_errors == 0 else f"PARTIAL_ERROR ({case_errors} case errors)",
         "score": score,
         "cases": case_details,
     }
@@ -342,7 +385,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Live M3 benchmark report written to: {args.output}")
-    return 0
+    has_errors = any(str(r.get("status", "")).startswith("ERROR") for r in results)
+    return 1 if has_errors else 0
 
 
 if __name__ == "__main__":

@@ -412,6 +412,28 @@ def score_plan2_checklist(
     }
 
 
+def _fmt_metric_pct(value: Any) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, (int, float)):
+        return f"{value:.2%}"
+    return "N/A"
+
+
+def format_benchmark_cli_summary(
+    target_name: str, mode: str, res: Mapping[str, Any]
+) -> str:
+    """Format a terminal summary line safely handling None precision/recall as N/A."""
+    return (
+        f"\n=== {target_name} ({mode.upper()}) ===\n"
+        f"  URL={res.get('url', '-')} | TP={res.get('tp', 0)} FN={res.get('fn', 0)} "
+        f"FP={res.get('fp', 0)} (Hard={res.get('hard_negative_fp', 0)}, "
+        f"Trivial={res.get('trivial_negative_fp', 0)}, "
+        f"Extra={res.get('unlabeled_extra_findings', 0)}) | "
+        f"Precision={_fmt_metric_pct(res.get('precision'))} "
+        f"Recall={_fmt_metric_pct(res.get('recall'))} | "
+        f"CVEs={res.get('cve_count', 0)} | Elapsed={res.get('elapsed_seconds', 0)}s"
+    )
 def _build_cve_provider(*, live_osv: bool) -> CachedOSVCVEProvider | LiveOSVCVEProvider:
     if live_osv:
         return LiveOSVCVEProvider(enable_live_osv=True)
@@ -767,12 +789,7 @@ def run_benchmark_cli(
     total_fp = 0
     for mode, res in mode_results.items():
         total_fp += res["fp"]
-        print(
-            f"\n=== {target_name} ({mode.upper()}) ===\n"
-            f"  URL={res['url']} | TP={res['tp']} FN={res['fn']} FP={res['fp']} | "
-            f"Precision={res['precision']:.2%} Recall={res['recall']:.2%} | "
-            f"CVEs={res['cve_count']} | Elapsed={res['elapsed_seconds']}s"
-        )
+        print(format_benchmark_cli_summary(target_name, mode, res))
         if res.get("missed_ids"):
             print(f"  Missed IDs: {res['missed_ids']}")
         if res.get("false_positives"):

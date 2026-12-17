@@ -320,3 +320,124 @@ def test_ground_truth_files_have_pinned_refs_and_hard_negative_controls() -> Non
         assert gt.get("pinned_image_tag")
         assert gt.get("pinned_source_ref")
         assert any(c.get("tier") == "hard" for c in gt.get("negative_controls", []))
+
+
+def test_stage4_review_critical_1_unauth_handoff_validates_through_real_executor() -> None:
+    """Critical 1 & Important 4: JS-M3-02 handoff must parse UnauthAccessMode in real executor."""
+    import asyncio
+
+    import httpx
+    from scripts.eval_m3_benchmarks import _build_handoff, build_m3_target_specs
+
+    from websecuritycheck.domain.models import ExecutionPolicy
+    from websecuritycheck.validation import (
+        InMemoryRequestMaterializer,
+        UnauthAccessAdapter,
+        ValidationOutcome,
+        ValidationPlanExecutor,
+    )
+
+    specs = build_m3_target_specs("127.0.0.1")
+    unauth_case = next(
+        c for c in specs["juiceshop"]["cases"] if c["capability_id"] == "UNAUTH_ACCESS_CHECK"
+    )
+    handoff = _build_handoff("http://127.0.0.1:3000", unauth_case)
+    # Important 4: UNAUTH_ACCESS_CHECK runs directly without HTTP_REQUEST baseline prerequisite
+    assert [tc["capability_id"] for tc in handoff["plan"]["test_cases"]] == [
+        "UNAUTH_ACCESS_CHECK"
+    ]
+
+    # SQLI_DETECTION must have max_requests >= 80 for escalation
+    sqli_case = next(
+        c for c in specs["juiceshop"]["cases"] if c["capability_id"] == "SQLI_DETECTION"
+    )
+    sqli_handoff = _build_handoff("http://127.0.0.1:3000", sqli_case)
+    sqli_tc = next(
+        tc for tc in sqli_handoff["plan"]["test_cases"] if tc["capability_id"] == "SQLI_DETECTION"
+    )
+    assert sqli_tc["max_requests"] >= 80
+
+    # Real ValidationPlanExecutor executes JS-M3-02 without ValueError on UnauthAccessMode!
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"config": {"version": "17.1.1", "secret": "exposed"}})
+
+    materializer = InMemoryRequestMaterializer()
+    executor = ValidationPlanExecutor(
+        authorized_scope=["http://127.0.0.1:3000"],
+        policy=ExecutionPolicy(),
+        materializer=materializer,
+        unauth_access_adapter=UnauthAccessAdapter(
+            authorized_scope=["http://127.0.0.1:3000"],
+            policy=ExecutionPolicy(),
+            materializer=materializer,
+            transport=httpx.MockTransport(handler),
+        ),
+    )
+    res = asyncio.run(executor.execute_handoff(handoff))
+    assert res.outcome in {ValidationOutcome.CONFIRMED, ValidationOutcome.NOT_CONFIRMED}
+
+
+def test_stage4_review_critical_2_cli_summary_handles_none_precision_and_recall() -> None:
+    """Critical 2: Formatting precision=None / recall=None must not raise TypeError."""
+    from scripts._benchmark_common import format_benchmark_cli_summary
+
+    line = format_benchmark_cli_summary(
+        "pygoat",
+        "whitebox",
+        {
+            "url": "http://127.0.0.1:8000",
+            "tp": 0,
+            "fn": 5,
+            "fp": 0,
+            "hard_negative_fp": 0,
+            "trivial_negative_fp": 0,
+            "unlabeled_extra_findings": 2,
+            "precision": None,
+            "recall": 0.0,
+            "cve_count": 1,
+            "elapsed_seconds": 1.2,
+        },
+    )
+    assert "Precision=N/A" in line
+    assert "Recall=0.00%" in line
+
+
+def test_stage4_review_important_3_and_5_per_case_error_isolation_and_negative_controls() -> None:
+    import asyncio
+
+    from scripts.eval_m3_benchmarks import build_m3_target_specs, evaluate_m3_target
+
+    from websecuritycheck.validation.models import PlanExecutionResult, ValidationOutcome
+
+    specs = build_m3_target_specs("127.0.0.1")
+    assert specs["juiceshop"].get("negative_controls")
+
+    call_idx = 0
+
+    class PartiallyFailingExecutor:
+        async def execute_handoff(self, handoff: dict) -> PlanExecutionResult:
+            nonlocal call_idx
+            call_idx += 1
+            if call_idx == 1:
+                raise RuntimeError("transient tool error")
+            return PlanExecutionResult(
+                plan_id=handoff["plan"]["plan_id"],
+                hypothesis_ref=handoff["plan"]["hypothesis_ref"],
+                outcome=ValidationOutcome.CONFIRMED,
+                stop_reason="VERIFIED_PROOF_FOUND",
+                proofs=[],
+            )
+
+    res = asyncio.run(
+        evaluate_m3_target(
+            "juiceshop",
+            specs["juiceshop"],
+            executor_factory=lambda origin, auth_ref: PartiallyFailingExecutor(),
+            skip_preflight=True,
+        )
+    )
+    # Case 1 errored cleanly without aborting Case 2!
+    assert len(res["cases"]) == len(specs["juiceshop"]["cases"])
+    assert res["cases"][0]["outcome"] == "ERROR"
+    assert res["cases"][1]["outcome"] == "CONFIRMED"
+    assert res["score"]["tp"] == 1
