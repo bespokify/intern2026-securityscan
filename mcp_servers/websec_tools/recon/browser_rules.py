@@ -63,7 +63,26 @@ _DENY_TOKENS = frozenset(
     }
 )
 _DENY_PHRASES = ("log out", "sign out", "log in", "sign in", "sign up", "add to cart")
+_DESTRUCTIVE_LINK_TOKENS = frozenset(
+    {"logout", "signout", "delete", "remove", "reset", "drop", "destroy"}
+)
 _ALLOW_READ_TOKENS = frozenset({"details", "show", "expand", "search", "filter"})
+_SAFE_DISCLOSURE_DATA_TOGGLES = frozenset(
+    {"dropdown", "collapse", "modal", "tab", "pill", "offcanvas"}
+)
+_SAFE_NAV_TOKENS = frozenset(
+    {
+        "menu",
+        "sidenav",
+        "sidebar",
+        "navbar",
+        "dropdown",
+        "toggle",
+        "drawer",
+        "accordion",
+        "navigation",
+    }
+)
 
 
 class BrowserReconGap(BaseModel):
@@ -149,7 +168,14 @@ def text_tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.casefold()))
 
 
-def is_navigable_link(url: str, raw_href: str, target: str, excluded_scope: list[str]) -> bool:
+def is_navigable_link(
+    url: str,
+    raw_href: str,
+    target: str,
+    excluded_scope: list[str],
+    *,
+    link_text: str = "",
+) -> bool:
     stripped = raw_href.strip()
     if not stripped or (stripped.startswith("#") and not spa_route_fragment(stripped[1:])):
         return False
@@ -162,8 +188,8 @@ def is_navigable_link(url: str, raw_href: str, target: str, excluded_scope: list
     path_lower = parsed.path.lower()
     if any(path_lower.endswith(suffix) for suffix in _STATIC_ASSET_SUFFIXES):
         return False
-    tokens = text_tokens(f"{parsed.path} {raw_href}")
-    return not bool(tokens & {"logout", "signout"})
+    tokens = text_tokens(f"{parsed.path} {raw_href} {link_text}")
+    return not bool(tokens & _DESTRUCTIVE_LINK_TOKENS)
 
 
 def classify_interactive_element(element: dict[str, Any]) -> tuple[str, str]:
@@ -199,6 +225,15 @@ def classify_interactive_element(element: dict[str, Any]) -> tuple[str, str]:
         return "unclassified", "unclassified_interactive_elements"
 
     if aria_expanded == "false":
+        return "allow_disclosure", "disclosure"
+
+    data_toggle = str(element.get("data_toggle") or "").lower()
+    if aria_haspopup in {"menu", "listbox", "dialog", "true"} or (
+        data_toggle in _SAFE_DISCLOSURE_DATA_TOGGLES
+    ):
+        return "allow_disclosure", "disclosure"
+
+    if (tag in {"button", "a"} or role == "button") and (tokens & _SAFE_NAV_TOKENS):
         return "allow_disclosure", "disclosure"
 
     elem_type = str(element.get("type") or "").lower()

@@ -40,6 +40,7 @@ MAX_FORMS = 200
 MAX_DOM_INPUTS = 200
 MAX_PAGES = 10
 MAX_DEPTH = 2
+MAX_INTERACTIONS_PER_PAGE = 8
 MAX_REPRESENTATIVE_URLS_PER_SIGNATURE = 2
 
 _AUTH_PATH_HINTS = ("/login", "/signin", "/auth")
@@ -422,6 +423,7 @@ async def _run_declarative_actions(
     visited: list[str],
     result_actions: list[BrowserActionResult],
     deadline: float,
+    max_interactions_per_page: int = MAX_INTERACTIONS_PER_PAGE,
 ) -> None:
     await asyncio.wait_for(
         page.goto(target, wait_until="domcontentloaded"),
@@ -516,6 +518,7 @@ async def _run_deterministic_bfs(
     visited: list[str],
     result_actions: list[BrowserActionResult],
     deadline: float,
+    max_interactions_per_page: int = MAX_INTERACTIONS_PER_PAGE,
 ) -> None:
     queue: deque[tuple[str, int]] = deque([(target, 0)])
     visited_url_keys: set[str] = set()
@@ -533,7 +536,10 @@ async def _run_deterministic_bfs(
                 continue
             candidate_url = str(link.get("url") or "")
             raw_href = str(link.get("raw_href") or candidate_url)
-            if not is_navigable_link(candidate_url, raw_href, target, excluded_scope):
+            link_label = f"{link.get('text') or ''} {link.get('aria_label') or ''}".strip()
+            if not is_navigable_link(
+                candidate_url, raw_href, target, excluded_scope, link_text=link_label
+            ):
                 continue
             canon = canonical_url_key(candidate_url)
             if canon in visited_url_keys or canon in enqueued_url_keys:
@@ -680,7 +686,12 @@ async def _run_deterministic_bfs(
         _enqueue_links(snapshot.get("links") or [], depth + 1)
 
         unclassified_selectors: list[str] = []
-        while not recorder.budget_exhausted and action_counter < MAX_ACTIONS:
+        page_interactions = 0
+        while (
+            not recorder.budget_exhausted
+            and action_counter < MAX_ACTIONS
+            and page_interactions < max_interactions_per_page
+        ):
             if deadline - time.monotonic() <= 0:
                 stopped_by_limit_detail = "stopped after reaching timeout_seconds"
                 break
@@ -743,12 +754,13 @@ async def _run_deterministic_bfs(
 
                 interacted_keys.add(state_key)
                 action_counter += 1
+                page_interactions += 1
                 click_action_id = f"ACT-{action_counter:03d}"
                 recorder.current_action = click_action_id
                 try:
                     await asyncio.wait_for(
                         page.locator(selector).click(),
-                        timeout=max(0.1, deadline - time.monotonic()),
+                        timeout=min(5.0, max(0.1, deadline - time.monotonic())),
                     )
                     await _settle_page(
                         page,
@@ -841,6 +853,8 @@ def _validate_explore_args(
     max_depth: int,
     max_pages: int,
     request_budget: int,
+    max_interactions_per_page: int = MAX_INTERACTIONS_PER_PAGE,
+    storage_state_path: str | None = None,
 ) -> None:
     _validate_target(target)
     if max_depth < 0:
@@ -849,6 +863,13 @@ def _validate_explore_args(
         raise ToolError("E_INVALID_ARGUMENT", "max_pages must be positive")
     if request_budget < 1:
         raise ToolError("E_INVALID_ARGUMENT", "request_budget must be positive")
+    if max_interactions_per_page < 0:
+        raise ToolError("E_INVALID_ARGUMENT", "max_interactions_per_page must be non-negative")
+    if storage_state_path is not None and not Path(storage_state_path).is_file():
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            f"storage_state_path does not exist: {storage_state_path}",
+        )
     if len(requested_actions) > MAX_ACTIONS:
         raise ToolError("E_INVALID_ARGUMENT", f"at most {MAX_ACTIONS} browser actions are allowed")
     if any("proxy" in action or "proxy_url" in action for action in requested_actions):
@@ -867,8 +888,10 @@ async def explore_browser(
     excluded_scope: list[str] | None = None,
     max_depth: int = MAX_DEPTH,
     max_pages: int = MAX_PAGES,
+    max_interactions_per_page: int = MAX_INTERACTIONS_PER_PAGE,
     request_budget: int = MAX_EVENTS,
     extra_headers: Mapping[str, str] | None = None,
+    storage_state_path: str | None = None,
     playwright_factory: Callable[[], Awaitable[Any]] | None = None,
     timeout_seconds: float = 30.0,
 ) -> dict[str, Any]:
@@ -876,7 +899,15 @@ async def explore_browser(
     requested_actions = actions or []
     excluded = list(excluded_scope or [])
     _validate_explore_args(
-        target, requested_actions, auth_ref, excluded, max_depth, max_pages, request_budget
+        target,
+        requested_actions,
+        auth_ref,
+        excluded,
+        max_depth,
+        max_pages,
+        request_budget,
+        max_interactions_per_page=max_interactions_per_page,
+        storage_state_path=storage_state_path,
     )
     validated_headers = validate_http_headers(extra_headers, label="extra_headers")
 
@@ -904,6 +935,8 @@ async def explore_browser(
             context_kwargs["proxy"] = proxy
         if validated_headers:
             context_kwargs["extra_http_headers"] = validated_headers
+        if storage_state_path is not None:
+            context_kwargs["storage_state"] = storage_state_path
         context = await browser.new_context(**context_kwargs)
         page = await context.new_page()
     except TimeoutError as exc:
@@ -970,6 +1003,7 @@ async def explore_browser(
                 visited,
                 result_actions,
                 deadline,
+                max_interactions_per_page=max_interactions_per_page,
             )
         else:
             await _run_deterministic_bfs(
@@ -986,6 +1020,7 @@ async def explore_browser(
                 visited,
                 result_actions,
                 deadline,
+                max_interactions_per_page=max_interactions_per_page,
             )
         result = _build_result(completed=True)
     except TimeoutError:

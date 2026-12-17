@@ -106,7 +106,8 @@
 
     const interactiveSelector =
         'button, input[type="button"], input[type="submit"], input[type="reset"], ' +
-        'summary, [role="tab"], [role="button"], [role="menuitem"], [aria-expanded]';
+        'summary, [role="tab"], [role="button"], [role="menuitem"], [aria-expanded], ' +
+        '[aria-haspopup], [data-toggle], [data-bs-toggle]';
     const interactive = [];
     for (const el of document.querySelectorAll(interactiveSelector)) {
         if (interactive.length >= 200) break;
@@ -141,6 +142,9 @@
             aria_expanded: el.getAttribute("aria-expanded") || "",
             aria_controls: el.getAttribute("aria-controls") || "",
             aria_haspopup: (el.getAttribute("aria-haspopup") || "").toLowerCase(),
+            data_toggle: (
+                el.getAttribute("data-toggle") || el.getAttribute("data-bs-toggle") || ""
+            ).toLowerCase(),
             href: el.getAttribute("href") || "",
             form_action: el.getAttribute("formaction") || "",
             in_non_get_form: !!(form && formMethod && formMethod !== "GET"),
