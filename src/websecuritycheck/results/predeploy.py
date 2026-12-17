@@ -172,7 +172,7 @@ class PreDeployScanReport(StrictModel):
             "INFO": "note",
         }
         for item in self.findings:
-            rule_id = item.cwe_id or item.rule_id or item.category or "WEBSEC"
+            rule_id = item.rule_id or item.cwe_id or item.category or "WEBSEC"
             if rule_id not in rules_by_id:
                 rules_by_id[rule_id] = {
                     "id": rule_id,
@@ -182,6 +182,7 @@ class PreDeployScanReport(StrictModel):
                     "properties": {
                         "owasp_category": item.owasp_category,
                         "cwe_id": item.cwe_id,
+                        "tags": [item.cwe_id, item.owasp_category],
                     },
                 }
             if item.file_path:
@@ -223,6 +224,18 @@ class PreDeployScanReport(StrictModel):
                     },
                 }
             )
+        invocations: list[dict[str, Any]] = [
+            {
+                "executionSuccessful": not self.operational_errors,
+                "toolExecutionNotifications": [
+                    {
+                        "level": "error",
+                        "message": {"text": redact_text(err, max_chars=490)},
+                    }
+                    for err in self.operational_errors
+                ],
+            }
+        ]
         return {
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
@@ -235,6 +248,7 @@ class PreDeployScanReport(StrictModel):
                             "rules": list(rules_by_id.values()),
                         }
                     },
+                    "invocations": invocations,
                     "results": results,
                 }
             ],
@@ -265,6 +279,17 @@ class PreDeployScanReport(StrictModel):
             "</tr>"
             for f in self.findings
         )
+        errors_html = ""
+        if self.operational_errors:
+            err_items = "".join(
+                f"<li>{html.escape(redact_text(e, max_chars=400))}</li>"
+                for e in self.operational_errors
+            )
+            errors_html = (
+                "<div style='background:#fef2f2;border:1px solid #fecaca;padding:12px;"
+                "margin-bottom:16px;color:#991b1b'><b>Operational Errors:</b>"
+                f"<ul>{err_items}</ul></div>"
+            )
         return (
             "<!doctype html><html><head><meta charset='utf-8'>"
             "<title>WebSecuritySDK Scan Report</title>"
@@ -283,6 +308,7 @@ class PreDeployScanReport(StrictModel):
             f"MEDIUM: {sev_counts['MEDIUM']}, LOW: {sev_counts['LOW']}, "
             f"INFO: {sev_counts['INFO']}) | "
             f"<b>Summary Gate:</b> <b>{self.gate_decision}</b> (exit={self.exit_code})</p>"
+            f"{errors_html}"
             "<h2>Unified Security Findings</h2>"
             "<table><thead><tr><th>Severity</th><th>Confidence</th><th>OWASP / CWE</th>"
             "<th>Source Layers</th><th>Title &amp; Evidence</th><th>Location</th>"

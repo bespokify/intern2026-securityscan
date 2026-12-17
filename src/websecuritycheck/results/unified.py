@@ -459,10 +459,11 @@ def map_auth_guard_to_unified(item: AuthGuardSurfaceRecord) -> UnifiedFinding:
         confidence=confidence,
         title=f"Missing Auth Middleware on {endpoint}",
         location=location,
-        evidence_excerpt=(
+        evidence_excerpt=redact_text(
             f"Route group `{item.route_group_prefix}` has "
             f"{item.route_group_auth_ratio:.0%} authenticated sibling routes, "
-            f"but `{endpoint}` lacks auth middleware."
+            f"but `{endpoint}` lacks auth middleware.",
+            max_chars=490,
         ),
         remediation=(
             "Attach the route group's authentication/authorization middleware or explicitly "

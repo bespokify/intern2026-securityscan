@@ -272,3 +272,196 @@ def test_important_6_baseline_loader_rejects_malformed_types_with_value_error(
     p_str.write_text(json.dumps({"findings": "bad"}), encoding="utf-8")
     with pytest.raises(ValueError, match="findings"):
         load_baseline_finding_ids(p_str)
+
+
+def test_review2_important_1_canary_budget_and_circuit_breaker_surfacing() -> None:
+    """Important 1: Canary budget >= 15/input & 260 total; AUTH_FAILURE surfaces error."""
+    import inspect
+
+    import httpx
+
+    from websecuritycheck.predeploy import run_predeploy_sdk_checklist
+    from websecuritycheck.triage.models import CanaryRunResult, CanaryStopReason
+
+    src = inspect.getsource(_run_default_canary_for_predeploy)
+    assert "max_requests_per_input=15" in src
+    assert "max_total_requests=260" in src
+    assert "include_html_spider=True" in src
+
+    async def tripped_canary_runner(*args, **kwargs):  # type: ignore[no-untyped-def]
+        return (
+            CanaryRunResult(
+                stop_reason=CanaryStopReason.AUTH_FAILURE,
+                warnings=("Circuit breaker tripped on 401",),
+            ),
+            {},
+        )
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://staging.app.test",
+            authorized_scope=["https://staging.app.test"],
+            with_canary=True,
+            canary_runner=tripped_canary_runner,
+            transport=httpx.MockTransport(lambda req: httpx.Response(404)),
+        )
+    )
+    assert any("AUTH_FAILURE" in e for e in report.operational_errors)
+    assert report.exit_code == 1
+
+
+def test_review2_important_2_build_predeploy_report_forwards_unauth_source() -> None:
+    """Important 2: build_predeploy_report preserves UNAUTH_ACCESS_CHECK provenance."""
+    from websecuritycheck.validation.models import PlanExecutionResult, ValidationOutcome
+
+    res = PlanExecutionResult(
+        plan_id="PLAN-UNAUTH",
+        hypothesis_ref="HYP-UNAUTH",
+        outcome=ValidationOutcome.CONFIRMED,
+        stop_reason="VERIFIED_PROOF_FOUND",
+        proofs=[],
+    )
+    report = build_predeploy_report(
+        target_url="https://app.test",
+        m3_results=[
+            (
+                res,
+                {
+                    "endpoint": "GET /api/admin/users",
+                    "category": "MISSING_AUTH_GUARD",
+                    "source": "UNAUTH_ACCESS_CHECK",
+                    "severity": "HIGH",
+                },
+            )
+        ],
+    )
+    assert len(report.findings) == 1
+    uf = report.findings[0]
+    assert uf.source_layers == ("AUTH_M3_UNAUTH",)
+    assert "A01:2025" in uf.owasp_category
+    assert uf.cwe_id == "CWE-306"
+
+
+def test_review2_important_3_sarif_distinct_rules_and_operational_errors_rendered() -> None:
+    """Important 3: Distinct rules sharing CWE-538 get distinct SARIF rules; errors rendered."""
+    m1 = MisconfigAuditRecord(
+        audit_id="MIS-1",
+        category="EXPOSED_ENV_FILE",
+        severity="CRITICAL",
+        source="DYNAMIC_PROBE",
+        title="Exposed .env",
+        target_or_file="https://app.test/.env",
+        evidence_excerpt="APP_SECRET",
+        is_deploy_blocker=True,
+    )
+    m2 = MisconfigAuditRecord(
+        audit_id="MIS-2",
+        category="GRAPHQL_INTROSPECTION_ENABLED",
+        severity="MEDIUM",
+        source="DYNAMIC_PROBE",
+        title="GraphQL Introspection Enabled",
+        target_or_file="https://app.test/graphql",
+        evidence_excerpt="__schema enabled",
+        is_deploy_blocker=False,
+    )
+    report = build_predeploy_report(
+        target_url="https://app.test",
+        misconfig_findings=[m1, m2],
+        operational_errors=["Baseline file missing"],
+    )
+    sarif = report.to_sarif()
+    rule_ids = [r["id"] for r in sarif["runs"][0]["tool"]["driver"]["rules"]]
+    assert "EXPOSED_ENV_FILE" in rule_ids
+    assert "GRAPHQL_INTROSPECTION_ENABLED" in rule_ids
+    invocations = sarif["runs"][0].get("invocations", [])
+    assert invocations and invocations[0]["executionSuccessful"] is False
+    assert any(
+        "Baseline file missing" in n["message"]["text"]
+        for n in invocations[0].get("toolExecutionNotifications", [])
+    )
+
+    html_out = report.to_html()
+    assert "Baseline file missing" in html_out
+
+
+def test_review2_important_4_static_ignore_cannot_suppress_m3_confirmed_and_long_auth_path(
+    tmp_path: Path,
+) -> None:
+    """Important 4: Static ignore must not suppress M3_CONFIRMED; long AuthGuard path safe."""
+    from websecuritycheck.results.unified import map_auth_guard_to_unified
+    from websecuritycheck.validation.models import (
+        PlanExecutionResult,
+        SQLiProof,
+        SQLiTechnique,
+        ValidationOutcome,
+    )
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "search.py").write_text(
+        "q = request.args.get('q')  # websec: ignore[SQL_INJECTION]\n",
+        encoding="utf-8",
+    )
+
+    m3_res = PlanExecutionResult(
+        plan_id="PLAN-SQLI",
+        hypothesis_ref="HYP-SQLI",
+        outcome=ValidationOutcome.CONFIRMED,
+        stop_reason="VERIFIED_PROOF_FOUND",
+        confirmed_techniques=[SQLiTechnique.UNION],
+        proofs=[
+            SQLiProof(
+                technique=SQLiTechnique.UNION,
+                parameter_name="q",
+                verification_method="union-query",
+                redacted_payload_summary="UNION SQLi confirmed",
+                verified=True,
+            )
+        ],
+    )
+    report = build_predeploy_report(
+        target_url="https://app.test",
+        m3_results=[
+            (
+                m3_res,
+                {
+                    "endpoint": "GET /search",
+                    "category": "SQL_INJECTION",
+                    "severity": "HIGH",
+                    "file_path": "src/search.py",
+                    "line": 1,
+                },
+            )
+        ],
+        potential_findings=[
+            PotentialFinding(
+                finding_id="POT-SAST-IGN",
+                category="SQL_INJECTION",
+                source="M2_STATIC",
+                endpoint="GET /search",
+                parameter="q",
+                file_path="src/search.py",
+                line=1,
+                rationale="Static SQLi sink",
+            )
+        ],
+        source_dir=tmp_path,
+    )
+    # Static M2_SAST was suppressed, but M3_CONFIRMED runtime exploit MUST remain!
+    assert len(report.findings) == 1
+    assert report.findings[0].confidence == "CONFIRMED"
+    assert report.findings[0].source_layers == ("M3_CONFIRMED",)
+
+    # Long AuthGuard path must not exceed 512 chars in evidence_excerpt
+    long_rec = AuthGuardSurfaceRecord(
+        route_id="R-LONG",
+        method="GET",
+        path="/api/" + "segment/" * 60 + "items",
+        file_path="src/routes.ts",
+        start_line=1,
+        end_line=2,
+        route_group_prefix="/api/" + "segment/" * 30,
+        route_group_auth_ratio=0.8,
+        is_anomalous_unprotected=True,
+    )
+    uf_auth = map_auth_guard_to_unified(long_rec)
+    assert len(uf_auth.evidence_excerpt) <= 512

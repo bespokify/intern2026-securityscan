@@ -89,6 +89,10 @@ def build_predeploy_report(
     for idx, (res, meta) in enumerate(m3_results, start=1):
         budget_used += res.estimated_requests_budget_used
         if res.outcome == ValidationOutcome.CONFIRMED:
+            is_unauth_proof = any(
+                type(p).__name__ == "UnauthAccessProof" for p in res.proofs
+            )
+            default_source = "UNAUTH_ACCESS_CHECK" if is_unauth_proof else "M3_VERIFIED"
             confirmed.append(
                 ConfirmedFinding(
                     finding_id=f"CNF-{idx:03d}",
@@ -104,6 +108,7 @@ def build_predeploy_report(
                     file_path=str(meta["file_path"]) if meta.get("file_path") else None,
                     line=int(meta["line"]) if meta.get("line") is not None else None,
                     proof_summary=_proof_summary(res),
+                    source=str(meta.get("source") or default_source),
                     refinement_applied=bool(meta.get("refinement_applied", False)),
                 )
             )
@@ -139,11 +144,25 @@ def build_predeploy_report(
     raw_unified.extend(map_misconfig_to_unified(m) for m in misconfig_findings)
     raw_unified.extend(map_config_to_unified(cfg, target_url=target_url) for cfg in configs)
 
-    # Order: cross-layer dedup -> .websecignore / inline ignore -> AuthGuard grouping -> baseline
-    unified = deduplicate_unified_findings(raw_unified)
+    # Order: static ignore (exempting dynamic/confirmed runtime findings)
+    # -> cross-layer dedup -> AuthGuard grouping -> baseline
     suppressed_count = 0
     if source_dir is not None:
-        unified, suppressed_count = apply_ignore_rules(unified, source_dir=source_dir)
+        dynamic_or_confirmed = frozenset(
+            {"M3_CONFIRMED", "AUTH_M3_UNAUTH", "CANARY", "MISCONFIG_DYNAMIC", "CONFIG_PASSIVE"}
+        )
+        static_only = [
+            f for f in raw_unified if not (dynamic_or_confirmed & set(f.source_layers))
+        ]
+        runtime_findings = [
+            f for f in raw_unified if (dynamic_or_confirmed & set(f.source_layers))
+        ]
+        kept_static, suppressed_count = apply_ignore_rules(static_only, source_dir=source_dir)
+        filtered_raw = list(runtime_findings) + list(kept_static)
+    else:
+        filtered_raw = raw_unified
+
+    unified = deduplicate_unified_findings(filtered_raw)
     unified = group_static_auth_guard_findings(unified)
 
     baseline_filtered_count = 0
@@ -206,6 +225,7 @@ async def _run_default_canary_for_predeploy(
         target_url,
         include_whatweb=False,
         include_openapi=True,
+        include_html_spider=True,
         include_browser=False,
         auth=auth,
     )
@@ -218,8 +238,8 @@ async def _run_default_canary_for_predeploy(
     extracted = extract_input_candidates(collected.request)
     canary_cfg = CanaryConfig(
         enable_blackbox_canary=True,
-        max_requests_per_input=10,
-        max_total_requests=150,
+        max_requests_per_input=15,
+        max_total_requests=260,
         timeout_seconds=timeout_seconds,
         extra_headers=dict(auth_headers or {}),
     )
@@ -301,6 +321,16 @@ async def run_predeploy_sdk_checklist(
                 timeout_seconds=timeout_seconds,
             )
             endpoint_lookup = dict(raw_lookup)
+            if canary_result.stop_reason.value in {
+                "AUTH_FAILURE",
+                "RATE_LIMITED",
+                "OUT_OF_SCOPE",
+            }:
+                detail = "; ".join(canary_result.warnings) if canary_result.warnings else ""
+                suffix = f": {detail}" if detail else ""
+                op_errors.append(
+                    f"A05 Canary stopped early ({canary_result.stop_reason.value}){suffix}"
+                )
         except Exception as exc:
             op_errors.append(f"A05 Canary triage failed: {exc}")
 

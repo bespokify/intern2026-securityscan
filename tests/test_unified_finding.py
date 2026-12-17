@@ -306,8 +306,10 @@ def test_predeploy_report_exports_sorted_unified_findings_json_sarif_html() -> N
     results = sarif["runs"][0]["results"]
     assert len(results) == 4
     assert [r["level"] for r in results] == ["error", "error", "warning", "note"]
-    assert results[0]["ruleId"] == "CWE-538"
-    assert results[1]["ruleId"] == "CWE-89"
+    assert results[0]["ruleId"] == "EXPOSED_ENV_FILE"
+    assert results[0]["properties"]["cwe_id"] == "CWE-538"
+    assert results[1]["ruleId"] == "SQL_INJECTION"
+    assert results[1]["properties"]["cwe_id"] == "CWE-89"
     assert results[0]["partialFingerprints"]["websec/v1"] == report.findings[0].finding_id
 
     # HTML renders Unified Findings sorted CRITICAL -> LOW
