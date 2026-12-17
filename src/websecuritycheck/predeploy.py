@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +11,27 @@ from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surf
 from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
 from .checks.misconfig_audit import run_misconfig_probes
+from .results.filtering import (
+    apply_ignore_rules,
+    filter_baseline_findings,
+    load_baseline_finding_ids,
+)
 from .results.predeploy import (
     ConfigFinding,
     ConfirmedFinding,
     DeployGatePolicy,
     PotentialFinding,
     PreDeployScanReport,
+)
+from .results.unified import (
+    UnifiedFinding,
+    finalize_unified_findings,
+    map_auth_guard_to_unified,
+    map_config_to_unified,
+    map_confirmed_to_unified,
+    map_misconfig_to_unified,
+    map_potential_to_unified,
+    map_secret_to_unified,
 )
 from .triage.models import CanaryRunResult
 from .validation.models import PlanExecutionResult, ValidationOutcome
@@ -51,6 +67,7 @@ def build_predeploy_report(
     mode: str = "HYBRID",
     m3_results: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]] = (),
     canary_result: CanaryRunResult | None = None,
+    endpoint_lookup: Mapping[str, str] | None = None,
     potential_findings: Sequence[PotentialFinding] = (),
     config_findings: Sequence[ConfigFinding | Mapping[str, Any]] = (),
     secret_findings: Sequence[SecretFindingRecord] = (),
@@ -58,6 +75,8 @@ def build_predeploy_report(
     misconfig_findings: Sequence[MisconfigAuditRecord] = (),
     gate_policy: DeployGatePolicy | None = None,
     operational_errors: Sequence[str] = (),
+    source_dir: str | Path | None = None,
+    baseline_ids: AbstractSet[str] | None = None,
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
     confirmed: list[ConfirmedFinding] = []
@@ -89,13 +108,15 @@ def build_predeploy_report(
 
     if canary_result is not None:
         budget_used += canary_result.total_requests_sent
+        ep_map = endpoint_lookup or {}
         for idx, sig in enumerate(canary_result.signals, start=1):
+            resolved_ep = ep_map.get(sig.endpoint_id, sig.endpoint_id)
             potentials.append(
                 PotentialFinding(
                     finding_id=f"POT-CAN-{idx:03d}",
                     category=sig.vulnerability_category.value,
                     source="BLACKBOX_CANARY",
-                    endpoint=sig.endpoint_id,
+                    endpoint=resolved_ep,
                     parameter=sig.parameter_name,
                     confidence=sig.confidence.value,
                     rationale=sig.rationale,
@@ -108,9 +129,27 @@ def build_predeploy_report(
         else:
             configs.append(ConfigFinding.model_validate(dict(item)))
 
+    raw_unified: list[UnifiedFinding] = []
+    raw_unified.extend(map_confirmed_to_unified(c) for c in confirmed)
+    raw_unified.extend(map_potential_to_unified(p) for p in potentials)
+    raw_unified.extend(map_secret_to_unified(s) for s in secret_findings)
+    raw_unified.extend(map_auth_guard_to_unified(a) for a in auth_guard_anomalies)
+    raw_unified.extend(map_misconfig_to_unified(m) for m in misconfig_findings)
+    raw_unified.extend(map_config_to_unified(cfg, target_url=target_url) for cfg in configs)
+
+    unified = finalize_unified_findings(raw_unified)
+    suppressed_count = 0
+    if source_dir is not None:
+        unified, suppressed_count = apply_ignore_rules(unified, source_dir=source_dir)
+
+    baseline_filtered_count = 0
+    if baseline_ids:
+        unified, baseline_filtered_count = filter_baseline_findings(unified, baseline_ids)
+
     return PreDeployScanReport(
         target_url=target_url,
         mode=mode,
+        findings=unified,
         confirmed_vulnerabilities=confirmed,
         potential_findings=potentials,
         config_findings=configs,
@@ -120,7 +159,73 @@ def build_predeploy_report(
         gate_policy=gate_policy or DeployGatePolicy(),
         operational_errors=list(operational_errors),
         requests_budget_used=budget_used,
+        suppressed_count=suppressed_count,
+        baseline_filtered_count=baseline_filtered_count,
     )
+
+
+async def _run_default_canary_for_predeploy(
+    target_url: str,
+    *,
+    authorized_scope: list[str],
+    auth_headers: dict[str, str] | None = None,
+    timeout_seconds: float = 10.0,
+) -> tuple[CanaryRunResult, dict[str, str]]:
+    """Run M1 recon + bounded A05 Canary Triage for ``predeploy --with-canary``."""
+    from .analysis.input_extractor import extract_input_candidates
+    from .domain.enums import EnvironmentType, RiskProfile, TestingMode
+    from .domain.models import AssessmentConfig, ScopeRules
+    from .recon.collector import (
+        ReconAuthConfig,
+        build_multi_source_recon_steps,
+        collect_m1_with_diagnostics,
+    )
+    from .triage import (
+        CanaryConfig,
+        build_default_a05_canary_detectors,
+        run_blackbox_canary_triage,
+    )
+
+    assessment = AssessmentConfig(
+        assessment_id="ASM-PREDEPLOY",
+        testing_mode=TestingMode.BLACKBOX,
+        environment=EnvironmentType.STAGING,
+        risk_profile=RiskProfile.SAFE_LOW_IMPACT,
+        scope_rules=ScopeRules(authorized_scope=list(authorized_scope)),
+    )
+    auth = ReconAuthConfig(headers=dict(auth_headers)) if auth_headers else None
+    steps = build_multi_source_recon_steps(
+        target_url,
+        include_whatweb=False,
+        include_openapi=True,
+        include_browser=False,
+        auth=auth,
+    )
+    collected = await collect_m1_with_diagnostics(
+        assessment,
+        steps,
+        target_id="TGT-PREDEPLOY",
+        source_repo_path=None,
+    )
+    extracted = extract_input_candidates(collected.request)
+    canary_cfg = CanaryConfig(
+        enable_blackbox_canary=True,
+        max_requests_per_input=10,
+        max_total_requests=150,
+        timeout_seconds=timeout_seconds,
+        extra_headers=dict(auth_headers or {}),
+    )
+    canary_res = await run_blackbox_canary_triage(
+        collected.request.target_model,
+        extracted.inputs,
+        config=canary_cfg,
+        detectors=build_default_a05_canary_detectors(),
+    )
+    ep_lookup = {
+        ep.endpoint_id: f"{ep.method.upper()} {ep.path}"
+        for ep in collected.request.target_model.endpoints
+    }
+    return canary_res, ep_lookup
 
 
 async def run_predeploy_sdk_checklist(
@@ -132,19 +237,34 @@ async def run_predeploy_sdk_checklist(
     gate_policy: DeployGatePolicy | None = None,
     timeout_seconds: float = 10.0,
     transport: Any = None,
+    with_canary: bool = False,
+    baseline_path: str | Path | None = None,
+    canary_runner: Callable[..., Awaitable[tuple[CanaryRunResult, Mapping[str, str]]]]
+    | None = None,
 ) -> PreDeployScanReport:
-    """Run deterministic Plan 2 SDK checklist (Secrets + Auth-Guard + Misconfig)."""
+    """Run deterministic SDK checklist (Secrets, Auth-Guard, Misconfig, optional Canary)."""
     scope = list(authorized_scope) if authorized_scope else [target_url]
     secrets: list[SecretFindingRecord] = []
     auth_anomalies: list[AuthGuardSurfaceRecord] = []
     misconfigs: list[MisconfigAuditRecord] = []
     op_errors: list[str] = []
+    canary_result: CanaryRunResult | None = None
+    endpoint_lookup: dict[str, str] = {}
+    baseline_ids: frozenset[str] | None = None
+    valid_source: Path | None = None
+
+    if baseline_path is not None:
+        try:
+            baseline_ids = load_baseline_finding_ids(baseline_path)
+        except ValueError as exc:
+            op_errors.append(str(exc))
 
     if source_dir is not None:
         repo = Path(source_dir)
         if not repo.is_dir():
             op_errors.append(f"source_dir does not exist: {source_dir}")
         else:
+            valid_source = repo
             sec_res = scan_repository_secrets(repo)
             secrets.extend(sec_res.findings)
             ag_res = analyze_auth_guard_surface(repo)
@@ -163,14 +283,35 @@ async def run_predeploy_sdk_checklist(
     except Exception as exc:
         op_errors.append(f"Dynamic misconfig probes failed: {exc}")
 
+    if with_canary:
+        runner = canary_runner or _run_default_canary_for_predeploy
+        try:
+            canary_result, raw_lookup = await runner(
+                target_url,
+                authorized_scope=scope,
+                auth_headers=dict(auth_headers) if auth_headers else None,
+                timeout_seconds=timeout_seconds,
+            )
+            endpoint_lookup = dict(raw_lookup)
+        except Exception as exc:
+            op_errors.append(f"A05 Canary triage failed: {exc}")
+
+    mode_base = "WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST"
+    if with_canary:
+        mode_base = f"{mode_base}_CANARY"
+
     return build_predeploy_report(
         target_url=target_url,
-        mode="WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST",
+        mode=mode_base,
+        canary_result=canary_result,
+        endpoint_lookup=endpoint_lookup,
         secret_findings=secrets,
         auth_guard_anomalies=auth_anomalies,
         misconfig_findings=misconfigs,
         gate_policy=gate_policy,
         operational_errors=op_errors,
+        source_dir=valid_source,
+        baseline_ids=baseline_ids,
     )
 
 

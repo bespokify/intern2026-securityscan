@@ -115,33 +115,35 @@ class PreDeployScanReport(StrictModel):
 
     def _has_blocking_findings(self) -> bool:
         policy = self.gate_policy
-        if policy.fail_on_confirmed and any(
-            item.severity.upper() in {s.upper() for s in policy.fail_on_confirmed_severities}
-            for item in self.confirmed_vulnerabilities
-        ):
-            return True
-        if policy.fail_on_real_secrets and any(
-            not sec.is_test_or_example_path for sec in self.secret_findings
-        ):
-            return True
-        return bool(
-            policy.fail_on_blocker_misconfig
-            and any(m.is_deploy_blocker for m in self.misconfig_findings)
-        )
+        confirmed_sevs = {s.upper() for s in policy.fail_on_confirmed_severities}
+        for item in self.findings:
+            layers = set(item.source_layers)
+            if (
+                policy.fail_on_confirmed
+                and item.confidence == "CONFIRMED"
+                and item.severity.upper() in confirmed_sevs
+            ):
+                return True
+            if (
+                policy.fail_on_real_secrets
+                and "SECRETS" in layers
+                and item.is_deploy_blocker
+            ):
+                return True
+            if (
+                policy.fail_on_blocker_misconfig
+                and ({"MISCONFIG_STATIC", "MISCONFIG_DYNAMIC"} & layers)
+                and item.is_deploy_blocker
+            ):
+                return True
+        return False
 
     @property
     def gate_decision(self) -> Literal["BLOCK", "WARN", "PASS"]:
-        """High-level deploy gate verdict based on ``gate_policy``."""
+        """Optional summary deploy gate verdict based on ``gate_policy``."""
         if self.operational_errors or self._has_blocking_findings():
             return "BLOCK"
-        if (
-            self.confirmed_vulnerabilities
-            or self.potential_findings
-            or self.config_findings
-            or self.secret_findings
-            or self.auth_guard_anomalies
-            or self.misconfig_findings
-        ):
+        if self.findings:
             return "WARN"
         return "PASS"
 

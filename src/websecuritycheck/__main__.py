@@ -102,13 +102,14 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
             source_dir=args.source or None,
             authorized_scope=args.scope or None,
             auth_headers=_parse_headers(args.header) or None,
+            with_canary=bool(args.with_canary),
+            baseline_path=args.baseline or None,
         )
     )
     print(
-        f"gate={report.gate_decision} exit_code={report.exit_code} "
-        f"secrets={len(report.secret_findings)} "
-        f"auth_anomalies={len(report.auth_guard_anomalies)} "
-        f"misconfig={len(report.misconfig_findings)}"
+        f"findings={len(report.findings)} suppressed={report.suppressed_count} "
+        f"baseline_filtered={report.baseline_filtered_count} "
+        f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
     for err in report.operational_errors:
         print(f"error: {err}", file=sys.stderr)
@@ -204,6 +205,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="URL",
         help="authorized scope entry; repeatable (default: --target)",
+    )
+    predeploy.add_argument(
+        "--with-canary",
+        action="store_true",
+        dest="with_canary",
+        help="also run M1 recon + A05 Canary triage and merge into UnifiedFinding report",
+    )
+    predeploy.add_argument(
+        "--baseline",
+        help="path to previous JSON report to filter out already-known finding_ids",
     )
     predeploy.add_argument(
         "--output-dir",
