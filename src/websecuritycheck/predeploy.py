@@ -51,6 +51,7 @@ def build_predeploy_report(
     mode: str = "HYBRID",
     m3_results: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]] = (),
     canary_result: CanaryRunResult | None = None,
+    potential_findings: Sequence[PotentialFinding] = (),
     config_findings: Sequence[ConfigFinding | Mapping[str, Any]] = (),
     secret_findings: Sequence[SecretFindingRecord] = (),
     auth_guard_anomalies: Sequence[AuthGuardSurfaceRecord] = (),
@@ -60,7 +61,7 @@ def build_predeploy_report(
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
     confirmed: list[ConfirmedFinding] = []
-    potentials: list[PotentialFinding] = []
+    potentials: list[PotentialFinding] = list(potential_findings)
     configs: list[ConfigFinding] = []
     budget_used = 0
 

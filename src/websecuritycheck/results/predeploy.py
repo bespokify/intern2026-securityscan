@@ -16,6 +16,7 @@ from websecuritycheck.domain.models import StrictModel
 from websecuritycheck.policy.redaction import redact_text, redact_url
 from websecuritycheck.results.unified import (
     UnifiedFinding,
+    finalize_unified_findings,
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
@@ -107,7 +108,7 @@ class PreDeployScanReport(StrictModel):
                 map_config_to_unified(cfg, target_url=self.target_url)
                 for cfg in self.config_findings
             )
-            object.__setattr__(self, "findings", sort_unified_findings(collected))
+            object.__setattr__(self, "findings", finalize_unified_findings(collected))
         elif self.findings:
             object.__setattr__(self, "findings", sort_unified_findings(self.findings))
         return self
