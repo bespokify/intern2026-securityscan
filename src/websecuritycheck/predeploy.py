@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,8 @@ from .results.predeploy import (
 )
 from .results.unified import (
     UnifiedFinding,
-    finalize_unified_findings,
+    deduplicate_unified_findings,
+    group_static_auth_guard_findings,
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
@@ -137,10 +139,12 @@ def build_predeploy_report(
     raw_unified.extend(map_misconfig_to_unified(m) for m in misconfig_findings)
     raw_unified.extend(map_config_to_unified(cfg, target_url=target_url) for cfg in configs)
 
-    unified = finalize_unified_findings(raw_unified)
+    # Order: cross-layer dedup -> .websecignore / inline ignore -> AuthGuard grouping -> baseline
+    unified = deduplicate_unified_findings(raw_unified)
     suppressed_count = 0
     if source_dir is not None:
         unified, suppressed_count = apply_ignore_rules(unified, source_dir=source_dir)
+    unified = group_static_auth_guard_findings(unified)
 
     baseline_filtered_count = 0
     if baseline_ids:
@@ -172,10 +176,9 @@ async def _run_default_canary_for_predeploy(
     timeout_seconds: float = 10.0,
 ) -> tuple[CanaryRunResult, dict[str, str]]:
     """Run M1 recon + bounded A05 Canary Triage for ``predeploy --with-canary``."""
-    from .analysis.input_extractor import extract_input_candidates
-    from .domain.enums import EnvironmentType, RiskProfile, TestingMode
-    from .domain.models import AssessmentConfig, ScopeRules
-    from .recon.collector import (
+    from .analysis import extract_input_candidates
+    from .domain import AssessmentConfig, Id, ScopeApprovalRecord, TestingMode
+    from .pipeline import (
         ReconAuthConfig,
         build_multi_source_recon_steps,
         collect_m1_with_diagnostics,
@@ -187,11 +190,16 @@ async def _run_default_canary_for_predeploy(
     )
 
     assessment = AssessmentConfig(
-        assessment_id="ASM-PREDEPLOY",
+        assessment_id=Id("ASM-001"),
+        target=target_url,  # type: ignore[arg-type]
+        authorized_scope=list(authorized_scope),
+        scope_approval=ScopeApprovalRecord(
+            is_approved=True,
+            approved_by="websecuritycheck predeploy",
+            approval_timestamp=datetime.now(UTC),
+            scope_signature_hash="0" * 64,
+        ),
         testing_mode=TestingMode.BLACKBOX,
-        environment=EnvironmentType.STAGING,
-        risk_profile=RiskProfile.SAFE_LOW_IMPACT,
-        scope_rules=ScopeRules(authorized_scope=list(authorized_scope)),
     )
     auth = ReconAuthConfig(headers=dict(auth_headers)) if auth_headers else None
     steps = build_multi_source_recon_steps(
@@ -204,7 +212,7 @@ async def _run_default_canary_for_predeploy(
     collected = await collect_m1_with_diagnostics(
         assessment,
         steps,
-        target_id="TGT-PREDEPLOY",
+        target_id=Id("TGT-001"),
         source_repo_path=None,
     )
     extracted = extract_input_candidates(collected.request)

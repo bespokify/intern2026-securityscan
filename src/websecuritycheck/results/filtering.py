@@ -31,14 +31,21 @@ def load_websecignore(source_dir: str | Path) -> tuple[str, ...]:
     return tuple(patterns)
 
 
+def _strip_rel_prefix(value: str) -> str:
+    norm = value.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
 def matches_websecignore(file_path: str | None, patterns: Sequence[str]) -> bool:
     """Return True if ``file_path`` matches any ``.websecignore`` glob or directory prefix."""
     if not file_path or not patterns:
         return False
-    norm = file_path.replace("\\", "/").lstrip("./")
+    norm = _strip_rel_prefix(file_path)
     basename = norm.rsplit("/", 1)[-1]
     for raw in patterns:
-        pat = raw.strip().replace("\\", "/").lstrip("./")
+        pat = _strip_rel_prefix(raw.strip())
         if not pat:
             continue
         if pat.endswith("/"):
@@ -144,7 +151,11 @@ def load_baseline_finding_ids(baseline_path: str | Path) -> frozenset[str]:
     if not path.is_file():
         raise ValueError(f"Baseline file does not exist: {path}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Failed to read baseline file {path}: {exc}") from exc
+    try:
+        data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid baseline JSON in {path}: {exc}") from exc
 
@@ -156,12 +167,20 @@ def load_baseline_finding_ids(baseline_path: str | Path) -> frozenset[str]:
             elif isinstance(entry, dict) and isinstance(entry.get("finding_id"), str):
                 ids.add(entry["finding_id"].strip())
     elif isinstance(data, dict):
-        for item in data.get("findings", []):
-            if isinstance(item, dict) and isinstance(item.get("finding_id"), str):
-                ids.add(item["finding_id"].strip())
-        for raw_id in data.get("finding_ids", []):
-            if isinstance(raw_id, str) and raw_id.strip():
-                ids.add(raw_id.strip())
+        if "findings" in data:
+            findings_val = data["findings"]
+            if not isinstance(findings_val, list):
+                raise ValueError(f"Baseline 'findings' must be a list in {path}")
+            for item in findings_val:
+                if isinstance(item, dict) and isinstance(item.get("finding_id"), str):
+                    ids.add(item["finding_id"].strip())
+        if "finding_ids" in data:
+            finding_ids_val = data["finding_ids"]
+            if not isinstance(finding_ids_val, list):
+                raise ValueError(f"Baseline 'finding_ids' must be a list in {path}")
+            for raw_id in finding_ids_val:
+                if isinstance(raw_id, str) and raw_id.strip():
+                    ids.add(raw_id.strip())
     else:
         raise ValueError(f"Unsupported baseline JSON structure in {path}")
 

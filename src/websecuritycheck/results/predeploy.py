@@ -23,6 +23,7 @@ from websecuritycheck.results.unified import (
     map_misconfig_to_unified,
     map_potential_to_unified,
     map_secret_to_unified,
+    redact_endpoint,
     sort_unified_findings,
 )
 
@@ -183,7 +184,14 @@ class PreDeployScanReport(StrictModel):
                         "cwe_id": item.cwe_id,
                     },
                 }
-            artifact_uri = item.file_path or item.endpoint or redact_url(self.target_url)
+            if item.file_path:
+                artifact_uri = item.file_path
+            elif item.endpoint:
+                safe_ep = redact_endpoint(item.endpoint)
+                parts = safe_ep.split(" ", 1)
+                artifact_uri = parts[1] if len(parts) == 2 and parts[0].isupper() else safe_ep
+            else:
+                artifact_uri = redact_url(self.target_url)
             phys_loc: dict[str, Any] = {
                 "artifactLocation": {"uri": artifact_uri},
                 **({"region": {"startLine": item.line}} if item.line is not None else {}),

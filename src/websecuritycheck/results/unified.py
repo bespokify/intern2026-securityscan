@@ -87,12 +87,15 @@ _MISCONFIG_CWE_MAP: dict[str, str] = {
     "JWT_WEAK_CONFIG": "CWE-347",
     "JWT_HARDCODED_SECRET": "CWE-347",
     "STACKTRACE_EXPOSED": "CWE-209",
+    "EXPRESS_STACKTRACE_LEAK": "CWE-209",
     "VERBOSE_ERROR": "CWE-209",
     "INSECURE_SESSION_COOKIE": "CWE-614",
     "CORS_WILDCARD_CREDENTIALS": "CWE-942",
+    "CORS_CREDENTIAL_REFLECTION": "CWE-942",
     "CORS_MISCONFIGURATION": "CWE-942",
     "EXPOSED_ENV_FILE": "CWE-538",
     "EXPOSED_GIT_DIR": "CWE-538",
+    "EXPOSED_GIT_HEAD": "CWE-538",
     "EXPOSED_API_DOCS": "CWE-538",
     "GRAPHQL_INTROSPECTION_ENABLED": "CWE-538",
 }
@@ -109,16 +112,23 @@ _MISCONFIG_REMEDIATION_MAP: dict[str, str] = {
     "STACKTRACE_EXPOSED": (
         "Return generic error responses to clients and log stack traces server-side only."
     ),
+    "EXPRESS_STACKTRACE_LEAK": (
+        "Return generic error responses to clients and log stack traces server-side only."
+    ),
     "INSECURE_SESSION_COOKIE": (
         "Set HttpOnly=True, Secure=True, and SameSite=Lax/Strict on session cookies."
     ),
     "CORS_WILDCARD_CREDENTIALS": (
         "Restrict Access-Control-Allow-Origin to an explicit allowlist when credentials are on."
     ),
+    "CORS_CREDENTIAL_REFLECTION": (
+        "Restrict Access-Control-Allow-Origin to an explicit allowlist when credentials are on."
+    ),
     "EXPOSED_ENV_FILE": (
         "Block access to dotfiles (/.env*) in web server config and rotate exposed credentials."
     ),
     "EXPOSED_GIT_DIR": "Deny HTTP access to /.git/ in reverse proxy / web server configuration.",
+    "EXPOSED_GIT_HEAD": "Deny HTTP access to /.git/ in reverse proxy / web server configuration.",
     "EXPOSED_API_DOCS": "Disable or protect Swagger/OpenAPI documentation endpoints in production.",
     "GRAPHQL_INTROSPECTION_ENABLED": "Disable GraphQL introspection in production environments.",
 }
@@ -166,8 +176,14 @@ def normalize_endpoint_parts(endpoint: str | None) -> tuple[str, str]:
         method = ""
         target = text
     if "://" in target:
-        parsed = urlsplit(target)
-        path = parsed.path or "/"
+        try:
+            parsed = urlsplit(target)
+            path = parsed.path or "/"
+        except ValueError:
+            after_scheme = target.split("://", 1)[1]
+            slash_idx = after_scheme.find("/")
+            raw_path = after_scheme[slash_idx:] if slash_idx != -1 else "/"
+            path = raw_path.split("?", 1)[0]
     else:
         path = target.split("?", 1)[0]
     path = "/" + path.strip("/") if path.strip("/") else "/"
@@ -232,6 +248,28 @@ class UnifiedFinding(StrictModel):
     is_deploy_blocker: bool = False
 
 
+def _safe_redact_url(target: str) -> str:
+    if "://" not in target:
+        return redact_text(target, max_chars=490)
+    try:
+        return redact_url(target)
+    except ValueError:
+        return redact_text(target, max_chars=490)
+
+
+def redact_endpoint(endpoint: str | None) -> str:
+    """Redact credentials and query secrets from an endpoint string (idempotent)."""
+    if not endpoint:
+        return ""
+    text = endpoint.strip()
+    match = _HTTP_METHOD_RE.match(text)
+    if match:
+        method = match.group(1).upper()
+        target = match.group(2).strip()
+        return f"{method} {_safe_redact_url(target)}"
+    return _safe_redact_url(text)
+
+
 def _format_location(
     *,
     file_path: str | None = None,
@@ -239,7 +277,7 @@ def _format_location(
     endpoint: str | None = None,
 ) -> str:
     file_part = f"{file_path}:{line}" if (file_path and line) else (file_path or "")
-    ep_part = redact_url(endpoint) if (endpoint and "://" in endpoint) else (endpoint or "")
+    ep_part = redact_endpoint(endpoint)
     if file_part and ep_part:
         return f"{file_part} ({ep_part})"
     return file_part or ep_part or "unknown"
@@ -274,7 +312,8 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
 
     method, norm_path = normalize_endpoint_parts(item.endpoint)
     loc_key = f"{method}:{norm_path}" if norm_path else (item.file_path or item.endpoint)
-    location = _format_location(file_path=item.file_path, line=item.line, endpoint=item.endpoint)
+    safe_ep = redact_endpoint(item.endpoint)
+    location = _format_location(file_path=item.file_path, line=item.line, endpoint=safe_ep)
     param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
     return UnifiedFinding(
         finding_id=compute_finding_id(
@@ -290,13 +329,13 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         confidence="CONFIRMED",
         title=f"Confirmed {cat.replace('_', ' ').title()}{param_suffix}",
         location=location,
-        evidence_excerpt=redact_text(item.proof_summary, max_chars=500),
+        evidence_excerpt=redact_text(item.proof_summary, max_chars=490),
         remediation=remediation,
         rule_id=rule_id,
         category=cat,
         file_path=item.file_path,
         line=item.line,
-        endpoint=item.endpoint,
+        endpoint=safe_ep,
         parameter=item.parameter,
         is_deploy_blocker=True,
     )
@@ -323,7 +362,8 @@ def map_potential_to_unified(item: PotentialFinding) -> UnifiedFinding:
     cwe = _A05_CWE_MAP.get(cat, "CWE-74")
     method, norm_path = normalize_endpoint_parts(item.endpoint)
     loc_key = f"{method}:{norm_path}" if norm_path else (item.file_path or item.endpoint)
-    location = _format_location(file_path=item.file_path, line=item.line, endpoint=item.endpoint)
+    safe_ep = redact_endpoint(item.endpoint)
+    location = _format_location(file_path=item.file_path, line=item.line, endpoint=safe_ep)
     param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
     return UnifiedFinding(
         finding_id=compute_finding_id(
@@ -339,7 +379,7 @@ def map_potential_to_unified(item: PotentialFinding) -> UnifiedFinding:
         confidence=conf,
         title=f"Potential {cat.replace('_', ' ').title()}{param_suffix}",
         location=location,
-        evidence_excerpt=redact_text(item.rationale, max_chars=500),
+        evidence_excerpt=redact_text(item.rationale, max_chars=490),
         remediation=_A05_REMEDIATION_MAP.get(
             cat, "Review dataflow from untrusted input to sink and apply parameterized APIs."
         ),
@@ -347,7 +387,7 @@ def map_potential_to_unified(item: PotentialFinding) -> UnifiedFinding:
         category=cat,
         file_path=item.file_path,
         line=item.line,
-        endpoint=item.endpoint,
+        endpoint=safe_ep,
         parameter=item.parameter,
         is_deploy_blocker=False,
     )
@@ -449,7 +489,7 @@ def map_misconfig_to_unified(item: MisconfigAuditRecord) -> UnifiedFinding:
     file_path = None if is_dynamic else item.target_or_file
     endpoint = redact_url(item.target_or_file) if is_dynamic else None
     location = _format_location(file_path=file_path, line=item.line, endpoint=endpoint)
-    evidence = redact_text(item.evidence_excerpt or item.detail or item.title, max_chars=500)
+    evidence = redact_text(item.evidence_excerpt or item.detail or item.title, max_chars=490)
 
     return UnifiedFinding(
         finding_id=compute_finding_id(
@@ -495,7 +535,7 @@ def map_config_to_unified(item: ConfigFinding, *, target_url: str) -> UnifiedFin
         confidence="MEDIUM",
         title=item.title,
         location=safe_target,
-        evidence_excerpt=redact_text(item.detail or item.title, max_chars=500),
+        evidence_excerpt=redact_text(item.detail or item.title, max_chars=490),
         remediation="Configure recommended HTTP security headers and TLS/cookie hardening.",
         rule_id=rule_id,
         category="WEB_CONFIG",
@@ -556,6 +596,23 @@ def deduplicate_unified_findings(
     for item in findings:
         groups.setdefault(_dedup_key(item), []).append(item)
 
+    # Merge methodless endpoint groups ("EP", "", path, param, cat) into matching
+    # method-bearing groups when a single concrete HTTP method exists for that tuple.
+    methodless_keys = [k for k in list(groups) if k[0] == "EP" and k[1] == ""]
+    for m_key in methodless_keys:
+        _, _, norm_path, param, cat = m_key
+        candidates = [
+            k
+            for k in groups
+            if k[0] == "EP"
+            and k[1] != ""
+            and k[2] == norm_path
+            and k[3] == param
+            and k[4] == cat
+        ]
+        if len(candidates) == 1:
+            groups[candidates[0]].extend(groups.pop(m_key))
+
     merged_list: list[UnifiedFinding] = []
     for group in groups.values():
         if len(group) == 1:
@@ -591,9 +648,21 @@ def deduplicate_unified_findings(
         ):
             best_confidence = "HIGH"
 
-        file_path = next((f.file_path for f in ordered if f.file_path), None)
-        line = next((f.line for f in ordered if f.line is not None), None)
-        endpoint = next((f.endpoint for f in ordered if f.endpoint), None)
+        # Keep (file_path, line) paired from the same finding; prefer one with both set.
+        src_with_line = next(
+            (f for f in ordered if f.file_path and f.line is not None),
+            None,
+        )
+        src_with_file = src_with_line or next((f for f in ordered if f.file_path), None)
+        file_path = src_with_file.file_path if src_with_file else None
+        line = src_with_file.line if src_with_file else None
+
+        # Prefer an endpoint with an explicit HTTP method when available.
+        ep_with_method = next(
+            (f.endpoint for f in ordered if f.endpoint and normalize_endpoint_parts(f.endpoint)[0]),
+            None,
+        )
+        endpoint = ep_with_method or next((f.endpoint for f in ordered if f.endpoint), None)
         location = _format_location(file_path=file_path, line=line, endpoint=endpoint)
 
         excerpts: list[str] = []
@@ -601,7 +670,7 @@ def deduplicate_unified_findings(
             snippet = f.evidence_excerpt.strip()
             if snippet and snippet not in excerpts:
                 excerpts.append(snippet)
-        combined_evidence = redact_text(" | ".join(excerpts), max_chars=500)
+        combined_evidence = redact_text(" | ".join(excerpts), max_chars=490)
 
         merged_list.append(
             primary.model_copy(
@@ -664,7 +733,7 @@ def group_static_auth_guard_findings(
                 evidence_excerpt=redact_text(
                     f"Grouped static routes without auth middleware: "
                     f"{', '.join(sample_routes)}{extra}",
-                    max_chars=500,
+                    max_chars=490,
                 ),
                 remediation=first.remediation,
                 rule_id="AUTH_GUARD_MISSING",
