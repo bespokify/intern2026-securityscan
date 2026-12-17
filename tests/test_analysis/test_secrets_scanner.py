@@ -66,6 +66,7 @@ def test_secrets_scanner_flags_test_and_example_paths_and_skips_placeholders(
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "safe.py").write_text(
         'API_SECRET = "changeme"\n'
+        'POSTGRES_PASSWORD = "changethis"\n'
         'TOKEN = "example_token_placeholder"\n'
         'EMPTY = ""\n',
         encoding="utf-8",

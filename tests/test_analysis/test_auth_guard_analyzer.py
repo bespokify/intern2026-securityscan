@@ -95,3 +95,51 @@ def profile():
     assert by_path["/login"].is_anomalous_unprotected is False
     assert by_path["/api/orders/purge"].has_auth_middleware is False
     assert by_path["/api/orders/purge"].is_anomalous_unprotected is True
+
+
+def test_auth_guard_fastapi_current_user_vs_session_dep_and_admin_post_users(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "routes.py").write_text(
+        """from fastapi import APIRouter
+
+router = APIRouter()
+
+@router.get("/api/users/me")
+def read_me(session: SessionDep, current_user: CurrentUser):
+    return current_user
+
+@router.get("/api/users/unprotected")
+def read_unprotected(session: SessionDep):
+    # Note: auth_required in comment must not count as auth guard
+    return {"role": "guest"}
+
+@router.post("/api/roles/assign")
+def assign_role(session: SessionDep, body: RoleUpdate):
+    return {"ok": True}
+
+@router.post("/api/users")
+def register_user(body: UserCreate):
+    return {"created": True}
+
+@router.post("/api/admin/users")
+def admin_create_user(body: UserCreate):
+    return {"created": True}
+""",
+        encoding="utf-8",
+    )
+
+    result = analyze_auth_guard_surface(tmp_path)
+    by_key = {(r.method, r.path): r for r in result.records}
+
+    assert by_key[("GET", "/api/users/me")].has_auth_middleware is True
+    # SessionDep (DB session) and body comments MUST NOT count as auth!
+    assert by_key[("GET", "/api/users/unprotected")].has_auth_middleware is False
+    assert by_key[("GET", "/api/users/unprotected")].is_anomalous_unprotected is True
+    # RoleUpdate Pydantic body MUST NOT count as auth!
+    assert by_key[("POST", "/api/roles/assign")].has_auth_middleware is False
+    assert by_key[("POST", "/api/roles/assign")].is_anomalous_unprotected is True
+    # POST /api/users is public registration; POST /api/admin/users is NOT public!
+    assert by_key[("POST", "/api/users")].is_likely_public_path is True
+    assert by_key[("POST", "/api/admin/users")].is_likely_public_path is False
+    assert by_key[("POST", "/api/admin/users")].is_anomalous_unprotected is True

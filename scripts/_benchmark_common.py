@@ -345,6 +345,10 @@ def score_m3_confirmed(
         if path:
             confirmed_endpoints.add((method, path))
 
+    neg_endpoints: set[tuple[str, str]] = {
+        (str(ctrl["method"]).upper(), str(ctrl["path"])) for ctrl in negative_controls
+    }
+
     matched_ids: list[str] = []
     missed_ids: list[str] = []
     for item in expected_m3:
@@ -352,7 +356,10 @@ def score_m3_confirmed(
         exp_sub = str(item["path_contains"])
         exp_cat = str(item["category"]).upper()
         hit = any(
-            (exp_method == "ANY" or m == exp_method) and exp_sub in p and c == exp_cat
+            (m, p) not in neg_endpoints
+            and (exp_method == "ANY" or m == exp_method)
+            and exp_sub in p
+            and c == exp_cat
             for (m, p, c) in confirmed_triples
         )
         if hit:

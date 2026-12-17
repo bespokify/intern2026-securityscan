@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -18,8 +19,15 @@ _AUTH_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Strict allowlist for FastAPI Annotated dependency type aliases (never DB Session/SessionDep
+# or generic Pydantic payload schemas like RoleUpdate / TokenResetRequest).
+_PY_AUTH_TYPE_ALIAS_RE = re.compile(
+    r"^(?:current_?(?:active_?|super_?)?user|super_?user|authenticated_?user|"
+    r"active_?user|auth_?user|admin_?user|auth_?context)$",
+    re.IGNORECASE,
+)
+
 _PY_DEPENDS_RE = re.compile(r"(?:Depends|Security)\s*\(\s*([A-Za-z_][A-Za-z0-9_.]*)")
-_PY_TYPE_ANNOTATION_RE = re.compile(r":\s*([A-Za-z_][A-Za-z0-9_.]*)")
 _PY_DECORATOR_RE = re.compile(r"^\s*@([A-Za-z_][A-Za-z0-9_.]*)")
 _JS_ROUTE_ARGS_RE = re.compile(
     r"""\.(?:get|post|put|patch|delete|all)\s*\(\s*['"`][^'"`]+['"`]\s*,([^\n]+)"""
@@ -77,24 +85,87 @@ def _route_group_prefix(path: str) -> str:
     return "/"
 
 
+_PUBLIC_REGISTER_PATHS = frozenset({"/users", "/api/users", "/api/v1/users", "/v1/users"})
+
+
 def _is_likely_public(path: str, method: str = "GET") -> bool:
     low = path.casefold().rstrip("/")
     if low in {"", "/"}:
         return True
-    # Standard REST user registration endpoints (e.g., POST /users, POST /api/users)
-    if method.upper() == "POST" and low.endswith("/users"):
+    # Standard non-admin REST user registration endpoints
+    if method.upper() == "POST" and low in _PUBLIC_REGISTER_PATHS:
         return True
     return any(tok in low for tok in _PUBLIC_PATH_TOKENS)
 
 
+def _extract_depends_auth_from_ast(node: ast.AST) -> list[str]:
+    guards: list[str] = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            fn_name = (
+                sub.func.attr
+                if isinstance(sub.func, ast.Attribute)
+                else (sub.func.id if isinstance(sub.func, ast.Name) else "")
+            )
+            if fn_name in {"Depends", "Security"} and sub.args:
+                dep_txt = ast.unparse(sub.args[0]) if hasattr(ast, "unparse") else ""
+                if dep_txt and _AUTH_HINT_RE.search(dep_txt):
+                    guards.append(dep_txt)
+    return guards
+
+
 def _extract_python_auth_guards(
-    lines: list[str], start_line: int, end_line: int
+    lines: list[str],
+    start_line: int,
+    end_line: int,
+    *,
+    py_tree: ast.AST | None = None,
 ) -> tuple[str, ...]:
-    # Inspect decorators immediately above def + function signature/first lines.
-    dec_start = max(0, start_line - 6)
-    sig_end = min(len(lines), min(end_line, start_line + 8))
     guards: list[str] = []
 
+    if py_tree is not None:
+        target_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        for node in ast.walk(py_tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                dec_lines = [d.lineno for d in node.decorator_list]
+                fn_start = min(dec_lines) if dec_lines else node.lineno
+                if fn_start <= start_line <= (node.end_lineno or node.lineno):
+                    target_fn = node
+                    break
+
+        if target_fn is not None:
+            for dec in target_fn.decorator_list:
+                dec_txt = ast.unparse(dec) if hasattr(ast, "unparse") else ""
+                base_name = dec_txt.split("(", 1)[0].strip()
+                if base_name and _AUTH_HINT_RE.search(base_name):
+                    guards.append(base_name)
+                guards.extend(_extract_depends_auth_from_ast(dec))
+
+            all_args = (
+                list(target_fn.args.posonlyargs)
+                + list(target_fn.args.args)
+                + list(target_fn.args.kwonlyargs)
+            )
+            for arg in all_args:
+                if arg.annotation is not None:
+                    guards.extend(_extract_depends_auth_from_ast(arg.annotation))
+                    for sub in ast.walk(arg.annotation):
+                        if isinstance(sub, ast.Name) and _PY_AUTH_TYPE_ALIAS_RE.match(sub.id):
+                            guards.append(sub.id)
+                        elif isinstance(sub, ast.Attribute) and _PY_AUTH_TYPE_ALIAS_RE.match(
+                            sub.attr
+                        ):
+                            guards.append(sub.attr)
+            for default in list(target_fn.args.defaults) + [
+                d for d in target_fn.args.kw_defaults if d is not None
+            ]:
+                guards.extend(_extract_depends_auth_from_ast(default))
+
+            return tuple(dict.fromkeys(guards))
+
+    # Fallback when AST is unavailable: decorators and Depends/Security calls only.
+    dec_start = max(0, start_line - 6)
+    sig_end = min(len(lines), min(end_line, start_line + 5))
     for idx in range(dec_start, sig_end):
         line = lines[idx]
         for m in _PY_DECORATOR_RE.finditer(line):
@@ -105,10 +176,6 @@ def _extract_python_auth_guards(
             dep_name = m.group(1)
             if _AUTH_HINT_RE.search(dep_name):
                 guards.append(dep_name)
-        for m in _PY_TYPE_ANNOTATION_RE.finditer(line):
-            ann_name = m.group(1)
-            if _AUTH_HINT_RE.search(ann_name):
-                guards.append(ann_name)
     return tuple(dict.fromkeys(guards))
 
 
@@ -155,6 +222,7 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
         return AuthGuardScanResult()
 
     file_lines_cache: dict[str, list[str]] = {}
+    py_tree_cache: dict[str, ast.AST | None] = {}
     js_use_guards_cache: dict[str, list[tuple[str, str]]] = {}
 
     preliminary: list[dict[str, object]] = []
@@ -173,12 +241,22 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
             except OSError:
                 content = ""
             file_lines_cache[rel] = content.splitlines()
-            if not rel.endswith(".py"):
+            if rel.endswith(".py"):
+                try:
+                    py_tree_cache[rel] = ast.parse(content, filename=rel)
+                except SyntaxError:
+                    py_tree_cache[rel] = None
+            else:
                 js_use_guards_cache[rel] = _extract_js_file_use_guards(content)
 
         lines = file_lines_cache[rel]
         if rel.endswith(".py"):
-            mws = _extract_python_auth_guards(lines, r.start_line, r.end_line)
+            mws = _extract_python_auth_guards(
+                lines,
+                r.start_line,
+                r.end_line,
+                py_tree=py_tree_cache.get(rel),
+            )
         else:
             mws = _extract_js_auth_guards(
                 lines,

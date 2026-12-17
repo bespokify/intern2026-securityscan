@@ -385,7 +385,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Live M3 benchmark report written to: {args.output}")
-    has_errors = any(str(r.get("status", "")).startswith("ERROR") for r in results)
+    has_errors = any(str(r.get("status", "")) != "OK" for r in results)
     return 1 if has_errors else 0
 
 
