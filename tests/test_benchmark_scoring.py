@@ -1,0 +1,254 @@
+"""Unit tests for Stage 4 Task 4.1 — 3-Tier Benchmark Scoring & Reproducibility."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from scripts._benchmark_common import (
+    score_benchmark_blackbox,
+    score_benchmark_whitebox,
+    score_m3_confirmed,
+    score_plan2_checklist,
+)
+from scripts.generate_a05_milestone_report import build_milestone_summary_markdown
+
+from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
+from websecuritycheck.analysis.secrets.models import SecretFindingRecord
+from websecuritycheck.domain.analysis_models import ConfidenceLevel, VulnerabilityCategory
+from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.models import EndpointDefinition, Id
+from websecuritycheck.predeploy import build_predeploy_report
+from websecuritycheck.triage.models import CanarySignalRecord
+
+
+def test_whitebox_scoring_returns_none_precision_when_zero_tp_fp_and_splits_fp_tiers() -> None:
+    expected = [
+        {
+            "id": "WB-1",
+            "method": "GET",
+            "path_contains": "/vuln/sqli",
+            "injection_subtype": "SQL_INJECTION",
+        }
+    ]
+    neg_controls = [
+        {"method": "GET", "path": "/safe/search", "tier": "hard"},
+        {"method": "GET", "path": "/health", "tier": "trivial"},
+    ]
+
+    # Zero detections => precision must be None (rendered as N/A), NOT 1.0
+    zero_res = score_benchmark_whitebox(expected, neg_controls, observed_records=[])
+    assert zero_res["tp"] == 0
+    assert zero_res["fp"] == 0
+    assert zero_res["precision"] is None
+    assert zero_res["hard_negative_fp"] == 0
+    assert zero_res["trivial_negative_fp"] == 0
+    assert zero_res["unlabeled_extra_findings"] == 0
+
+    # Mix of TP, Hard-Neg FP, Trivial-Neg FP, and Unlabeled Extra Finding
+    observed = [
+        {
+            "kind": "INPUT_SINK",
+            "status": "VERIFIED",
+            "method": "GET",
+            "path": "/vuln/sqli",
+            "parameter": "q",
+            "injection_subtype": "SQL_INJECTION",
+        },
+        {
+            "kind": "INPUT_SINK",
+            "status": "VERIFIED",
+            "method": "GET",
+            "path": "/safe/search",
+            "parameter": "q",
+            "injection_subtype": "SQL_INJECTION",
+        },
+        {
+            "kind": "INPUT_SINK",
+            "status": "VERIFIED",
+            "method": "GET",
+            "path": "/unlabeled/other",
+            "parameter": "x",
+            "injection_subtype": "XSS",
+        },
+    ]
+    res = score_benchmark_whitebox(expected, neg_controls, observed_records=observed)
+    assert res["tp"] == 1
+    assert res["hard_negative_fp"] == 1
+    assert res["trivial_negative_fp"] == 0
+    assert res["fp"] == 1
+    assert res["unlabeled_extra_findings"] == 1
+    assert res["precision"] == 0.5
+
+
+def test_blackbox_scoring_returns_none_precision_and_tracks_hard_vs_trivial_fp() -> None:
+    expected = [
+        {
+            "id": "BB-1",
+            "method": "GET",
+            "path_contains": "/search",
+            "vulnerability_category": "SQL_INJECTION",
+        }
+    ]
+    neg_controls = [
+        {"method": "GET", "path": "/safe/search", "tier": "hard"},
+        {"method": "GET", "path": "/login", "tier": "trivial"},
+    ]
+    ep_safe = EndpointDefinition(
+        endpoint_id="a" * 12,
+        origin="http://127.0.0.1:3000",
+        path="/safe/search",
+        method="GET",
+    )
+    ep_extra = EndpointDefinition(
+        endpoint_id="b" * 12,
+        origin="http://127.0.0.1:3000",
+        path="/extra/route",
+        method="GET",
+    )
+
+    zero_res = score_benchmark_blackbox(expected, neg_controls, signals=[], ep_by_id={})
+    assert zero_res["precision"] is None
+
+    signals = [
+        CanarySignalRecord(
+            signal_id="CAN-111111111111",
+            detector_id="sqli_canary",
+            vulnerability_category=VulnerabilityCategory.SQL_INJECTION,
+            endpoint_id="a" * 12,
+            input_ref=Id("INP-001"),
+            parameter_name="q",
+            location=InputLocation.QUERY,
+            confidence=ConfidenceLevel.MEDIUM,
+            rationale="False trigger on hard negative",
+        ),
+        CanarySignalRecord(
+            signal_id="CAN-222222222222",
+            detector_id="xss_canary",
+            vulnerability_category=VulnerabilityCategory.XSS,
+            endpoint_id="b" * 12,
+            input_ref=Id("INP-002"),
+            parameter_name="k",
+            location=InputLocation.QUERY,
+            confidence=ConfidenceLevel.MEDIUM,
+            rationale="Extra unlabeled signal",
+        ),
+    ]
+    res = score_benchmark_blackbox(
+        expected,
+        neg_controls,
+        signals=signals,
+        ep_by_id={"a" * 12: ep_safe, "b" * 12: ep_extra},
+    )
+    assert res["tp"] == 0
+    assert res["hard_negative_fp"] == 1
+    assert res["trivial_negative_fp"] == 0
+    assert res["unlabeled_extra_findings"] == 1
+    assert res["precision"] == 0.0
+
+
+def test_score_m3_confirmed_and_plan2_checklist() -> None:
+    m3_expected = [
+        {
+            "id": "M3-1",
+            "method": "GET",
+            "path_contains": "/rest/products/search",
+            "category": "SQL_INJECTION",
+        },
+        {
+            "id": "M3-2",
+            "method": "GET",
+            "path_contains": "/api/admin",
+            "category": "BROKEN_ACCESS_CONTROL",
+        },
+    ]
+    m3_observed = [
+        {
+            "method": "GET",
+            "path": "/rest/products/search",
+            "category": "SQL_INJECTION",
+            "confirmed": True,
+        }
+    ]
+    m3_score = score_m3_confirmed(m3_expected, m3_observed)
+    assert m3_score["tp"] == 1
+    assert m3_score["fn"] == 1
+    assert m3_score["precision"] == 1.0
+    assert m3_score["recall"] == 0.5
+
+    report = build_predeploy_report(
+        target_url="https://app.test",
+        secret_findings=[
+            SecretFindingRecord(
+                secret_id="SEC-1",
+                detector_id="stripe_secret_key",
+                file_path="src/pay.py",
+                line=5,
+                masked_preview="sk_l****1234",
+                entropy=4.2,
+                severity="CRITICAL",
+            )
+        ],
+        misconfig_findings=[
+            MisconfigAuditRecord(
+                audit_id="MIS-1",
+                category="DEBUG_MODE_ENABLED",
+                severity="HIGH",
+                source="STATIC_CONFIG",
+                title="Debug enabled",
+                target_or_file="src/settings.py",
+                line=1,
+                is_deploy_blocker=True,
+            )
+        ],
+    )
+    p2_score = score_plan2_checklist(
+        expected_categories=["SECRETS", "DEBUG_MODE_ENABLED", "EXPOSED_ENV_FILE"],
+        report=report,
+    )
+    assert p2_score["tp"] == 2
+    assert p2_score["fn"] == 1
+    assert p2_score["recall"] == round(2 / 3, 4)
+
+
+def test_milestone_report_renders_na_for_none_precision_and_separates_fp_columns(
+    tmp_path: Path,
+) -> None:
+    pg_path = tmp_path / "pygoat_a05_eval.json"
+    pg_path.write_text(
+        json.dumps(
+            {
+                "display_name": "OWASP PyGoat",
+                "modes": {
+                    "whitebox": {
+                        "tp": 0,
+                        "fn": 5,
+                        "fp": 0,
+                        "hard_negative_fp": 0,
+                        "trivial_negative_fp": 0,
+                        "unlabeled_extra_findings": 3,
+                        "precision": None,
+                        "recall": 0.0,
+                        "total_a05_findings": 3,
+                        "cve_count": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    md = build_milestone_summary_markdown({"pygoat": pg_path})
+    assert "N/A" in md
+    assert "Hard-Neg FP" in md
+    assert "Extra Findings" in md
+
+
+def test_docker_compose_has_no_latest_tags() -> None:
+    compose_lines = (
+        Path(__file__).resolve().parents[1]
+        / "test-targets"
+        / "benchmarks"
+        / "docker-compose.yml"
+    ).read_text(encoding="utf-8").splitlines()
+    active_lines = [ln for ln in compose_lines if not ln.strip().startswith("#")]
+    assert not any(":latest" in ln for ln in active_lines)
