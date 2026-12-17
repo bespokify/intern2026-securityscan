@@ -7,13 +7,23 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
 from websecuritycheck.policy.redaction import redact_text, redact_url
+from websecuritycheck.results.unified import (
+    UnifiedFinding,
+    map_auth_guard_to_unified,
+    map_config_to_unified,
+    map_confirmed_to_unified,
+    map_misconfig_to_unified,
+    map_potential_to_unified,
+    map_secret_to_unified,
+    sort_unified_findings,
+)
 
 
 class ConfirmedFinding(StrictModel):
@@ -67,10 +77,11 @@ class DeployGatePolicy(StrictModel):
 class PreDeployScanReport(StrictModel):
     """Unified Pre-Deploy AI Security Scanner output contract."""
 
-    schema_version: str = "1.1.0"
+    schema_version: str = "2.0.0"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     target_url: str = Field(min_length=1)
     mode: str = Field(default="HYBRID")
+    findings: tuple[UnifiedFinding, ...] = ()
     confirmed_vulnerabilities: list[ConfirmedFinding] = Field(default_factory=list)
     potential_findings: list[PotentialFinding] = Field(default_factory=list)
     config_findings: list[ConfigFinding] = Field(default_factory=list)
@@ -80,6 +91,26 @@ class PreDeployScanReport(StrictModel):
     gate_policy: DeployGatePolicy = Field(default_factory=DeployGatePolicy)
     operational_errors: list[str] = Field(default_factory=list)
     requests_budget_used: int = Field(default=0, ge=0)
+    suppressed_count: int = Field(default=0, ge=0)
+    baseline_filtered_count: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _ensure_unified_findings(self) -> PreDeployScanReport:
+        if "findings" not in self.model_fields_set and not self.findings:
+            collected: list[UnifiedFinding] = []
+            collected.extend(map_confirmed_to_unified(c) for c in self.confirmed_vulnerabilities)
+            collected.extend(map_potential_to_unified(p) for p in self.potential_findings)
+            collected.extend(map_secret_to_unified(s) for s in self.secret_findings)
+            collected.extend(map_auth_guard_to_unified(a) for a in self.auth_guard_anomalies)
+            collected.extend(map_misconfig_to_unified(m) for m in self.misconfig_findings)
+            collected.extend(
+                map_config_to_unified(cfg, target_url=self.target_url)
+                for cfg in self.config_findings
+            )
+            object.__setattr__(self, "findings", sort_unified_findings(collected))
+        elif self.findings:
+            object.__setattr__(self, "findings", sort_unified_findings(self.findings))
+        return self
 
     def _has_blocking_findings(self) -> bool:
         policy = self.gate_policy
@@ -126,104 +157,59 @@ class PreDeployScanReport(StrictModel):
         return self.model_dump_json(indent=indent)
 
     def to_sarif(self) -> dict[str, Any]:
-        """Export confirmed vulnerabilities in SARIF 2.1.0 format."""
+        """Export UnifiedFindings in SARIF 2.1.0 format sorted CRITICAL -> INFO."""
         rules_by_id: dict[str, dict[str, Any]] = {}
         results: list[dict[str, Any]] = []
-        for item in self.confirmed_vulnerabilities:
-            rule_id = item.cwe or item.category
+        severity_to_level = {
+            "CRITICAL": "error",
+            "HIGH": "error",
+            "MEDIUM": "warning",
+            "LOW": "note",
+            "INFO": "note",
+        }
+        for item in self.findings:
+            rule_id = item.cwe_id or item.rule_id or item.category or "WEBSEC"
             if rule_id not in rules_by_id:
                 rules_by_id[rule_id] = {
                     "id": rule_id,
-                    "name": item.category,
-                    "shortDescription": {"text": f"Confirmed {item.category} ({rule_id})"},
-                }
-            loc: dict[str, Any] = {
-                "physicalLocation": {
-                    "artifactLocation": {
-                        "uri": item.file_path or redact_url(self.target_url),
+                    "name": item.category or rule_id,
+                    "shortDescription": {"text": item.title},
+                    "help": {"text": item.remediation},
+                    "properties": {
+                        "owasp_category": item.owasp_category,
+                        "cwe_id": item.cwe_id,
                     },
-                    **(
-                        {"region": {"startLine": item.line}}
-                        if item.line is not None
-                        else {}
-                    ),
                 }
+            artifact_uri = item.file_path or item.endpoint or redact_url(self.target_url)
+            phys_loc: dict[str, Any] = {
+                "artifactLocation": {"uri": artifact_uri},
+                **({"region": {"startLine": item.line}} if item.line is not None else {}),
             }
             results.append(
                 {
                     "ruleId": rule_id,
-                    "level": "error",
+                    "level": severity_to_level.get(item.severity, "warning"),
                     "message": {
                         "text": redact_text(
-                            f"[{item.category}] {item.endpoint}"
-                            + (f" param={item.parameter}" if item.parameter else "")
-                            + f" — {item.proof_summary}",
+                            f"[{item.severity}/{item.confidence}] {item.title} — "
+                            f"{item.evidence_excerpt}",
                             max_chars=500,
                         )
                     },
-                    "locations": [loc],
+                    "locations": [{"physicalLocation": phys_loc}],
+                    "partialFingerprints": {"websec/v1": item.finding_id},
                     "properties": {
                         "finding_id": item.finding_id,
-                        "endpoint": item.endpoint,
+                        "rule_id": item.rule_id,
+                        "owasp_category": item.owasp_category,
+                        "cwe_id": item.cwe_id,
+                        "severity": item.severity,
+                        "confidence": item.confidence,
+                        "source_layers": list(item.source_layers),
+                        "location": item.location,
                         "parameter": item.parameter,
-                        "refinement_applied": item.refinement_applied,
+                        "remediation": item.remediation,
                     },
-                }
-            )
-        for sec in self.secret_findings:
-            if sec.is_test_or_example_path:
-                continue
-            rule_id = f"SECRET:{sec.detector_id}"
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": sec.detector_id,
-                    "shortDescription": {"text": f"Potential leaked secret ({sec.detector_id})"},
-                }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": "error",
-                    "message": {
-                        "text": (
-                            f"[SECRET] {sec.detector_id} preview={sec.masked_preview} "
-                            f"(entropy={sec.entropy})"
-                        )
-                    },
-                    "locations": [
-                        {
-                            "physicalLocation": {
-                                "artifactLocation": {"uri": sec.file_path},
-                                "region": {"startLine": sec.line},
-                            }
-                        }
-                    ],
-                    "properties": {"secret_id": sec.secret_id},
-                }
-            )
-        for mis in self.misconfig_findings:
-            if not mis.is_deploy_blocker:
-                continue
-            rule_id = f"MISCONFIG:{mis.category}"
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": mis.category,
-                    "shortDescription": {"text": mis.title},
-                }
-            phys_loc: dict[str, Any] = {
-                "artifactLocation": {"uri": mis.target_or_file},
-                **({"region": {"startLine": mis.line}} if mis.line is not None else {}),
-            }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": "error",
-                    "message": {
-                        "text": redact_text(f"[{mis.category}] {mis.title}", max_chars=400)
-                    },
-                    "locations": [{"physicalLocation": phys_loc}],
-                    "properties": {"audit_id": mis.audit_id},
                 }
             )
         return {
@@ -247,107 +233,51 @@ class PreDeployScanReport(StrictModel):
         return json.dumps(self.to_sarif(), indent=indent)
 
     def to_html(self) -> str:
-        """Render a concise self-contained HTML pre-deploy report for developers."""
+        """Render a self-contained HTML security report from UnifiedFindings."""
         safe_target = html.escape(redact_url(self.target_url))
-        confirmed_rows = "".join(
+        sev_counts: dict[str, int] = {
+            lvl: sum(1 for f in self.findings if f.severity == lvl)
+            for lvl in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+        }
+        blocker_badge = ' <span class="blocker">Blocker</span>'
+        unified_rows = "".join(
             "<tr>"
-            f"<td><b>CONFIRMED</b></td>"
-            f"<td>{html.escape(item.category)} ({html.escape(item.cwe)})</td>"
-            f"<td><code>{html.escape(item.endpoint)}</code></td>"
-            f"<td><code>{html.escape(item.parameter or '-')}</code></td>"
-            f"<td><code>{html.escape(item.file_path or '-')}"
-            f"{f':{item.line}' if item.line else ''}</code></td>"
-            f"<td>{html.escape(redact_text(item.proof_summary, max_chars=240))}</td>"
+            f"<td><b>{html.escape(f.severity)}</b>"
+            f"{blocker_badge if f.is_deploy_blocker else ''}</td>"
+            f"<td>{html.escape(f.confidence)}</td>"
+            f"<td>{html.escape(f.owasp_category)}<br><code>{html.escape(f.cwe_id)}</code></td>"
+            f"<td><code>{html.escape(', '.join(f.source_layers))}</code></td>"
+            f"<td><b>{html.escape(f.title)}</b><br>"
+            f"<small>{html.escape(redact_text(f.evidence_excerpt, max_chars=240))}</small></td>"
+            f"<td><code>{html.escape(f.location)}</code></td>"
+            f"<td>{html.escape(f.remediation)}</td>"
             "</tr>"
-            for item in self.confirmed_vulnerabilities
-        )
-        potential_rows = "".join(
-            "<tr>"
-            f"<td>{html.escape(item.source)}</td>"
-            f"<td>{html.escape(item.category)} ({html.escape(item.confidence)})</td>"
-            f"<td><code>{html.escape(item.endpoint)}</code></td>"
-            f"<td><code>{html.escape(item.parameter or '-')}</code></td>"
-            f"<td>{html.escape(redact_text(item.rationale, max_chars=240))}</td>"
-            "</tr>"
-            for item in self.potential_findings
-        )
-        config_rows = "".join(
-            "<tr>"
-            f"<td>{html.escape(item.check)}</td>"
-            f"<td>{html.escape(item.severity)}</td>"
-            f"<td>{html.escape(item.title)}</td>"
-            f"<td>{html.escape(redact_text(item.detail, max_chars=240))}</td>"
-            "</tr>"
-            for item in self.config_findings
-        )
-        secret_rows = "".join(
-            "<tr>"
-            f"<td>{'Info (Test/Example)' if s.is_test_or_example_path else '<b>Blocker</b>'}</td>"
-            f"<td>{html.escape(s.detector_id)}</td>"
-            f"<td><code>{html.escape(s.file_path)}:{s.line}</code></td>"
-            f"<td><code>{html.escape(s.masked_preview)}</code></td>"
-            f"<td>{s.entropy}</td>"
-            "</tr>"
-            for s in self.secret_findings
-        )
-        auth_rows = "".join(
-            "<tr>"
-            f"<td>Warning</td>"
-            f"<td><code>{html.escape(a.method)} {html.escape(a.path)}</code></td>"
-            f"<td><code>{html.escape(a.file_path)}:{a.start_line}</code></td>"
-            f"<td>{html.escape(a.route_group_prefix)} ({a.route_group_auth_ratio:.0%})</td>"
-            "</tr>"
-            for a in self.auth_guard_anomalies
-        )
-        misconfig_rows = "".join(
-            "<tr>"
-            f"<td>{'<b>Blocker</b>' if m.is_deploy_blocker else 'Warning'}</td>"
-            f"<td>{html.escape(m.category)} ({html.escape(m.severity)})</td>"
-            f"<td><code>{html.escape(m.target_or_file)}"
-            f"{f':{m.line}' if m.line else ''}</code></td>"
-            f"<td>{html.escape(m.title)}</td>"
-            "</tr>"
-            for m in self.misconfig_findings
+            for f in self.findings
         )
         return (
             "<!doctype html><html><head><meta charset='utf-8'>"
-            "<title>Pre-Deploy Security Scan Report</title>"
+            "<title>WebSecuritySDK Scan Report</title>"
             "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}"
             "table{border-collapse:collapse;width:100%;margin-bottom:20px}"
-            "th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:14px}"
-            "th{background:#f5f5f5}code{background:#f3f4f6;padding:2px 4px}</style>"
-            f"</head><body><h1>Pre-Deploy Security Scan Report</h1>"
+            "th,td{border:1px solid #ddd;padding:8px;text-align:left;"
+            "font-size:14px;vertical-align:top}"
+            "th{background:#f5f5f5}code{background:#f3f4f6;padding:2px 4px}"
+            ".blocker{background:#fee2e2;color:#991b1b;padding:1px 6px;"
+            "border-radius:4px;font-size:12px}"
+            "</style>"
+            f"</head><body><h1>WebSecuritySDK Security Scan Report</h1>"
             f"<p><b>Target:</b> <code>{safe_target}</code> | "
-            f"<b>Gate:</b> <b>{self.gate_decision}</b> | "
-            f"<b>Exit Code:</b> {self.exit_code} | "
-            f"<b>Confirmed:</b> {len(self.confirmed_vulnerabilities)} | "
-            f"<b>Secrets:</b> {len(self.secret_findings)} | "
-            f"<b>Missing-Auth Anomalies:</b> {len(self.auth_guard_anomalies)} | "
-            f"<b>Misconfig:</b> {len(self.misconfig_findings)}</p>"
-            "<h2>Blocker — Confirmed Vulnerabilities</h2>"
-            "<table><thead><tr><th>Status</th><th>Category</th><th>Endpoint</th>"
-            "<th>Param</th><th>Source</th><th>Proof</th></tr></thead>"
-            f"<tbody>{confirmed_rows or '<tr><td colspan=6>None</td></tr>'}</tbody></table>"
-            "<h2>Secrets Leakage (Masked)</h2>"
-            "<table><thead><tr><th>Tier</th><th>Detector</th><th>Location</th>"
-            "<th>Masked Preview</th><th>Entropy</th></tr></thead>"
-            f"<tbody>{secret_rows or '<tr><td colspan=5>None</td></tr>'}</tbody></table>"
-            "<h2>App &amp; API Misconfiguration Audit</h2>"
-            "<table><thead><tr><th>Tier</th><th>Category</th><th>Target / File</th>"
-            "<th>Title</th></tr></thead>"
-            f"<tbody>{misconfig_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
-            "<h2>Warning — Missing-Auth Route Anomalies</h2>"
-            "<table><thead><tr><th>Tier</th><th>Route</th><th>Source</th>"
-            "<th>Group Auth Ratio</th></tr></thead>"
-            f"<tbody>{auth_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
-            "<h2>Warning — Potential Findings (Needs Review)</h2>"
-            "<table><thead><tr><th>Source</th><th>Category</th><th>Endpoint</th>"
-            "<th>Param</th><th>Rationale</th></tr></thead>"
-            f"<tbody>{potential_rows or '<tr><td colspan=5>None</td></tr>'}</tbody></table>"
-            "<h2>Info — Web Configuration Findings</h2>"
-            "<table><thead><tr><th>Check</th><th>Severity</th><th>Title</th>"
-            "<th>Detail</th></tr></thead>"
-            f"<tbody>{config_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
+            f"<b>Total Findings:</b> {len(self.findings)} "
+            f"(CRITICAL: {sev_counts['CRITICAL']}, HIGH: {sev_counts['HIGH']}, "
+            f"MEDIUM: {sev_counts['MEDIUM']}, LOW: {sev_counts['LOW']}, "
+            f"INFO: {sev_counts['INFO']}) | "
+            f"<b>Summary Gate:</b> <b>{self.gate_decision}</b> (exit={self.exit_code})</p>"
+            "<h2>Unified Security Findings</h2>"
+            "<table><thead><tr><th>Severity</th><th>Confidence</th><th>OWASP / CWE</th>"
+            "<th>Source Layers</th><th>Title &amp; Evidence</th><th>Location</th>"
+            "<th>Remediation</th></tr></thead>"
+            f"<tbody>{unified_rows or '<tr><td colspan=7>No findings detected.</td></tr>'}"
+            "</tbody></table>"
             "</body></html>"
         )
 
@@ -358,4 +288,5 @@ __all__ = [
     "DeployGatePolicy",
     "PotentialFinding",
     "PreDeployScanReport",
+    "UnifiedFinding",
 ]

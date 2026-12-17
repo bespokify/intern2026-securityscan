@@ -1,0 +1,542 @@
+"""Unified Security Scanner finding model and source-layer mappers (Stage 1)."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field
+
+from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
+from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
+from websecuritycheck.analysis.secrets.models import SecretFindingRecord
+from websecuritycheck.domain.models import StrictModel
+from websecuritycheck.policy.redaction import redact_text, redact_url
+
+if TYPE_CHECKING:
+    from websecuritycheck.results.predeploy import (
+        ConfigFinding,
+        ConfirmedFinding,
+        PotentialFinding,
+    )
+
+SeverityLevel = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+ConfidenceRank = Literal["CONFIRMED", "HIGH", "MEDIUM", "LOW"]
+
+SEVERITY_RANK: dict[str, int] = {
+    "CRITICAL": 0,
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 3,
+    "INFO": 4,
+}
+
+CONFIDENCE_RANK: dict[str, int] = {
+    "CONFIRMED": 0,
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 3,
+}
+
+_A05_CWE_MAP: dict[str, str] = {
+    "SQL_INJECTION": "CWE-89",
+    "SQLI": "CWE-89",
+    "XSS": "CWE-79",
+    "REFLECTED_XSS": "CWE-79",
+    "DOM_XSS": "CWE-79",
+    "OS_COMMAND_INJECTION": "CWE-78",
+    "COMMAND_INJECTION": "CWE-78",
+    "CMDI": "CWE-78",
+    "CODE_INJECTION": "CWE-94",
+    "CRLF_INJECTION": "CWE-93",
+    "SSTI": "CWE-1336",
+    "NOSQL_INJECTION": "CWE-943",
+    "NOSQLI": "CWE-943",
+}
+
+_A05_REMEDIATION_MAP: dict[str, str] = {
+    "SQL_INJECTION": (
+        "Use parameterized queries / prepared statements instead of string concatenation."
+    ),
+    "XSS": (
+        "Apply context-aware output encoding and avoid injecting untrusted input into HTML/DOM."
+    ),
+    "OS_COMMAND_INJECTION": (
+        "Avoid invoking a shell with user input; use argv arrays "
+        "(e.g. subprocess.run([...], shell=False))."
+    ),
+    "CODE_INJECTION": (
+        "Never pass untrusted input to eval/exec/Function; use safe parsers or allowlists."
+    ),
+    "CRLF_INJECTION": (
+        "Strip CR (\\r) and LF (\\n) characters before setting HTTP response headers."
+    ),
+    "SSTI": (
+        "Pass user input as template context variables rather than rendering it as a template."
+    ),
+    "NOSQL_INJECTION": (
+        "Validate and cast input types (e.g. str) and reject MongoDB operator keys ($ne, $gt)."
+    ),
+}
+
+_MISCONFIG_CWE_MAP: dict[str, str] = {
+    "DEBUG_MODE_ENABLED": "CWE-489",
+    "JWT_WEAK_CONFIG": "CWE-347",
+    "JWT_HARDCODED_SECRET": "CWE-347",
+    "STACKTRACE_EXPOSED": "CWE-209",
+    "VERBOSE_ERROR": "CWE-209",
+    "INSECURE_SESSION_COOKIE": "CWE-614",
+    "CORS_WILDCARD_CREDENTIALS": "CWE-942",
+    "CORS_MISCONFIGURATION": "CWE-942",
+    "EXPOSED_ENV_FILE": "CWE-538",
+    "EXPOSED_GIT_DIR": "CWE-538",
+    "EXPOSED_API_DOCS": "CWE-538",
+    "GRAPHQL_INTROSPECTION_ENABLED": "CWE-538",
+}
+
+_MISCONFIG_REMEDIATION_MAP: dict[str, str] = {
+    "DEBUG_MODE_ENABLED": (
+        "Disable debug mode in production and default DEBUG env flags to False."
+    ),
+    "JWT_WEAK_CONFIG": (
+        "Enforce signature verification with an explicit strong algorithm (HS256/RS256) "
+        "and an env-loaded secret."
+    ),
+    "JWT_HARDCODED_SECRET": "Move JWT signing secrets to environment variables / secret manager.",
+    "STACKTRACE_EXPOSED": (
+        "Return generic error responses to clients and log stack traces server-side only."
+    ),
+    "INSECURE_SESSION_COOKIE": (
+        "Set HttpOnly=True, Secure=True, and SameSite=Lax/Strict on session cookies."
+    ),
+    "CORS_WILDCARD_CREDENTIALS": (
+        "Restrict Access-Control-Allow-Origin to an explicit allowlist when credentials are on."
+    ),
+    "EXPOSED_ENV_FILE": (
+        "Block access to dotfiles (/.env*) in web server config and rotate exposed credentials."
+    ),
+    "EXPOSED_GIT_DIR": "Deny HTTP access to /.git/ in reverse proxy / web server configuration.",
+    "EXPOSED_API_DOCS": "Disable or protect Swagger/OpenAPI documentation endpoints in production.",
+    "GRAPHQL_INTROSPECTION_ENABLED": "Disable GraphQL introspection in production environments.",
+}
+
+_SENSITIVE_AUTH_PATH_TOKENS: tuple[str, ...] = (
+    "/admin",
+    "/billing",
+    "/export",
+    "/internal",
+    "/payment",
+    "/roles",
+    "/permissions",
+    "/users",
+    "/config",
+    "/settings",
+)
+
+_HTTP_METHOD_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.+)$", re.IGNORECASE)
+
+
+def normalize_severity(value: str | None, default: SeverityLevel = "MEDIUM") -> SeverityLevel:
+    raw = (value or "").strip().upper()
+    if raw in SEVERITY_RANK:
+        return raw  # type: ignore[return-value]
+    return default
+
+
+def normalize_confidence(value: str | None, default: ConfidenceRank = "MEDIUM") -> ConfidenceRank:
+    raw = (value or "").strip().upper()
+    if raw in CONFIDENCE_RANK:
+        return raw  # type: ignore[return-value]
+    return default
+
+
+def normalize_endpoint_parts(endpoint: str | None) -> tuple[str, str]:
+    """Extract canonical (METHOD, PATH) from an endpoint string or URL."""
+    if not endpoint:
+        return ("", "")
+    text = endpoint.strip()
+    match = _HTTP_METHOD_RE.match(text)
+    if match:
+        method = match.group(1).upper()
+        target = match.group(2).strip()
+    else:
+        method = ""
+        target = text
+    if "://" in target:
+        parsed = urlsplit(target)
+        path = parsed.path or "/"
+    else:
+        path = target.split("?", 1)[0]
+    path = "/" + path.strip("/") if path.strip("/") else "/"
+    return (method, path.casefold())
+
+
+def normalize_category(category: str | None) -> str:
+    raw = (category or "UNKNOWN").strip().upper().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "SQLI": "SQL_INJECTION",
+        "REFLECTED_XSS": "XSS",
+        "DOM_XSS": "XSS",
+        "COMMAND_INJECTION": "OS_COMMAND_INJECTION",
+        "CMDI": "OS_COMMAND_INJECTION",
+        "NOSQLI": "NOSQL_INJECTION",
+    }
+    return aliases.get(raw, raw)
+
+
+def compute_finding_id(
+    *,
+    category: str,
+    location_key: str,
+    parameter: str | None = None,
+    rule_id: str | None = None,
+) -> str:
+    """Compute a deterministic, baseline-stable fingerprint (``UF-<12 hex>``)."""
+    canonical = "|".join(
+        [
+            normalize_category(category),
+            (rule_id or "").strip().upper(),
+            location_key.strip().casefold(),
+            (parameter or "").strip().casefold(),
+        ]
+    )
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+    return f"UF-{digest}"
+
+
+class UnifiedFinding(StrictModel):
+    """Single canonical security finding model across all WebSecuritySDK layers."""
+
+    finding_id: str = Field(min_length=1)
+    source_layers: tuple[str, ...] = Field(min_length=1)
+    owasp_category: str = Field(min_length=1)
+    cwe_id: str = Field(min_length=1)
+    severity: SeverityLevel = "MEDIUM"
+    confidence: ConfidenceRank = "MEDIUM"
+    title: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    evidence_excerpt: str = Field(default="", max_length=512)
+    remediation: str = Field(min_length=1)
+
+    # Structured metadata for dedup, filtering, baseline, and SARIF
+    rule_id: str = ""
+    category: str = ""
+    file_path: str | None = None
+    line: int | None = Field(default=None, ge=1)
+    endpoint: str | None = None
+    parameter: str | None = None
+    route_group_prefix: str | None = None
+    is_deploy_blocker: bool = False
+
+
+def _format_location(
+    *,
+    file_path: str | None = None,
+    line: int | None = None,
+    endpoint: str | None = None,
+) -> str:
+    file_part = f"{file_path}:{line}" if (file_path and line) else (file_path or "")
+    ep_part = redact_url(endpoint) if (endpoint and "://" in endpoint) else (endpoint or "")
+    if file_part and ep_part:
+        return f"{file_part} ({ep_part})"
+    return file_part or ep_part or "unknown"
+
+
+def is_sensitive_auth_path(path: str) -> bool:
+    lowered = path.casefold()
+    return any(tok in lowered for tok in _SENSITIVE_AUTH_PATH_TOKENS)
+
+
+def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
+    """Map an M3 proof-verified ConfirmedFinding into UnifiedFinding."""
+    cat = normalize_category(item.category)
+    is_unauth = item.source.upper() == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
+    if is_unauth:
+        source_layer = "AUTH_M3_UNAUTH"
+        owasp = "OWASP A01:2025 Broken Access Control"
+        cwe = "CWE-306"
+        remediation = (
+            "Enforce authentication middleware/dependencies on this endpoint and deny "
+            "unauthenticated or invalid-token requests with HTTP 401/403."
+        )
+        rule_id = "UNAUTH_ACCESS_CHECK"
+    else:
+        source_layer = "M3_CONFIRMED"
+        owasp = "OWASP A05:2025 Injection"
+        cwe = _A05_CWE_MAP.get(cat, item.cwe or "CWE-74")
+        remediation = _A05_REMEDIATION_MAP.get(
+            cat, "Validate, sanitize, and parameterize all untrusted inputs before reaching sinks."
+        )
+        rule_id = cat
+
+    method, norm_path = normalize_endpoint_parts(item.endpoint)
+    loc_key = f"{method}:{norm_path}" if norm_path else (item.file_path or item.endpoint)
+    location = _format_location(file_path=item.file_path, line=item.line, endpoint=item.endpoint)
+    param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category=cat,
+            location_key=loc_key,
+            parameter=item.parameter,
+            rule_id=rule_id,
+        ),
+        source_layers=(source_layer,),
+        owasp_category=owasp,
+        cwe_id=cwe,
+        severity=normalize_severity(item.severity, default="HIGH"),
+        confidence="CONFIRMED",
+        title=f"Confirmed {cat.replace('_', ' ').title()}{param_suffix}",
+        location=location,
+        evidence_excerpt=redact_text(item.proof_summary, max_chars=500),
+        remediation=remediation,
+        rule_id=rule_id,
+        category=cat,
+        file_path=item.file_path,
+        line=item.line,
+        endpoint=item.endpoint,
+        parameter=item.parameter,
+        is_deploy_blocker=True,
+    )
+
+
+def map_potential_to_unified(item: PotentialFinding) -> UnifiedFinding:
+    """Map an unverified Canary or M2 SAST PotentialFinding into UnifiedFinding."""
+    cat = normalize_category(item.category)
+    src_upper = item.source.upper()
+    if "CANARY" in src_upper:
+        layer = "CANARY"
+        conf = normalize_confidence(item.confidence, default="MEDIUM")
+        if CONFIDENCE_RANK[conf] < CONFIDENCE_RANK["MEDIUM"]:
+            conf = "MEDIUM"
+    elif "STATIC" in src_upper or "SAST" in src_upper or "M2" in src_upper:
+        layer = "M2_SAST"
+        conf = normalize_confidence(item.confidence, default="MEDIUM")
+        if CONFIDENCE_RANK[conf] < CONFIDENCE_RANK["MEDIUM"]:
+            conf = "MEDIUM"
+    else:
+        layer = src_upper or "POTENTIAL"
+        conf = normalize_confidence(item.confidence, default="LOW")
+
+    cwe = _A05_CWE_MAP.get(cat, "CWE-74")
+    method, norm_path = normalize_endpoint_parts(item.endpoint)
+    loc_key = f"{method}:{norm_path}" if norm_path else (item.file_path or item.endpoint)
+    location = _format_location(file_path=item.file_path, line=item.line, endpoint=item.endpoint)
+    param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category=cat,
+            location_key=loc_key,
+            parameter=item.parameter,
+            rule_id=cat,
+        ),
+        source_layers=(layer,),
+        owasp_category="OWASP A05:2025 Injection",
+        cwe_id=cwe,
+        severity="MEDIUM",
+        confidence=conf,
+        title=f"Potential {cat.replace('_', ' ').title()}{param_suffix}",
+        location=location,
+        evidence_excerpt=redact_text(item.rationale, max_chars=500),
+        remediation=_A05_REMEDIATION_MAP.get(
+            cat, "Review dataflow from untrusted input to sink and apply parameterized APIs."
+        ),
+        rule_id=cat,
+        category=cat,
+        file_path=item.file_path,
+        line=item.line,
+        endpoint=item.endpoint,
+        parameter=item.parameter,
+        is_deploy_blocker=False,
+    )
+
+
+def map_secret_to_unified(item: SecretFindingRecord) -> UnifiedFinding:
+    """Map a hard-masked SecretFindingRecord into UnifiedFinding."""
+    if item.is_test_or_example_path:
+        severity: SeverityLevel = "INFO"
+        confidence: ConfidenceRank = "LOW"
+        blocker = False
+        title = f"Test/Example Secret Pattern ({item.detector_id})"
+    else:
+        severity = normalize_severity(item.severity, default="HIGH")
+        confidence = "HIGH"
+        blocker = True
+        title = f"Hardcoded Secret Detected ({item.detector_id})"
+
+    location = f"{item.file_path}:{item.line}"
+    evidence = f"preview={item.masked_preview} (entropy={item.entropy})"
+    rule_id = f"SECRET:{item.detector_id}"
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category="SECRETS",
+            location_key=location,
+            rule_id=rule_id,
+        ),
+        source_layers=("SECRETS",),
+        owasp_category="OWASP A02:2025 Security Misconfiguration / Secrets",
+        cwe_id="CWE-798",
+        severity=severity,
+        confidence=confidence,
+        title=title,
+        location=location,
+        evidence_excerpt=evidence[:512],
+        remediation=(
+            "Remove the hardcoded credential from source control, load it from environment "
+            "variables or a secret manager, and rotate the exposed key immediately."
+        ),
+        rule_id=rule_id,
+        category="SECRETS",
+        file_path=item.file_path,
+        line=item.line,
+        is_deploy_blocker=blocker,
+    )
+
+
+def map_auth_guard_to_unified(item: AuthGuardSurfaceRecord) -> UnifiedFinding:
+    """Map a static AuthGuardSurfaceRecord anomaly into UnifiedFinding."""
+    sensitive = is_sensitive_auth_path(item.path)
+    severity: SeverityLevel = "HIGH" if sensitive else "MEDIUM"
+    confidence: ConfidenceRank = "MEDIUM" if sensitive else "LOW"
+    endpoint = f"{item.method.upper()} {item.path}"
+    location = _format_location(
+        file_path=item.file_path,
+        line=item.start_line,
+        endpoint=endpoint,
+    )
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category="MISSING_AUTH_GUARD",
+            location_key=f"{item.method.upper()}:{item.path.casefold()}",
+            rule_id="AUTH_GUARD_MISSING",
+        ),
+        source_layers=("AUTH_STATIC",),
+        owasp_category="OWASP A01:2025 Broken Access Control",
+        cwe_id="CWE-306",
+        severity=severity,
+        confidence=confidence,
+        title=f"Missing Auth Middleware on {endpoint}",
+        location=location,
+        evidence_excerpt=(
+            f"Route group `{item.route_group_prefix}` has "
+            f"{item.route_group_auth_ratio:.0%} authenticated sibling routes, "
+            f"but `{endpoint}` lacks auth middleware."
+        ),
+        remediation=(
+            "Attach the route group's authentication/authorization middleware or explicitly "
+            "mark the route as intentionally public."
+        ),
+        rule_id="AUTH_GUARD_MISSING",
+        category="MISSING_AUTH_GUARD",
+        file_path=item.file_path,
+        line=item.start_line,
+        endpoint=endpoint,
+        route_group_prefix=item.route_group_prefix,
+        is_deploy_blocker=False,
+    )
+
+
+def map_misconfig_to_unified(item: MisconfigAuditRecord) -> UnifiedFinding:
+    """Map a static or dynamic MisconfigAuditRecord into UnifiedFinding."""
+    cat = normalize_category(item.category)
+    is_dynamic = item.source == "DYNAMIC_PROBE"
+    layer = "MISCONFIG_DYNAMIC" if is_dynamic else "MISCONFIG_STATIC"
+    cwe = _MISCONFIG_CWE_MAP.get(cat, "CWE-16")
+    confidence: ConfidenceRank = "HIGH" if (is_dynamic or item.is_deploy_blocker) else "MEDIUM"
+
+    file_path = None if is_dynamic else item.target_or_file
+    endpoint = redact_url(item.target_or_file) if is_dynamic else None
+    location = _format_location(file_path=file_path, line=item.line, endpoint=endpoint)
+    evidence = redact_text(item.evidence_excerpt or item.detail or item.title, max_chars=500)
+
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category=cat,
+            location_key=location,
+            rule_id=cat,
+        ),
+        source_layers=(layer,),
+        owasp_category="OWASP A02:2025 Security Misconfiguration",
+        cwe_id=cwe,
+        severity=normalize_severity(item.severity, default="MEDIUM"),
+        confidence=confidence,
+        title=item.title,
+        location=location,
+        evidence_excerpt=evidence,
+        remediation=_MISCONFIG_REMEDIATION_MAP.get(
+            cat,
+            "Harden the application/server configuration according to OWASP security defaults.",
+        ),
+        rule_id=cat,
+        category=cat,
+        file_path=file_path,
+        line=item.line,
+        endpoint=endpoint,
+        is_deploy_blocker=item.is_deploy_blocker,
+    )
+
+
+def map_config_to_unified(item: ConfigFinding, *, target_url: str) -> UnifiedFinding:
+    """Map a passive ConfigFinding into UnifiedFinding."""
+    safe_target = redact_url(target_url)
+    rule_id = f"CONFIG:{item.check.upper()}"
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category="WEB_CONFIG",
+            location_key=f"{safe_target}|{item.check}|{item.title}",
+            rule_id=rule_id,
+        ),
+        source_layers=("CONFIG_PASSIVE",),
+        owasp_category="OWASP A02:2025 Security Misconfiguration",
+        cwe_id="CWE-16",
+        severity=normalize_severity(item.severity, default="LOW"),
+        confidence="MEDIUM",
+        title=item.title,
+        location=safe_target,
+        evidence_excerpt=redact_text(item.detail or item.title, max_chars=500),
+        remediation="Configure recommended HTTP security headers and TLS/cookie hardening.",
+        rule_id=rule_id,
+        category="WEB_CONFIG",
+        endpoint=safe_target,
+        is_deploy_blocker=False,
+    )
+
+
+def sort_unified_findings(findings: Iterable[UnifiedFinding]) -> tuple[UnifiedFinding, ...]:
+    """Sort UnifiedFindings deterministically from CRITICAL -> INFO, then highest confidence."""
+    return tuple(
+        sorted(
+            findings,
+            key=lambda f: (
+                SEVERITY_RANK.get(f.severity, 99),
+                CONFIDENCE_RANK.get(f.confidence, 99),
+                f.cwe_id,
+                f.location,
+                f.finding_id,
+            ),
+        )
+    )
+
+
+__all__ = [
+    "CONFIDENCE_RANK",
+    "SEVERITY_RANK",
+    "ConfidenceRank",
+    "SeverityLevel",
+    "UnifiedFinding",
+    "compute_finding_id",
+    "is_sensitive_auth_path",
+    "map_auth_guard_to_unified",
+    "map_config_to_unified",
+    "map_confirmed_to_unified",
+    "map_misconfig_to_unified",
+    "map_potential_to_unified",
+    "map_secret_to_unified",
+    "normalize_category",
+    "normalize_confidence",
+    "normalize_endpoint_parts",
+    "normalize_severity",
+    "sort_unified_findings",
+]
