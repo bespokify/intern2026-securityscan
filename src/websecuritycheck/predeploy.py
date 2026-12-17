@@ -262,6 +262,7 @@ async def run_predeploy_sdk_checklist(
     source_dir: str | Path | None = None,
     authorized_scope: Sequence[str] | None = None,
     auth_headers: Mapping[str, str] | None = None,
+    auth_config_path: str | Path | None = None,
     gate_policy: DeployGatePolicy | None = None,
     timeout_seconds: float = 10.0,
     transport: Any = None,
@@ -280,6 +281,29 @@ async def run_predeploy_sdk_checklist(
     endpoint_lookup: dict[str, str] = {}
     baseline_ids: frozenset[str] | None = None
     valid_source: Path | None = None
+    effective_headers: dict[str, str] = dict(auth_headers or {})
+
+    if auth_config_path is not None:
+        from .recon.auth_bootstrap import AuthBootstrapError, AuthSessionManager, load_auth_config
+
+        try:
+            auth_cfg = load_auth_config(auth_config_path)
+            auth_mgr = AuthSessionManager(
+                auth_cfg,
+                target_url=target_url,
+                authorized_scope=scope,
+                transport=transport,
+            )
+            bootstrapped = await auth_mgr.bootstrap()
+            effective_headers = {**bootstrapped.headers, **effective_headers}
+        except AuthBootstrapError as exc:
+            op_errors.append(f"Auth bootstrap failed: {exc}")
+            return build_predeploy_report(
+                target_url=target_url,
+                mode="WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST",
+                gate_policy=gate_policy,
+                operational_errors=op_errors,
+            )
 
     if baseline_path is not None:
         try:
@@ -303,7 +327,7 @@ async def run_predeploy_sdk_checklist(
         dyn_misconfigs = await run_misconfig_probes(
             target_url,
             authorized_scope=scope,
-            headers=auth_headers,
+            headers=effective_headers or None,
             timeout_seconds=timeout_seconds,
             transport=transport,
         )
@@ -317,7 +341,7 @@ async def run_predeploy_sdk_checklist(
             canary_result, raw_lookup = await runner(
                 target_url,
                 authorized_scope=scope,
-                auth_headers=dict(auth_headers) if auth_headers else None,
+                auth_headers=effective_headers or None,
                 timeout_seconds=timeout_seconds,
             )
             endpoint_lookup = dict(raw_lookup)

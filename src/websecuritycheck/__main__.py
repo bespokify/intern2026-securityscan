@@ -102,6 +102,7 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
             source_dir=args.source or None,
             authorized_scope=args.scope or None,
             auth_headers=_parse_headers(args.header) or None,
+            auth_config_path=args.auth_config or None,
             with_canary=bool(args.with_canary),
             baseline_path=args.baseline or None,
         )
@@ -205,6 +206,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="URL",
         help="authorized scope entry; repeatable (default: --target)",
+    )
+    predeploy.add_argument(
+        "--auth-config",
+        dest="auth_config",
+        help="path to auth.yaml for automated login (json_api, html_form, storage_state)",
     )
     predeploy.add_argument(
         "--with-canary",
