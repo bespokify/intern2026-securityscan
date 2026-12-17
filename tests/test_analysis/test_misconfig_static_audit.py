@@ -172,3 +172,83 @@ def test_static_misconfig_cookie_context_avoids_smtp_redis_proxy_false_positives
     cookie_lines = {r.line for r in cookie_recs if r.target_or_file == "src/cookies.js"}
     assert 3 in cookie_lines
     assert 5 in cookie_lines
+
+
+def test_stage2_review_important_1_js_jwt_multi_field_payload_and_safe_fallback(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "jwt_cases.js").write_text(
+        # Safe: fallback is in 1st arg (payload), 2nd arg is env var -> MUST NOT fire
+        'const safe = jwt.sign({ id: user.id, role: user.role || "guest" }, '
+        "process.env.JWT_SECRET);\n"
+        # Vulnerable: multi-field payload + hardcoded secret in 2nd arg
+        'const vuln1 = jwt.sign({ id: u.id, role: u.role }, "hardcoded-jwt-secret");\n'
+        # Vulnerable: multi-line + multi-field payload + fallback secret in 2nd arg
+        "const vuln2 = jwt.sign(\n"
+        "  { id: u.id, email: u.email, role: u.role },\n"
+        '  process.env.JWT_SECRET || "secret123"\n'
+        ");\n",
+        encoding="utf-8",
+    )
+
+    records = scan_repository_misconfigurations(tmp_path)
+    jwt_recs = [r for r in records if r.category == "JWT_WEAK_CONFIG"]
+    assert len(jwt_recs) == 2
+    lines = {r.line for r in jwt_recs}
+    assert 1 not in lines
+    assert 2 in lines
+    assert any(ln in {3, 5} for ln in lines)
+    for r in jwt_recs:
+        assert "hardcoded-jwt-secret" not in r.evidence_excerpt
+        assert "secret123" not in r.evidence_excerpt
+
+
+def test_stage2_review_important_2_js_cookie_paren_drift_and_block_comments(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "drift.js").write_text(
+        'res.cookie("a", "b", { name: "app(", httpOnly: true, secure: true }); '
+        "mailer.createTransport({\n"
+        "  secure: false,\n"
+        "});\n"
+        "/*\n"
+        "res.cookie('x', 'y', { secure: false });\n"
+        "*/\n"
+        'res.cookie("sid", tok, {\n'
+        "  // dev :)\n"
+        "  secure: false,\n"
+        "});\n",
+        encoding="utf-8",
+    )
+
+    records = scan_repository_misconfigurations(tmp_path)
+    cookie_recs = [r for r in records if r.category == "INSECURE_SESSION_COOKIE"]
+    # Only line 9 (real res.cookie secure: false after // dev :)) should fire;
+    # line 2 (nodemailer) and line 5 (block comment) must NOT fire!
+    assert [r.line for r in cookie_recs] == [9]
+
+
+def test_stage2_review_important_3_yaml_block_scalar_and_examples_dir_skipped(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "ci.yaml").write_text(
+        "notes: |\n"
+        "  debug: true\n"
+        "server:\n"
+        "  debug: false\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "config" / "quoted.yaml").write_text(
+        'server:\n  "debug": true\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "examples").mkdir()
+    (tmp_path / "examples" / "demo.yaml").write_text("debug: true\n", encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("debug: true\n", encoding="utf-8")
+
+    records = scan_repository_misconfigurations(tmp_path)
+    debug_files = [r.target_or_file for r in records if r.category == "DEBUG_MODE_ENABLED"]
+    assert debug_files == ["config/quoted.yaml"]

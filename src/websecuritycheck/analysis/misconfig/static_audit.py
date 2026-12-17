@@ -8,15 +8,19 @@ import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
 from websecuritycheck.policy.redaction import redact_text
 
 from .models import MisconfigAuditRecord
 
+_MAX_FILE_BYTES = 512_000
 _TEST_DIR_NAMES = frozenset({"tests", "test", "__tests__", "fixtures", "mocks"})
+_EXAMPLE_DIR_NAMES = frozenset({"examples", "example", "samples", "sample", "templates"})
 _JS_SUFFIXES = frozenset({".js", ".ts", ".mjs", ".cjs", ".jsx", ".tsx"})
 _YAML_SUFFIXES = frozenset({".yml", ".yaml"})
-_SKIPPED_JSON_NAMES = frozenset(
+_SKIPPED_CONFIG_NAMES = frozenset(
     {
         "package.json",
         "package-lock.json",
@@ -24,6 +28,7 @@ _SKIPPED_JSON_NAMES = frozenset(
         "jsconfig.json",
         "composer.json",
         "composer.lock",
+        "pnpm-lock.yaml",
         "pnpm-lock.json",
         "yarn.lock",
     }
@@ -35,18 +40,16 @@ _ASYMMETRIC_JWT_PREFIXES = ("RS", "PS", "ES", "ED")
 _JS_STACKTRACE_RE = re.compile(
     r"""\b(?:res|response)\b[^;\n]*(?:\.send|\.json)\s*\([^;\n]*\berr(?:or)?\.stack\b"""
 )
-_JS_HARDCODED_JWT_RE = re.compile(
-    r"""\bjwt\.(?:sign|verify)\s*\([^,\n]+,\s*['"`]([^'"`\n]{6,})['"`]"""
-)
-_JS_JWT_FALLBACK_RE = re.compile(
-    r"""\bjwt\.(?:sign|verify)\s*\([^,\n]+,\s*"""
-    r"""[^,\n]*(?:\|\||\?\?)\s*['"`]([^'"`\n]{4,})['"`]"""
-)
+_JS_JWT_CALL_RE = re.compile(r"""\bjwt\.(?:sign|verify)\s*\(""")
+_JS_PURE_STRING_RE = re.compile(r"""^\s*(['"`])([^'"`\n]{6,})\1\s*$""")
+_JS_FALLBACK_LITERAL_RE = re.compile(r"""(?:\|\||\?\?)\s*(['"`])([^'"`\n]{4,})\1\s*$""")
 _JS_INSECURE_COOKIE_RE = re.compile(r"""\bhttpOnly\s*:\s*false\b|\bsecure\s*:\s*false\b""")
 _JS_COOKIE_CALL_RE = re.compile(
     r"""(?:\b(?:res|response)\.cookie|\b(?:set_cookie|setCookie|cookieSession|expressSession|session))\s*\("""
 )
-_YAML_DEBUG_TRUE_RE = re.compile(r"""^\s*debug\s*:\s*true\s*(?:#.*)?$""", re.IGNORECASE)
+_YAML_DEBUG_LINE_RE = re.compile(
+    r"""^\s*(?:-\s*)?["']?debug["']?\s*:\s*true(?:\s|$)""", re.IGNORECASE
+)
 _JSON_DEBUG_LINE_RE = re.compile(r"""["']debug["']\s*:\s*true\b""", re.IGNORECASE)
 
 
@@ -61,7 +64,12 @@ def _is_test_file(rel: Path) -> bool:
 
 
 def _is_example_or_sample_config(rel: Path) -> bool:
-    name = rel.name.casefold()
+    parts = [p.casefold() for p in rel.parts]
+    if any(p in _EXAMPLE_DIR_NAMES for p in parts[:-1]):
+        return True
+    name = parts[-1] if parts else ""
+    if name in _SKIPPED_CONFIG_NAMES or (name.startswith("tsconfig.") and name.endswith(".json")):
+        return True
     return (
         ".example" in name
         or ".sample" in name
@@ -307,19 +315,123 @@ def _audit_python_file(
     return findings, seq
 
 
+def _strip_js_comments_preserve_newlines(text: str) -> str:
+    """Replace JS/TS // and /* */ comments with spaces while preserving strings and newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_quote: str | None = None
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in {"'", '"', "`"}:
+            in_quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    out.append("  ")
+                    i += 2
+                    break
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _iter_js_calls(
+    cleaned_text: str, call_re: re.Pattern[str]
+) -> list[tuple[int, int, list[tuple[str, int]]]]:
+    """Find balanced JS/TS call spans and top-level arguments with their start offsets."""
+    calls: list[tuple[int, int, list[tuple[str, int]]]] = []
+    n = len(cleaned_text)
+    for match in call_re.finditer(cleaned_text):
+        open_paren = match.end() - 1
+        i = open_paren + 1
+        paren_depth = 1
+        brace_depth = 0
+        bracket_depth = 0
+        in_quote: str | None = None
+        arg_start = i
+        args: list[tuple[str, int]] = []
+        close_paren = -1
+
+        while i < n:
+            ch = cleaned_text[i]
+            if in_quote is not None:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                i += 1
+                continue
+            if ch in {"'", '"', "`"}:
+                in_quote = ch
+            elif ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth -= 1
+                if paren_depth == 0:
+                    args.append((cleaned_text[arg_start:i], arg_start))
+                    close_paren = i
+                    break
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "," and paren_depth == 1 and brace_depth == 0 and bracket_depth == 0:
+                args.append((cleaned_text[arg_start:i], arg_start))
+                arg_start = i + 1
+            i += 1
+
+        if close_paren != -1:
+            calls.append((open_paren, close_paren, args))
+    return calls
+
+
 def _audit_js_file(
     rel_posix: str, text: str, seq_start: int
 ) -> tuple[list[MisconfigAuditRecord], int]:
     findings: list[MisconfigAuditRecord] = []
     seq = seq_start
-    lines = text.splitlines()
-    cookie_call_depth = 0
+    cleaned = _strip_js_comments_preserve_newlines(text)
+    raw_lines = text.splitlines()
 
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if stripped.startswith(("//", "/*", "*")):
-            continue
+    def _raw_line(lineno: int) -> str:
+        if 1 <= lineno <= len(raw_lines):
+            return raw_lines[lineno - 1].strip()
+        return ""
 
+    # 1. Stacktrace leak (line-based on comment-stripped text)
+    for idx, line in enumerate(cleaned.splitlines(), start=1):
         if _JS_STACKTRACE_RE.search(line):
             seq += 1
             findings.append(
@@ -332,18 +444,26 @@ def _audit_js_file(
                     detail="Returning stack traces leaks internal file paths and dependencies.",
                     target_or_file=rel_posix,
                     line=idx,
-                    evidence_excerpt=redact_text(stripped, max_chars=240),
+                    evidence_excerpt=redact_text(_raw_line(idx), max_chars=240),
                     is_deploy_blocker=False,
                 )
             )
 
-        m_jwt = _JS_HARDCODED_JWT_RE.search(line)
-        m_jwt_fb = _JS_JWT_FALLBACK_RE.search(line) if not m_jwt else None
-        if m_jwt or m_jwt_fb:
-            match = m_jwt or m_jwt_fb
+    # 2. JWT hardcoded / fallback secret in actual 2nd argument of jwt.sign/jwt.verify
+    for _open_pos, _close_pos, args in _iter_js_calls(cleaned, _JS_JWT_CALL_RE):
+        if len(args) < 2:
+            continue
+        secret_arg, secret_offset = args[1]
+        m_pure = _JS_PURE_STRING_RE.match(secret_arg)
+        m_fb = _JS_FALLBACK_LITERAL_RE.search(secret_arg) if not m_pure else None
+        if m_pure or m_fb:
+            match = m_pure or m_fb
             assert match is not None
-            raw_secret = match.group(1)
-            safe_line = stripped.replace(raw_secret, "[REDACTED_JWT_SECRET]")
+            raw_secret = match.group(2)
+            # Point line number to the non-whitespace start of the 2nd argument
+            ws_lead = len(secret_arg) - len(secret_arg.lstrip())
+            line_no = cleaned.count("\n", 0, secret_offset + ws_lead) + 1
+            safe_line = _raw_line(line_no).replace(raw_secret, "[REDACTED_JWT_SECRET]")
             seq += 1
             findings.append(
                 MisconfigAuditRecord(
@@ -353,22 +473,26 @@ def _audit_js_file(
                     source="STATIC_CONFIG",
                     title=(
                         "Hardcoded string secret passed to jwt.sign/jwt.verify"
-                        if m_jwt
+                        if m_pure
                         else "Hardcoded fallback secret passed to jwt.sign/jwt.verify"
                     ),
                     detail="Hardcoded JWT signing secret enables token forgery if code leaks.",
                     target_or_file=rel_posix,
-                    line=idx,
+                    line=line_no,
                     evidence_excerpt=redact_text(safe_line, max_chars=240),
                     is_deploy_blocker=True,
                 )
             )
 
-        # Track whether we are inside a cookie/session call expression (single- or multi-line)
-        starts_cookie_call = bool(_JS_COOKIE_CALL_RE.search(line))
-        in_cookie_call = starts_cookie_call or cookie_call_depth > 0
-
-        if in_cookie_call and _JS_INSECURE_COOKIE_RE.search(line):
+    # 3. Insecure session/cookie options strictly inside balanced cookie/session call spans
+    seen_cookie_lines: set[int] = set()
+    for open_pos, close_pos, _args in _iter_js_calls(cleaned, _JS_COOKIE_CALL_RE):
+        call_slice = cleaned[open_pos : close_pos + 1]
+        for m_opt in _JS_INSECURE_COOKIE_RE.finditer(call_slice):
+            line_no = cleaned.count("\n", 0, open_pos + m_opt.start()) + 1
+            if line_no in seen_cookie_lines:
+                continue
+            seen_cookie_lines.add(line_no)
             seq += 1
             findings.append(
                 MisconfigAuditRecord(
@@ -379,25 +503,16 @@ def _audit_js_file(
                     title="Session or auth cookie explicitly disables httpOnly/secure",
                     detail="Cookies without httpOnly/secure are exposed to XSS or MITM.",
                     target_or_file=rel_posix,
-                    line=idx,
-                    evidence_excerpt=redact_text(stripped, max_chars=240),
+                    line=line_no,
+                    evidence_excerpt=redact_text(_raw_line(line_no), max_chars=240),
                     is_deploy_blocker=False,
                 )
             )
 
-        if starts_cookie_call:
-            # Count net open parens from the start of the cookie/session call
-            m_call = _JS_COOKIE_CALL_RE.search(line)
-            if m_call is not None:
-                tail = line[m_call.start() :]
-                cookie_call_depth = max(0, tail.count("(") - tail.count(")"))
-        elif cookie_call_depth > 0:
-            cookie_call_depth = max(0, cookie_call_depth + line.count("(") - line.count(")"))
-
     return findings, seq
 
 
-def _json_has_debug_true(obj: Any) -> bool:
+def _mapping_has_debug_true(obj: Any) -> bool:
     if isinstance(obj, dict):
         for k, v in obj.items():
             if isinstance(k, str) and k.casefold() in {
@@ -408,10 +523,10 @@ def _json_has_debug_true(obj: Any) -> bool:
                 continue
             if isinstance(k, str) and k.casefold() == "debug" and v is True:
                 return True
-            if _json_has_debug_true(v):
+            if _mapping_has_debug_true(v):
                 return True
     elif isinstance(obj, list):
-        return any(_json_has_debug_true(item) for item in obj)
+        return any(_mapping_has_debug_true(item) for item in obj)
     return False
 
 
@@ -420,26 +535,39 @@ def _audit_yaml_file(
 ) -> tuple[list[MisconfigAuditRecord], int]:
     findings: list[MisconfigAuditRecord] = []
     seq = seq_start
+    try:
+        parsed = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return findings, seq
+    if not _mapping_has_debug_true(parsed):
+        return findings, seq
+
+    line_no = 1
+    excerpt = "debug: true"
     for idx, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if _YAML_DEBUG_TRUE_RE.match(line):
-            seq += 1
-            findings.append(
-                MisconfigAuditRecord(
-                    audit_id=f"MIS-{seq:03d}",
-                    category="DEBUG_MODE_ENABLED",
-                    severity="MEDIUM",
-                    source="STATIC_CONFIG",
-                    title="YAML configuration enables debug: true",
-                    detail="Debug mode enabled in configuration exposes internal diagnostics.",
-                    target_or_file=rel_posix,
-                    line=idx,
-                    evidence_excerpt=redact_text(stripped, max_chars=240),
-                    is_deploy_blocker=False,
-                )
-            )
+        if _YAML_DEBUG_LINE_RE.match(line):
+            line_no = idx
+            excerpt = stripped
+            break
+
+    seq += 1
+    findings.append(
+        MisconfigAuditRecord(
+            audit_id=f"MIS-{seq:03d}",
+            category="DEBUG_MODE_ENABLED",
+            severity="MEDIUM",
+            source="STATIC_CONFIG",
+            title="YAML configuration enables debug: true",
+            detail="Debug mode enabled in configuration exposes internal diagnostics.",
+            target_or_file=rel_posix,
+            line=line_no,
+            evidence_excerpt=redact_text(excerpt, max_chars=240),
+            is_deploy_blocker=False,
+        )
+    )
     return findings, seq
 
 
@@ -452,7 +580,7 @@ def _audit_json_file(
         parsed = json.loads(text)
     except json.JSONDecodeError:
         return findings, seq
-    if not _json_has_debug_true(parsed):
+    if not _mapping_has_debug_true(parsed):
         return findings, seq
 
     line_no = 1
@@ -501,12 +629,14 @@ def scan_repository_misconfigurations(repo_root: str | Path) -> tuple[MisconfigA
         suffix = fpath.suffix.lower()
         is_code = suffix == ".py" or suffix in _JS_SUFFIXES
         is_yaml = suffix in _YAML_SUFFIXES
-        is_json = suffix == ".json" and fpath.name.casefold() not in _SKIPPED_JSON_NAMES
+        is_json = suffix == ".json"
         if not (is_code or is_yaml or is_json):
             continue
         if (is_yaml or is_json) and _is_example_or_sample_config(rel):
             continue
         try:
+            if fpath.stat().st_size > _MAX_FILE_BYTES:
+                continue
             text = fpath.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
