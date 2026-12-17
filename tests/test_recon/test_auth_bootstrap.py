@@ -208,3 +208,134 @@ def test_cli_predeploy_parses_auth_config_flag() -> None:
         ["predeploy", "--target", "http://127.0.0.1:3000", "--auth-config", "auth.yaml"]
     )
     assert parsed.auth_config == "auth.yaml"
+
+
+def test_critical_2_validation_error_never_leaks_expanded_env_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SUPER_SECRET_PW", "MyUltraSecretPassword9876")
+    # Invalid config (missing login_url for json_api)
+    bad_cfg = tmp_path / "missing-url.yaml"
+    bad_cfg.write_text(
+        "mode: json_api\n"
+        "payload:\n"
+        "  email: admin@app.test\n"
+        "  password: ${SUPER_SECRET_PW}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AuthBootstrapError) as exc_info:
+        load_auth_config(bad_cfg)
+    assert "MyUltraSecretPassword9876" not in str(exc_info.value)
+
+
+def test_important_4_storage_state_enforces_exact_origin_secure_and_expiry(
+    tmp_path: Path,
+) -> None:
+    state_file = tmp_path / "state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {
+                        "name": "ok_cookie",
+                        "value": "valid",
+                        "domain": "sub.app.test",
+                        "path": "/",
+                        "secure": False,
+                        "expires": -1,
+                    },
+                    {
+                        "name": "secure_only",
+                        "value": "https_only",
+                        "domain": "sub.app.test",
+                        "path": "/",
+                        "secure": True,
+                        "expires": -1,
+                    },
+                    {
+                        "name": "expired_cookie",
+                        "value": "old",
+                        "domain": "sub.app.test",
+                        "path": "/",
+                        "secure": False,
+                        "expires": 1000,
+                    },
+                ],
+                "origins": [
+                    {
+                        "origin": "https://app.test:8443",
+                        "localStorage": [{"name": "token", "value": "wrong_origin_tok"}],
+                    },
+                    {
+                        "origin": "http://sub.app.test:3000",
+                        "localStorage": [{"name": "token", "value": "exact_origin_tok"}],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_path = tmp_path / "spa.yaml"
+    cfg_path.write_text(
+        f"mode: storage_state\n"
+        f"storage_state_path: {state_file.as_posix()}\n"
+        f"local_storage_token_key: token\n",
+        encoding="utf-8",
+    )
+    cfg = load_auth_config(cfg_path)
+    mgr = AuthSessionManager(
+        cfg,
+        target_url="http://sub.app.test:3000",
+        authorized_scope=["http://sub.app.test:3000"],
+    )
+    res = asyncio.run(mgr.bootstrap())
+    assert res.headers["Cookie"] == "ok_cookie=valid"
+    assert "https_only" not in res.headers["Cookie"]
+    assert "old" not in res.headers["Cookie"]
+    assert res.headers["Authorization"] == "Bearer exact_origin_tok"
+
+
+def test_important_6_predeploy_canary_auto_relogins_once_on_auth_failure(tmp_path: Path) -> None:
+    from websecuritycheck.triage.models import CanaryRunResult, CanaryStopReason
+
+    cfg_path = tmp_path / "relogin.yaml"
+    cfg_path.write_text(
+        "mode: json_api\n"
+        "login_url: /login\n"
+        "payload:\n"
+        "  email: a@b.c\n"
+        "  password: pass\n",
+        encoding="utf-8",
+    )
+    login_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal login_count
+        if request.url.path == "/login" and request.method == "POST":
+            login_count += 1
+            return httpx.Response(200, json={"token": f"tok-{login_count}"})
+        return httpx.Response(404)
+
+    canary_calls: list[str] = []
+
+    async def flaky_canary_runner(target_url, *, authorized_scope, auth_headers=None, **kwargs):  # type: ignore[no-untyped-def]
+        auth = (auth_headers or {}).get("Authorization", "")
+        canary_calls.append(auth)
+        if len(canary_calls) == 1:
+            return CanaryRunResult(stop_reason=CanaryStopReason.AUTH_FAILURE), {}
+        return CanaryRunResult(stop_reason=CanaryStopReason.COMPLETED), {}
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://app.test",
+            authorized_scope=["https://app.test"],
+            auth_config_path=cfg_path,
+            with_canary=True,
+            canary_runner=flaky_canary_runner,
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert login_count == 2
+    assert canary_calls == ["Bearer tok-1", "Bearer tok-2"]
+    assert report.operational_errors == []
+    assert report.exit_code == 0

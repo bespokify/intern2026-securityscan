@@ -188,8 +188,13 @@ def is_navigable_link(
     path_lower = parsed.path.lower()
     if any(path_lower.endswith(suffix) for suffix in _STATIC_ASSET_SUFFIXES):
         return False
-    tokens = text_tokens(f"{parsed.path} {raw_href} {link_text}")
-    return not bool(tokens & _DESTRUCTIVE_LINK_TOKENS)
+    combined = f"{parsed.path} {raw_href} {link_text}"
+    tokens = text_tokens(combined)
+    norm_phrase_haystack = re.sub(r"[-_]+", " ", combined.casefold())
+    return not (
+        bool(tokens & _DESTRUCTIVE_LINK_TOKENS)
+        or any(phrase in norm_phrase_haystack for phrase in ("log out", "sign out"))
+    )
 
 
 def classify_interactive_element(element: dict[str, Any]) -> tuple[str, str]:
@@ -202,8 +207,9 @@ def classify_interactive_element(element: dict[str, Any]) -> tuple[str, str]:
         str(element.get(key) or "")
         for key in ("id", "name", "class_name", "text", "aria_label", "href", "form_action")
     ).casefold()
+    norm_haystack = re.sub(r"[-_]+", " ", haystack)
     tokens = text_tokens(haystack)
-    if (tokens & _DENY_TOKENS) or any(phrase in haystack for phrase in _DENY_PHRASES):
+    if (tokens & _DENY_TOKENS) or any(phrase in norm_haystack for phrase in _DENY_PHRASES):
         return "deny", "unsafe_interaction_skipped"
 
     if element.get("in_non_get_form"):

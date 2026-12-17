@@ -282,6 +282,7 @@ async def run_predeploy_sdk_checklist(
     baseline_ids: frozenset[str] | None = None
     valid_source: Path | None = None
     effective_headers: dict[str, str] = dict(auth_headers or {})
+    auth_mgr: Any = None
 
     if auth_config_path is not None:
         from .recon.auth_bootstrap import AuthBootstrapError, AuthSessionManager, load_auth_config
@@ -344,6 +345,18 @@ async def run_predeploy_sdk_checklist(
                 auth_headers=effective_headers or None,
                 timeout_seconds=timeout_seconds,
             )
+            if (
+                canary_result.stop_reason.value == "AUTH_FAILURE"
+                and auth_mgr is not None
+                and await auth_mgr.handle_auth_failure()
+            ):
+                effective_headers = {**auth_mgr.current_headers, **dict(auth_headers or {})}
+                canary_result, raw_lookup = await runner(
+                    target_url,
+                    authorized_scope=scope,
+                    auth_headers=effective_headers or None,
+                    timeout_seconds=timeout_seconds,
+                )
             endpoint_lookup = dict(raw_lookup)
             if canary_result.stop_reason.value in {
                 "AUTH_FAILURE",

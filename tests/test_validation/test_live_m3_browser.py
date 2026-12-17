@@ -50,14 +50,15 @@ def _build_browser_handoff(
     *,
     plan_id: str,
     url: str,
-    parameter: str = "name",
+    parameter: str = "q",
     auth_ref: str | None = None,
 ) -> dict[str, Any]:
-    tc1_args: dict[str, Any] = {"sample_count": 2, "timeout_seconds": 15}
-    tc2_args: dict[str, Any] = {"timeout_seconds": 30}
+    resolved_target: dict[str, Any] = {
+        "endpoint": {"url": url, "method": "GET"},
+        "input": {"parameter": parameter, "location": InputLocation.QUERY.value},
+    }
     if auth_ref:
-        tc1_args["auth_ref"] = auth_ref
-        tc2_args["auth_ref"] = auth_ref
+        resolved_target["auth_ref"] = auth_ref
     return {
         "schema_version": "0.1.0",
         "plan": {
@@ -72,7 +73,7 @@ def _build_browser_handoff(
                     "dependencies": [],
                     "stop_conditions": ["BASELINE_NOT_READY", "AUTH_FAILURE", "RATE_LIMITED"],
                     "max_requests": 2,
-                    "capability_arguments": tc1_args,
+                    "capability_arguments": {"sample_count": 2, "timeout_seconds": 15},
                 },
                 {
                     "test_case_id": "TC-002",
@@ -81,14 +82,11 @@ def _build_browser_handoff(
                     "dependencies": ["TC-001"],
                     "stop_conditions": ["VERIFIED_PROOF_FOUND", "CSP_BLOCKED"],
                     "max_requests": 1,
-                    "capability_arguments": tc2_args,
+                    "capability_arguments": {"timeout_seconds": 30},
                 },
             ],
         },
-        "resolved_target": {
-            "endpoint": {"url": url, "method": "GET"},
-            "input": {"parameter": parameter, "location": InputLocation.QUERY.value},
-        },
+        "resolved_target": resolved_target,
     }
 
 
@@ -134,8 +132,11 @@ async def test_browser_handoff_contract_offline_positive_and_negative() -> None:
             }
         }
 
+    seen_auth_headers: list[str] = []
+
     async def fake_verify_xss(target: str, param: str, **kwargs: Any) -> dict[str, Any]:
-        is_vuln = "/vuln/" in target
+        seen_auth_headers.append((kwargs.get("headers") or {}).get("Authorization", ""))
+        is_vuln = "/safe/" not in target
         return {
             "data": {
                 "js_execution_confirmed": is_vuln,
@@ -151,6 +152,10 @@ async def test_browser_handoff_contract_offline_positive_and_negative() -> None:
         }
 
     materializer = InMemoryRequestMaterializer()
+    materializer.register_auth(
+        "AUTH-TEST",
+        ResolvedAuthContext(headers={"Authorization": "Bearer lab-demo-token"}),
+    )
     executor = ValidationPlanExecutor(
         authorized_scope=[origin],
         policy=ExecutionPolicy(),
@@ -170,13 +175,24 @@ async def test_browser_handoff_contract_offline_positive_and_negative() -> None:
     )
 
     pos = await executor.execute_handoff(
-        _build_browser_handoff(plan_id="LIVE-BRW-POS", url=f"{origin}/v1/vuln/xss")
+        _build_browser_handoff(
+            plan_id="LIVE-BRW-POS",
+            url=f"{origin}/api/v1/search",
+            parameter="q",
+            auth_ref="AUTH-TEST",
+        )
     )
     assert pos.outcome == ValidationOutcome.CONFIRMED
     assert any(getattr(p, "matched_canary_token", False) and p.verified for p in pos.proofs)
+    assert seen_auth_headers and seen_auth_headers[0] == "Bearer lab-demo-token"
 
     neg = await executor.execute_handoff(
-        _build_browser_handoff(plan_id="LIVE-BRW-NEG", url=f"{origin}/v1/safe/xss")
+        _build_browser_handoff(
+            plan_id="LIVE-BRW-NEG",
+            url=f"{origin}/api/v1/safe/search",
+            parameter="q",
+            auth_ref="AUTH-TEST",
+        )
     )
     assert neg.outcome == ValidationOutcome.NOT_CONFIRMED
     assert not any(p.verified for p in neg.proofs)
@@ -189,8 +205,8 @@ async def test_live_m3_browser_interaction_confirms_xss_canary_on_express_lab() 
     executor, auth_ref = _build_live_executor(origin)
     handoff = _build_browser_handoff(
         plan_id="LIVE-BRW-001",
-        url=f"{origin}/v1/vuln/xss",
-        parameter="name",
+        url=f"{origin}/api/v1/search",
+        parameter="q",
         auth_ref=auth_ref,
     )
     result = await executor.execute_handoff(handoff)
@@ -205,8 +221,8 @@ async def test_live_m3_browser_interaction_negative_control_safe_xss() -> None:
     executor, auth_ref = _build_live_executor(origin)
     handoff = _build_browser_handoff(
         plan_id="LIVE-BRW-002",
-        url=f"{origin}/v1/safe/xss",
-        parameter="name",
+        url=f"{origin}/api/v1/safe/search",
+        parameter="q",
         auth_ref=auth_ref,
     )
     result = await executor.execute_handoff(handoff)

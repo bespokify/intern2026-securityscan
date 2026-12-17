@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,10 +14,10 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from websecuritycheck.domain.models import StrictModel
-from websecuritycheck.policy.redaction import redact_url
+from websecuritycheck.policy.redaction import redact_text, redact_url
 from websecuritycheck.policy.scope_guard import in_scope, normalize_scope
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -115,9 +116,17 @@ def _extract_json_path(data: Any, dot_path: str) -> str | None:
     return str(curr) if isinstance(curr, (str, int, float)) and str(curr).strip() else None
 
 
+def _origin_tuple(url: str) -> tuple[str, str, int]:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.casefold()
+    host = (parsed.hostname or "").rstrip(".").casefold()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
 def _cookie_domain_matches(cookie_domain: str, target_host: str) -> bool:
-    dom = cookie_domain.strip().lstrip(".").casefold()
-    host = target_host.strip().casefold()
+    dom = cookie_domain.strip().lstrip(".").rstrip(".").casefold()
+    host = target_host.strip().rstrip(".").casefold()
     if not dom or not host:
         return False
     return host == dom or host.endswith("." + dom)
@@ -132,14 +141,31 @@ def load_auth_config(config_path: str | Path) -> AuthBootstrapConfig:
         raw_text = path.read_text(encoding="utf-8")
         raw_data = yaml.safe_load(raw_text)
     except (OSError, yaml.YAMLError) as exc:
-        raise AuthBootstrapError(f"Failed to parse auth config {path}: {exc}") from exc
+        raise AuthBootstrapError(
+            f"Failed to parse auth config {path}: {redact_text(str(exc), max_chars=200)}"
+        ) from exc
     if not isinstance(raw_data, dict):
         raise AuthBootstrapError(f"Auth config {path} must be a YAML/JSON mapping")
-    expanded = _expand_env_vars(raw_data)
+    # Validate schema BEFORE expanding ${ENV_VAR} secrets so validation errors never leak them.
     try:
-        return AuthBootstrapConfig.model_validate(expanded)
+        unexpanded = AuthBootstrapConfig.model_validate(raw_data)
+    except ValidationError as exc:
+        summary = "; ".join(
+            f"{'.'.join(str(p) for p in err.get('loc', ()))}: {err.get('msg', 'invalid')}"
+            for err in exc.errors(include_input=False)
+        )
+        raise AuthBootstrapError(f"Invalid auth config {path}: {summary}") from None
     except Exception as exc:
-        raise AuthBootstrapError(f"Invalid auth config {path}: {exc}") from exc
+        raise AuthBootstrapError(
+            f"Invalid auth config {path}: {redact_text(str(exc), max_chars=200)}"
+        ) from None
+
+    return unexpanded.model_copy(
+        update={
+            "payload": _expand_env_vars(unexpanded.payload),
+            "form_fields": _expand_env_vars(unexpanded.form_fields),
+        }
+    )
 
 
 class AuthSessionManager:
@@ -222,21 +248,34 @@ class AuthSessionManager:
                 get_resp = await client.get(login_url)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
-                    f"HTML form login GET failed ({redact_url(login_url)}): {exc}"
+                    f"HTML form login GET failed ({redact_url(login_url)}): "
+                    f"{redact_text(str(exc), max_chars=200)}"
                 ) from exc
+            if get_resp.status_code >= 400:
+                raise AuthBootstrapError(
+                    f"HTML form login GET rejected with HTTP {get_resp.status_code} "
+                    f"at {redact_url(login_url)}"
+                )
 
             parser = _HiddenInputParser()
             parser.feed(get_resp.text or "")
+            parser.close()
             form_data = dict(self._config.form_fields)
+            cookie_map = {c.name: c.value for c in client.cookies.jar if c.value is not None}
             for csrf_name in self._config.csrf_field_names:
-                if csrf_name in parser.hidden_inputs and csrf_name not in form_data:
+                if csrf_name in form_data:
+                    continue
+                if csrf_name in parser.hidden_inputs:
                     form_data[csrf_name] = parser.hidden_inputs[csrf_name]
+                elif csrf_name in cookie_map:
+                    form_data[csrf_name] = cookie_map[csrf_name]
 
             try:
                 post_resp = await client.post(login_url, data=form_data)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
-                    f"HTML form login POST failed ({redact_url(login_url)}): {exc}"
+                    f"HTML form login POST failed ({redact_url(login_url)}): "
+                    f"{redact_text(str(exc), max_chars=200)}"
                 ) from exc
             if post_resp.status_code >= 400:
                 raise AuthBootstrapError(
@@ -244,7 +283,9 @@ class AuthSessionManager:
                     f"at {redact_url(login_url)}"
                 )
 
-            cookie_pairs = [f"{k}={v}" for k, v in client.cookies.items()]
+            cookie_pairs = [
+                f"{c.name}={c.value}" for c in client.cookies.jar if c.value is not None
+            ]
             if not cookie_pairs:
                 raise AuthBootstrapError(
                     f"HTML form login at {redact_url(login_url)} returned no session cookies"
@@ -263,7 +304,9 @@ class AuthSessionManager:
         if not isinstance(data, dict):
             raise AuthBootstrapError(f"storage_state {path} must be a JSON object")
 
-        target_host = urlsplit(self._target_url).hostname or ""
+        target_origin = _origin_tuple(self._target_url)
+        target_scheme, target_host, _target_port = target_origin
+        now = time.time()
         cookies = data.get("cookies") or []
         cookie_pairs: list[str] = []
         if isinstance(cookies, list):
@@ -273,6 +316,12 @@ class AuthSessionManager:
                 name = str(c.get("name") or "").strip()
                 value = str(c.get("value") or "")
                 domain = str(c.get("domain") or "")
+                is_secure = bool(c.get("secure", False))
+                expires = c.get("expires", -1)
+                if is_secure and target_scheme != "https":
+                    continue
+                if isinstance(expires, (int, float)) and expires > 0 and expires < now:
+                    continue
                 if name and _cookie_domain_matches(domain, target_host):
                     cookie_pairs.append(f"{name}={value}")
 
@@ -285,9 +334,7 @@ class AuthSessionManager:
                 if not isinstance(origin_entry, dict):
                     continue
                 origin_url = str(origin_entry.get("origin") or "")
-                if not _cookie_domain_matches(
-                    urlsplit(origin_url).hostname or "", target_host
-                ):
+                if _origin_tuple(origin_url) != target_origin:
                     continue
                 for ls in origin_entry.get("localStorage") or []:
                     if (

@@ -19,6 +19,8 @@ from mcp_servers.websec_tools.recon.browser_rules import (
     [
         "/logout",
         "/signout",
+        "/users/sign-out",
+        "/auth/log_out",
         "/api/users/1/delete",
         "/items/remove?id=5",
         "/account/reset",
@@ -30,6 +32,18 @@ def test_is_navigable_link_blocks_all_destructive_and_logout_paths(href: str) ->
     target = "http://127.0.0.1:9090"
     url = f"{target}{href}"
     assert is_navigable_link(url, href, target, []) is False
+
+
+def test_is_navigable_link_blocks_sign_out_phrase_in_link_text() -> None:
+    target = "http://127.0.0.1:9090"
+    assert (
+        is_navigable_link(f"{target}/exit", "/exit", target, [], link_text="Sign Out")
+        is False
+    )
+    assert (
+        is_navigable_link(f"{target}/exit", "/exit", target, [], link_text="Log Out")
+        is False
+    )
 
 
 def test_is_navigable_link_blocks_out_of_scope_origin_and_allows_safe_app_routes() -> None:
@@ -100,5 +114,14 @@ def test_explore_browser_enforces_max_interactions_per_page_and_storage_state() 
             explore_browser(
                 "http://127.0.0.1:9090",
                 max_interactions_per_page=-1,
+            )
+        )
+
+    # Missing storage_state_path fails closed
+    with pytest.raises(ToolError):
+        asyncio.run(
+            explore_browser(
+                "http://127.0.0.1:9090",
+                storage_state_path="nonexistent-storage-state.json",
             )
         )
