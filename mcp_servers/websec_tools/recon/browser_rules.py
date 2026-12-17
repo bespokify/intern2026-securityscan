@@ -239,7 +239,10 @@ def classify_interactive_element(element: dict[str, Any]) -> tuple[str, str]:
     ):
         return "allow_disclosure", "disclosure"
 
-    if (tag in {"button", "a"} or role == "button") and (tokens & _SAFE_NAV_TOKENS):
+    label_tokens = text_tokens(
+        " ".join(str(element.get(key) or "") for key in ("text", "aria_label"))
+    )
+    if (tag in {"button", "a"} or role == "button") and (label_tokens & _SAFE_NAV_TOKENS):
         return "allow_disclosure", "disclosure"
 
     elem_type = str(element.get("type") or "").lower()

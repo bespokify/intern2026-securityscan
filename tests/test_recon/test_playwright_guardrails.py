@@ -125,3 +125,117 @@ def test_explore_browser_enforces_max_interactions_per_page_and_storage_state() 
                 storage_state_path="nonexistent-storage-state.json",
             )
         )
+
+
+def test_classify_interactive_ignores_bare_css_nav_classes_on_non_disclosure_buttons() -> None:
+    publish_btn = {
+        "tag": "button",
+        "type": "button",
+        "class_name": "navbar-btn",
+        "text": "Publish",
+    }
+    export_btn = {
+        "tag": "button",
+        "role": "button",
+        "class_name": "menu-item",
+        "text": "Export",
+    }
+    assert classify_interactive_element(publish_btn)[0] == "unclassified"
+    assert classify_interactive_element(export_btn)[0] == "unclassified"
+
+
+def test_explore_browser_runtime_caps_failing_clicks_and_forwards_storage_state(
+    tmp_path: Any,
+) -> None:
+    state_file = tmp_path / "storage_state.json"
+    state_file.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
+
+    captured_context_kwargs: dict[str, Any] = {}
+    click_count = 0
+
+    class FakeLocator:
+        async def click(self) -> None:
+            nonlocal click_count
+            click_count += 1
+            raise RuntimeError("obscured by backdrop")
+
+    class FakePage:
+        url = "http://127.0.0.1:9090/"
+
+        async def route(self, pattern: str, handler: Any) -> None:
+            return None
+
+        def on(self, event: str, handler: Any) -> None:
+            return None
+
+        async def goto(self, url: str, **kwargs: Any) -> None:
+            self.url = url
+
+        async def wait_for_load_state(self, state: str, **kwargs: Any) -> None:
+            return None
+
+        async def evaluate(self, script: str) -> dict[str, Any]:
+            return {
+                "page_url": self.url,
+                "forms": [],
+                "dom_inputs": [],
+                "links": [],
+                "interactive": [
+                    {
+                        "selector": f"#btn-{i}",
+                        "tag": "button",
+                        "type": "button",
+                        "aria_expanded": "false",
+                        "text": f"Expand {i}",
+                    }
+                    for i in range(5)
+                ],
+                "has_captcha": False,
+                "has_password_input": False,
+            }
+
+        def locator(self, selector: str) -> FakeLocator:
+            return FakeLocator()
+
+    class FakeContext:
+        async def new_page(self) -> FakePage:
+            return FakePage()
+
+        async def close(self) -> None:
+            return None
+
+    class FakeBrowser:
+        async def new_context(self, **kwargs: Any) -> FakeContext:
+            captured_context_kwargs.update(kwargs)
+            return FakeContext()
+
+        async def close(self) -> None:
+            return None
+
+    class FakeChromium:
+        async def launch(self, headless: bool = True) -> FakeBrowser:
+            return FakeBrowser()
+
+    class FakePlaywright:
+        chromium = FakeChromium()
+
+    async def factory() -> FakePlaywright:
+        return FakePlaywright()
+
+    asyncio.run(
+        explore_browser(
+            "http://127.0.0.1:9090/",
+            max_interactions_per_page=2,
+            storage_state_path=str(state_file),
+            playwright_factory=factory,
+        )
+    )
+    assert captured_context_kwargs.get("storage_state") == str(state_file)
+    assert click_count == 2
+
+
+def test_recon_auth_config_carries_storage_state_path() -> None:
+    from websecuritycheck.pipeline import ReconAuthConfig
+
+    cfg = ReconAuthConfig(storage_state_path="/tmp/state.json")
+    assert cfg.storage_state_path == "/tmp/state.json"

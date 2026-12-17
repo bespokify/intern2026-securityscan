@@ -749,7 +749,14 @@ async def _run_deterministic_bfs(
                         unclassified_selectors.append(selector)
                     continue
 
-                if action_counter >= MAX_ACTIONS or recorder.budget_exhausted:
+                if (
+                    action_counter >= MAX_ACTIONS
+                    or page_interactions >= max_interactions_per_page
+                    or recorder.budget_exhausted
+                ):
+                    break
+                if deadline - time.monotonic() <= 0:
+                    stopped_by_limit_detail = "stopped after reaching timeout_seconds"
                     break
 
                 interacted_keys.add(state_key)

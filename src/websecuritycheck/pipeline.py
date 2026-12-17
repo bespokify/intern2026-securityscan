@@ -92,6 +92,7 @@ class ReconAuthConfig:
 
     headers: Mapping[str, str] = field(default_factory=dict)
     cookies: Mapping[str, str] = field(default_factory=dict)
+    storage_state_path: str | None = None
 
     def __post_init__(self) -> None:
         validated_headers: dict[str, str] = {}
@@ -610,17 +611,19 @@ def build_multi_source_recon_steps(
             )
 
     if use_browser:
+        storage_state = auth.storage_state_path if auth is not None else None
         steps.append(
             ReconStep(
                 "explore_browser",
                 "BROWSER_FLOW",
                 url,
-                lambda h=http_headers: browser.explore_browser(
+                lambda h=http_headers, ss=storage_state: browser.explore_browser(
                     url,
                     actions=[],
                     max_pages=browser_max_pages,
                     max_depth=browser_max_depth,
                     extra_headers=h,
+                    storage_state_path=ss,
                 ),
                 optional=(resolved_profile != ReconProfile.SPA),
             )

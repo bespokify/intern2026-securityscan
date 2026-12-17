@@ -192,6 +192,7 @@ async def _run_default_canary_for_predeploy(
     *,
     authorized_scope: list[str],
     auth_headers: dict[str, str] | None = None,
+    storage_state_path: str | None = None,
     timeout_seconds: float = 10.0,
 ) -> tuple[CanaryRunResult, dict[str, str]]:
     """Run M1 recon + bounded A05 Canary Triage for ``predeploy --with-canary``."""
@@ -220,13 +221,20 @@ async def _run_default_canary_for_predeploy(
         ),
         testing_mode=TestingMode.BLACKBOX,
     )
-    auth = ReconAuthConfig(headers=dict(auth_headers)) if auth_headers else None
+    auth = (
+        ReconAuthConfig(
+            headers=dict(auth_headers or {}),
+            storage_state_path=storage_state_path,
+        )
+        if (auth_headers or storage_state_path)
+        else None
+    )
     steps = build_multi_source_recon_steps(
         target_url,
         include_whatweb=False,
         include_openapi=True,
         include_html_spider=True,
-        include_browser=False,
+        include_browser=bool(storage_state_path),
         auth=auth,
     )
     collected = await collect_m1_with_diagnostics(
@@ -282,6 +290,7 @@ async def run_predeploy_sdk_checklist(
     baseline_ids: frozenset[str] | None = None
     valid_source: Path | None = None
     effective_headers: dict[str, str] = dict(auth_headers or {})
+    storage_state_path: str | None = None
     auth_mgr: Any = None
 
     if auth_config_path is not None:
@@ -297,6 +306,7 @@ async def run_predeploy_sdk_checklist(
             )
             bootstrapped = await auth_mgr.bootstrap()
             effective_headers = {**bootstrapped.headers, **effective_headers}
+            storage_state_path = bootstrapped.storage_state_path
         except AuthBootstrapError as exc:
             op_errors.append(f"Auth bootstrap failed: {exc}")
             return build_predeploy_report(
@@ -338,25 +348,23 @@ async def run_predeploy_sdk_checklist(
 
     if with_canary:
         runner = canary_runner or _run_default_canary_for_predeploy
+        canary_kwargs: dict[str, Any] = {
+            "authorized_scope": scope,
+            "auth_headers": effective_headers or None,
+            "timeout_seconds": timeout_seconds,
+        }
+        if storage_state_path is not None and canary_runner is None:
+            canary_kwargs["storage_state_path"] = storage_state_path
         try:
-            canary_result, raw_lookup = await runner(
-                target_url,
-                authorized_scope=scope,
-                auth_headers=effective_headers or None,
-                timeout_seconds=timeout_seconds,
-            )
+            canary_result, raw_lookup = await runner(target_url, **canary_kwargs)
             if (
                 canary_result.stop_reason.value == "AUTH_FAILURE"
                 and auth_mgr is not None
                 and await auth_mgr.handle_auth_failure()
             ):
                 effective_headers = {**auth_mgr.current_headers, **dict(auth_headers or {})}
-                canary_result, raw_lookup = await runner(
-                    target_url,
-                    authorized_scope=scope,
-                    auth_headers=effective_headers or None,
-                    timeout_seconds=timeout_seconds,
-                )
+                canary_kwargs["auth_headers"] = effective_headers or None
+                canary_result, raw_lookup = await runner(target_url, **canary_kwargs)
             endpoint_lookup = dict(raw_lookup)
             if canary_result.stop_reason.value in {
                 "AUTH_FAILURE",
