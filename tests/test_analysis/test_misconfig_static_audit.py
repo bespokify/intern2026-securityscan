@@ -252,3 +252,64 @@ def test_stage2_review_important_3_yaml_block_scalar_and_examples_dir_skipped(
     records = scan_repository_misconfigurations(tmp_path)
     debug_files = [r.target_or_file for r in records if r.category == "DEBUG_MODE_ENABLED"]
     assert debug_files == ["config/quoted.yaml"]
+
+
+def test_stage2_final_important_1_js_template_interpolation_not_hardcoded_jwt(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "tpl_jwt.js").write_text(
+        "const a = jwt.sign(payload, `${process.env.JWT_SECRET}`);\n"
+        "const b = jwt.verify(tok, key ?? `${env.SECRET}`);\n"
+        "const c = jwt.sign(payload, `static-backtick-secret`);\n",
+        encoding="utf-8",
+    )
+
+    records = scan_repository_misconfigurations(tmp_path)
+    jwt_recs = [r for r in records if r.category == "JWT_WEAK_CONFIG"]
+    assert [r.line for r in jwt_recs] == [3]
+    assert "static-backtick-secret" not in jwt_recs[0].evidence_excerpt
+
+
+def test_stage2_final_important_2_js_regex_literal_and_string_literal_no_desync(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "regex_str.js").write_text(
+        "const clean = s.replace(/'/g, \"\");\n"
+        "/*\n"
+        "res.cookie('x', 'y', { secure: false });\n"
+        "*/\n"
+        'const doc = "Example: jwt.sign(payload, \'hardcoded-secret\')";\n'
+        "res.cookie('sid', val.replace(/'/g, ''), { secure: false });\n",
+        encoding="utf-8",
+    )
+
+    records = scan_repository_misconfigurations(tmp_path)
+    jwt_recs = [r for r in records if r.category == "JWT_WEAK_CONFIG"]
+    cookie_recs = [r for r in records if r.category == "INSECURE_SESSION_COOKIE"]
+    assert jwt_recs == []
+    assert [r.line for r in cookie_recs] == [6]
+
+
+def test_stage2_final_important_3_cookie_excludes_driver_session_and_nested_redis_store(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "session_nested.js").write_text(
+        'const dbSess = driver.session({ defaultAccessMode: "READ", secure: false });\n'
+        "app.use(session({\n"
+        "  secret: process.env.SESSION_SECRET,\n"
+        "  store: new RedisStore({ client: createClient({ socket: { secure: false } }) }),\n"
+        "  cookie: { httpOnly: true, secure: true },\n"
+        "}));\n"
+        "app.use(session({\n"
+        "  secret: process.env.SESSION_SECRET,\n"
+        "  cookie: { httpOnly: true, secure: false },\n"
+        "}));\n",
+        encoding="utf-8",
+    )
+
+    records = scan_repository_misconfigurations(tmp_path)
+    cookie_recs = [r for r in records if r.category == "INSECURE_SESSION_COOKIE"]
+    assert [r.line for r in cookie_recs] == [9]

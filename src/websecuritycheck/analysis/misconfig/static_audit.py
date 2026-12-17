@@ -10,6 +10,12 @@ from typing import Any
 
 import yaml
 
+from websecuritycheck.analysis.ast_taint.js_ts_ast_utils import (
+    _js_lines,
+    _js_parse,
+    _js_text,
+    _js_unwrap_parens,
+)
 from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
 from websecuritycheck.policy.redaction import redact_text
 
@@ -37,20 +43,15 @@ _TRUTHY_ENV_STRINGS = frozenset({"1", "true", "yes", "on"})
 _SYMMETRIC_JWT_ALGOS = frozenset({"HS256", "HS384", "HS512"})
 _ASYMMETRIC_JWT_PREFIXES = ("RS", "PS", "ES", "ED")
 
-_JS_STACKTRACE_RE = re.compile(
-    r"""\b(?:res|response)\b[^;\n]*(?:\.send|\.json)\s*\([^;\n]*\berr(?:or)?\.stack\b"""
-)
-_JS_JWT_CALL_RE = re.compile(r"""\bjwt\.(?:sign|verify)\s*\(""")
-_JS_PURE_STRING_RE = re.compile(r"""^\s*(['"`])([^'"`\n]{6,})\1\s*$""")
-_JS_FALLBACK_LITERAL_RE = re.compile(r"""(?:\|\||\?\?)\s*(['"`])([^'"`\n]{4,})\1\s*$""")
-_JS_INSECURE_COOKIE_RE = re.compile(r"""\bhttpOnly\s*:\s*false\b|\bsecure\s*:\s*false\b""")
-_JS_COOKIE_CALL_RE = re.compile(
-    r"""(?:\b(?:res|response)\.cookie|\b(?:set_cookie|setCookie|cookieSession|expressSession|session))\s*\("""
-)
 _YAML_DEBUG_LINE_RE = re.compile(
     r"""^\s*(?:-\s*)?["']?debug["']?\s*:\s*true(?:\s|$)""", re.IGNORECASE
 )
 _JSON_DEBUG_LINE_RE = re.compile(r"""["']debug["']\s*:\s*true\b""", re.IGNORECASE)
+_TS_SUFFIXES = frozenset({".ts", ".tsx"})
+_COOKIE_BARE_CALLS = frozenset(
+    {"session", "cookieSession", "expressSession", "set_cookie", "setCookie"}
+)
+_COOKIE_METHOD_CALLS = frozenset({"set_cookie", "setCookie"})
 
 
 def _is_test_file(rel: Path) -> bool:
@@ -315,106 +316,91 @@ def _audit_python_file(
     return findings, seq
 
 
-def _strip_js_comments_preserve_newlines(text: str) -> str:
-    """Replace JS/TS // and /* */ comments with spaces while preserving strings and newlines."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_quote: str | None = None
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        if in_quote is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == in_quote:
-                in_quote = None
-            i += 1
-            continue
-        if ch in {"'", '"', "`"}:
-            in_quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            out.append("  ")
-            i += 2
-            while i < n and text[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            out.append("  ")
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if text[i] == "\n" else " ")
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+def _walk_ts_nodes(root: Any) -> list[Any]:
+    nodes: list[Any] = []
+    stack = [root]
+    while stack:
+        curr = stack.pop()
+        nodes.append(curr)
+        stack.extend(reversed(curr.named_children))
+    return nodes
 
 
-def _iter_js_calls(
-    cleaned_text: str, call_re: re.Pattern[str]
-) -> list[tuple[int, int, list[tuple[str, int]]]]:
-    """Find balanced JS/TS call spans and top-level arguments with their start offsets."""
-    calls: list[tuple[int, int, list[tuple[str, int]]]] = []
-    n = len(cleaned_text)
-    for match in call_re.finditer(cleaned_text):
-        open_paren = match.end() - 1
-        i = open_paren + 1
-        paren_depth = 1
-        brace_depth = 0
-        bracket_depth = 0
-        in_quote: str | None = None
-        arg_start = i
-        args: list[tuple[str, int]] = []
-        close_paren = -1
+def _js_static_string_value(node: Any, content_bytes: bytes) -> str | None:
+    """Return string content if node is a pure static string/template literal (no ${...})."""
+    unwrapped = _js_unwrap_parens(node)
+    if unwrapped is None:
+        return None
+    if unwrapped.type == "string":
+        raw = _js_text(unwrapped, content_bytes)
+        if len(raw) >= 2 and raw[0] in {"'", '"'} and raw[-1] == raw[0]:
+            return raw[1:-1]
+        return None
+    if unwrapped.type == "template_string":
+        if any(ch.type == "template_substitution" for ch in unwrapped.named_children):
+            return None
+        raw = _js_text(unwrapped, content_bytes)
+        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
+            return raw[1:-1]
+    return None
 
-        while i < n:
-            ch = cleaned_text[i]
-            if in_quote is not None:
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if ch == in_quote:
-                    in_quote = None
-                i += 1
-                continue
-            if ch in {"'", '"', "`"}:
-                in_quote = ch
-            elif ch == "(":
-                paren_depth += 1
-            elif ch == ")":
-                paren_depth -= 1
-                if paren_depth == 0:
-                    args.append((cleaned_text[arg_start:i], arg_start))
-                    close_paren = i
-                    break
-            elif ch == "{":
-                brace_depth += 1
-            elif ch == "}":
-                brace_depth = max(0, brace_depth - 1)
-            elif ch == "[":
-                bracket_depth += 1
-            elif ch == "]":
-                bracket_depth = max(0, bracket_depth - 1)
-            elif ch == "," and paren_depth == 1 and brace_depth == 0 and bracket_depth == 0:
-                args.append((cleaned_text[arg_start:i], arg_start))
-                arg_start = i + 1
-            i += 1
 
-        if close_paren != -1:
-            calls.append((open_paren, close_paren, args))
-    return calls
+def _js_root_identifier(node: Any, content_bytes: bytes) -> str:
+    curr = _js_unwrap_parens(node)
+    while curr is not None:
+        if curr.type == "identifier":
+            return _js_text(curr, content_bytes)
+        if curr.type == "member_expression":
+            curr = curr.child_by_field_name("object")
+        elif curr.type == "call_expression":
+            curr = curr.child_by_field_name("function")
+        else:
+            break
+    return ""
+
+
+def _js_has_err_stack_expr(node: Any, content_bytes: bytes) -> bool:
+    for sub in _walk_ts_nodes(node):
+        if sub.type == "member_expression":
+            obj = sub.child_by_field_name("object")
+            prop = sub.child_by_field_name("property")
+            if (
+                obj is not None
+                and prop is not None
+                and _js_text(prop, content_bytes) == "stack"
+                and _js_text(obj, content_bytes) in {"err", "error"}
+            ):
+                return True
+    return False
+
+
+def _js_pair_key_name(pair: Any, content_bytes: bytes) -> str:
+    key = pair.child_by_field_name("key")
+    if key is None:
+        return ""
+    raw = _js_text(key, content_bytes).strip()
+    if len(raw) >= 2 and raw[0] in {"'", '"'} and raw[-1] == raw[0]:
+        return raw[1:-1]
+    return raw
+
+
+def _js_find_insecure_cookie_pairs(obj_node: Any, content_bytes: bytes) -> list[Any]:
+    """Find httpOnly: false / secure: false in cookie/session options (not nested calls)."""
+    bad_pairs: list[Any] = []
+    if obj_node is None or obj_node.type != "object":
+        return bad_pairs
+    for child in obj_node.named_children:
+        if child.type != "pair":
+            continue
+        key_name = _js_pair_key_name(child, content_bytes)
+        val = _js_unwrap_parens(child.child_by_field_name("value"))
+        if val is None:
+            continue
+        if key_name in {"httpOnly", "secure"} and val.type == "false":
+            bad_pairs.append(child)
+        elif key_name == "cookie" and val.type == "object":
+            bad_pairs.extend(_js_find_insecure_cookie_pairs(val, content_bytes))
+    return bad_pairs
 
 
 def _audit_js_file(
@@ -422,7 +408,12 @@ def _audit_js_file(
 ) -> tuple[list[MisconfigAuditRecord], int]:
     findings: list[MisconfigAuditRecord] = []
     seq = seq_start
-    cleaned = _strip_js_comments_preserve_newlines(text)
+    content_bytes = text.encode("utf-8", errors="replace")
+    is_ts = Path(rel_posix).suffix.lower() in _TS_SUFFIXES
+    tree = _js_parse(content_bytes, is_ts=is_ts)
+    if tree is None:
+        return findings, seq
+
     raw_lines = text.splitlines()
 
     def _raw_line(lineno: int) -> str:
@@ -430,84 +421,152 @@ def _audit_js_file(
             return raw_lines[lineno - 1].strip()
         return ""
 
-    # 1. Stacktrace leak (line-based on comment-stripped text)
-    for idx, line in enumerate(cleaned.splitlines(), start=1):
-        if _JS_STACKTRACE_RE.search(line):
-            seq += 1
-            findings.append(
-                MisconfigAuditRecord(
-                    audit_id=f"MIS-{seq:03d}",
-                    category="EXPRESS_STACKTRACE_LEAK",
-                    severity="MEDIUM",
-                    source="STATIC_CONFIG",
-                    title="HTTP response exposes err.stack to clients",
-                    detail="Returning stack traces leaks internal file paths and dependencies.",
-                    target_or_file=rel_posix,
-                    line=idx,
-                    evidence_excerpt=redact_text(_raw_line(idx), max_chars=240),
-                    is_deploy_blocker=False,
-                )
-            )
-
-    # 2. JWT hardcoded / fallback secret in actual 2nd argument of jwt.sign/jwt.verify
-    for _open_pos, _close_pos, args in _iter_js_calls(cleaned, _JS_JWT_CALL_RE):
-        if len(args) < 2:
-            continue
-        secret_arg, secret_offset = args[1]
-        m_pure = _JS_PURE_STRING_RE.match(secret_arg)
-        m_fb = _JS_FALLBACK_LITERAL_RE.search(secret_arg) if not m_pure else None
-        if m_pure or m_fb:
-            match = m_pure or m_fb
-            assert match is not None
-            raw_secret = match.group(2)
-            # Point line number to the non-whitespace start of the 2nd argument
-            ws_lead = len(secret_arg) - len(secret_arg.lstrip())
-            line_no = cleaned.count("\n", 0, secret_offset + ws_lead) + 1
-            safe_line = _raw_line(line_no).replace(raw_secret, "[REDACTED_JWT_SECRET]")
-            seq += 1
-            findings.append(
-                MisconfigAuditRecord(
-                    audit_id=f"MIS-{seq:03d}",
-                    category="JWT_WEAK_CONFIG",
-                    severity="HIGH",
-                    source="STATIC_CONFIG",
-                    title=(
-                        "Hardcoded string secret passed to jwt.sign/jwt.verify"
-                        if m_pure
-                        else "Hardcoded fallback secret passed to jwt.sign/jwt.verify"
-                    ),
-                    detail="Hardcoded JWT signing secret enables token forgery if code leaks.",
-                    target_or_file=rel_posix,
-                    line=line_no,
-                    evidence_excerpt=redact_text(safe_line, max_chars=240),
-                    is_deploy_blocker=True,
-                )
-            )
-
-    # 3. Insecure session/cookie options strictly inside balanced cookie/session call spans
     seen_cookie_lines: set[int] = set()
-    for open_pos, close_pos, _args in _iter_js_calls(cleaned, _JS_COOKIE_CALL_RE):
-        call_slice = cleaned[open_pos : close_pos + 1]
-        for m_opt in _JS_INSECURE_COOKIE_RE.finditer(call_slice):
-            line_no = cleaned.count("\n", 0, open_pos + m_opt.start()) + 1
-            if line_no in seen_cookie_lines:
-                continue
-            seen_cookie_lines.add(line_no)
-            seq += 1
-            findings.append(
-                MisconfigAuditRecord(
-                    audit_id=f"MIS-{seq:03d}",
-                    category="INSECURE_SESSION_COOKIE",
-                    severity="MEDIUM",
-                    source="STATIC_CONFIG",
-                    title="Session or auth cookie explicitly disables httpOnly/secure",
-                    detail="Cookies without httpOnly/secure are exposed to XSS or MITM.",
-                    target_or_file=rel_posix,
-                    line=line_no,
-                    evidence_excerpt=redact_text(_raw_line(line_no), max_chars=240),
-                    is_deploy_blocker=False,
+    for node in _walk_ts_nodes(tree.root_node):
+        if node.type != "call_expression":
+            continue
+        fn = node.child_by_field_name("function")
+        args_node = node.child_by_field_name("arguments")
+        if fn is None or args_node is None:
+            continue
+        call_args = [c for c in args_node.named_children if c.type != "comment"]
+
+        # 1. Express res.send/res.json(..., err.stack)
+        if fn.type == "member_expression":
+            obj = fn.child_by_field_name("object")
+            prop = fn.child_by_field_name("property")
+            prop_name = _js_text(prop, content_bytes) if prop is not None else ""
+            obj_name = _js_text(obj, content_bytes) if obj is not None else ""
+            root_id = _js_root_identifier(obj, content_bytes) if obj is not None else ""
+
+            if (
+                prop_name in {"send", "json"}
+                and root_id in {"res", "response"}
+                and any(_js_has_err_stack_expr(a, content_bytes) for a in call_args)
+            ):
+                line_no = _js_lines(node, content_bytes)[0]
+                seq += 1
+                findings.append(
+                    MisconfigAuditRecord(
+                        audit_id=f"MIS-{seq:03d}",
+                        category="EXPRESS_STACKTRACE_LEAK",
+                        severity="MEDIUM",
+                        source="STATIC_CONFIG",
+                        title="HTTP response exposes err.stack to clients",
+                        detail="Returning stack traces leaks internal file paths and dependencies.",
+                        target_or_file=rel_posix,
+                        line=line_no,
+                        evidence_excerpt=redact_text(_raw_line(line_no), max_chars=240),
+                        is_deploy_blocker=False,
+                    )
                 )
-            )
+
+            # 2. jwt.sign / jwt.verify hardcoded or fallback secret in 2nd argument
+            if (
+                prop_name in {"sign", "verify"}
+                and obj_name.casefold().endswith("jwt")
+                and len(call_args) >= 2
+            ):
+                arg2 = _js_unwrap_parens(call_args[1])
+                raw_secret: str | None = None
+                secret_node: Any = arg2
+                is_fallback = False
+
+                pure_val = _js_static_string_value(arg2, content_bytes)
+                if pure_val is not None and len(pure_val) >= 6:
+                    raw_secret = pure_val
+                elif arg2 is not None and arg2.type == "binary_expression":
+                    op = arg2.child_by_field_name("operator")
+                    right = arg2.child_by_field_name("right")
+                    if op is not None and _js_text(op, content_bytes) in {"||", "??"}:
+                        fb_val = _js_static_string_value(right, content_bytes)
+                        if fb_val is not None and len(fb_val) >= 4:
+                            raw_secret = fb_val
+                            secret_node = right
+                            is_fallback = True
+
+                if raw_secret is not None:
+                    line_no = _js_lines(secret_node, content_bytes)[0]
+                    safe_line = _raw_line(line_no).replace(
+                        raw_secret, "[REDACTED_JWT_SECRET]"
+                    )
+                    seq += 1
+                    findings.append(
+                        MisconfigAuditRecord(
+                            audit_id=f"MIS-{seq:03d}",
+                            category="JWT_WEAK_CONFIG",
+                            severity="HIGH",
+                            source="STATIC_CONFIG",
+                            title=(
+                                "Hardcoded fallback secret passed to jwt.sign/jwt.verify"
+                                if is_fallback
+                                else "Hardcoded string secret passed to jwt.sign/jwt.verify"
+                            ),
+                            detail=(
+                                "Hardcoded JWT signing secret enables token forgery if "
+                                "code leaks."
+                            ),
+                            target_or_file=rel_posix,
+                            line=line_no,
+                            evidence_excerpt=redact_text(safe_line, max_chars=240),
+                            is_deploy_blocker=True,
+                        )
+                    )
+
+            # 3a. res.cookie(...) / response.cookie(...) / *.setCookie(...)
+            is_cookie_method = (
+                prop_name == "cookie" and obj_name in {"res", "response"}
+            ) or (prop_name in _COOKIE_METHOD_CALLS)
+            if is_cookie_method:
+                for arg in call_args:
+                    for bad_pair in _js_find_insecure_cookie_pairs(
+                        _js_unwrap_parens(arg), content_bytes
+                    ):
+                        line_no = _js_lines(bad_pair, content_bytes)[0]
+                        if line_no in seen_cookie_lines:
+                            continue
+                        seen_cookie_lines.add(line_no)
+                        seq += 1
+                        findings.append(
+                            MisconfigAuditRecord(
+                                audit_id=f"MIS-{seq:03d}",
+                                category="INSECURE_SESSION_COOKIE",
+                                severity="MEDIUM",
+                                source="STATIC_CONFIG",
+                                title="Session or auth cookie explicitly disables httpOnly/secure",
+                                detail="Cookies without httpOnly/secure are exposed to XSS/MITM.",
+                                target_or_file=rel_posix,
+                                line=line_no,
+                                evidence_excerpt=redact_text(_raw_line(line_no), max_chars=240),
+                                is_deploy_blocker=False,
+                            )
+                        )
+
+        # 3b. Bare session(...) / cookieSession(...) / expressSession(...) / set_cookie(...)
+        elif fn.type == "identifier" and _js_text(fn, content_bytes) in _COOKIE_BARE_CALLS:
+            for arg in call_args:
+                for bad_pair in _js_find_insecure_cookie_pairs(
+                    _js_unwrap_parens(arg), content_bytes
+                ):
+                    line_no = _js_lines(bad_pair, content_bytes)[0]
+                    if line_no in seen_cookie_lines:
+                        continue
+                    seen_cookie_lines.add(line_no)
+                    seq += 1
+                    findings.append(
+                        MisconfigAuditRecord(
+                            audit_id=f"MIS-{seq:03d}",
+                            category="INSECURE_SESSION_COOKIE",
+                            severity="MEDIUM",
+                            source="STATIC_CONFIG",
+                            title="Session or auth cookie explicitly disables httpOnly/secure",
+                            detail="Cookies without httpOnly/secure are exposed to XSS/MITM.",
+                            target_or_file=rel_posix,
+                            line=line_no,
+                            evidence_excerpt=redact_text(_raw_line(line_no), max_chars=240),
+                            is_deploy_blocker=False,
+                        )
+                    )
 
     return findings, seq
 
