@@ -455,3 +455,88 @@ async def test_sqlmap_default_runner_enables_pty_stdin(monkeypatch):
     monkeypatch.setattr(sqlmap, "run_subprocess", fake_run_subprocess)
     await sqlmap._default_runner(["sqlmap", "--batch"], 10.0)
     assert captured == {"tool_label": "SQLMap", "use_pty_stdin": True}
+
+
+@async_test
+async def test_detect_sqli_form_post_preflights_hidden_csrf_and_sibling_inputs_same_origin():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": (
+                    '<form method="POST" action="/injection_sql_lab">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="tok123">'
+                    '<input type="text" name="name">'
+                    '<input type="password" name="pass">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "csrftoken=cookietok; sessionid=sess1"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    raw = captured_req_http[0]
+    assert "X-CSRFToken: cookietok" in raw
+    assert "csrfmiddlewaretoken=tok123" in raw
+    assert "pass=" in raw
+    assert "name=1" in raw
+
+
+@async_test
+async def test_detect_sqli_form_preflight_ignores_cross_origin_action():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": (
+                    '<form method="POST" action="https://evil.example/steal">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="evil_tok">'
+                    '<input type="text" name="name">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    assert "evil_tok" not in captured_req_http[0]
+

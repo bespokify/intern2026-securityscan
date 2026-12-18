@@ -93,6 +93,19 @@ def _inject_location(
         url = urlunsplit((parts.scheme, parts.netloc, parts.path, new_q, parts.fragment))
     elif location == InputLocation.FORM:
         form_data = {parameter_name: value}
+        csrf_val: str | None = None
+        for hk, hv in headers.items():
+            if hk.casefold() == "cookie":
+                for part in hv.split(";"):
+                    cname, sep, cval = part.strip().partition("=")
+                    if sep and cname.strip() == "csrftoken" and cval.strip():
+                        csrf_val = cval.strip()
+                        break
+        if csrf_val:
+            if not any(k.casefold() == "x-csrftoken" for k in headers):
+                headers["X-CSRFToken"] = csrf_val
+            if parameter_name != "csrfmiddlewaretoken":
+                form_data["csrfmiddlewaretoken"] = csrf_val
     elif location == InputLocation.JSON_BODY:
         if value.startswith("{") and value.endswith("}"):
             try:

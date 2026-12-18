@@ -9,13 +9,16 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import probes
+from .._urls import same_origin
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
 from ._common import (
@@ -651,6 +654,107 @@ def _read_session_logs(output_dir: Path) -> str:
     return "\n".join(chunks)
 
 
+ProbeCallable = Callable[..., Awaitable[dict[str, Any]]]
+
+
+class _FormPreflightParser(HTMLParser):
+    """Extract same-origin HTML forms (hidden + visible inputs) for POST CSRF seeding."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.forms: list[dict[str, Any]] = []
+        self._cur: dict[str, Any] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        amap = {k.lower(): (v or "") for k, v in attrs}
+        if tag_l == "form":
+            self._cur = {
+                "method": (amap.get("method") or "GET").strip().upper(),
+                "action": amap.get("action", "").strip(),
+                "hidden": {},
+                "inputs": [],
+            }
+        elif tag_l in {"input", "textarea", "select"} and self._cur is not None:
+            name = amap.get("name", "").strip()
+            if not name:
+                return
+            itype = amap.get("type", "text").strip().lower()
+            if itype in {"submit", "button", "reset", "image"}:
+                return
+            if itype == "hidden":
+                self._cur["hidden"][name] = amap.get("value", "")
+            elif name not in self._cur["inputs"]:
+                self._cur["inputs"].append(name)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "form" and self._cur is not None:
+            self.forms.append(self._cur)
+            self._cur = None
+
+
+def _extract_csrf_cookie_value(headers: dict[str, str], cookies: dict[str, str]) -> str | None:
+    if cookies.get("csrftoken"):
+        return cookies["csrftoken"]
+    cookie_hdr = _header_get_ci(headers, "Cookie") or ""
+    for part in cookie_hdr.split(";"):
+        name, sep, val = part.strip().partition("=")
+        if sep and name.strip() == "csrftoken" and val.strip():
+            return val.strip()
+    return None
+
+
+async def _preflight_form_context(
+    target: str,
+    parameter_name: str,
+    headers: dict[str, str],
+    cookies: dict[str, str],
+    *,
+    probe_fn: ProbeCallable,
+) -> str | None:
+    """Perform 1 bounded same-origin GET to seed hidden CSRF & sibling POST form fields."""
+    req_headers = dict(headers)
+    if cookies:
+        existing_cookie = _header_get_ci(req_headers, "Cookie")
+        _header_set_ci(req_headers, "Cookie", _format_cookie_header(existing_cookie, cookies))
+    try:
+        res = await probe_fn(target, method="GET", headers=req_headers or None)
+    except Exception:
+        return None
+    data = res.get("data") or {}
+    status_code = int(data.get("status") or 0)
+    if status_code >= 400 or status_code in {301, 302, 303, 307, 308}:
+        return None
+    body_text = str(data.get("response_body_text") or "")
+    if not body_text:
+        return None
+
+    parser = _FormPreflightParser()
+    parser.feed(body_text[:256_000])
+    parser.close()
+
+    selected: dict[str, Any] | None = None
+    for form in parser.forms:
+        action = form["action"]
+        resolved_action = urljoin(target, action) if action else target
+        if not same_origin(target, resolved_action):
+            continue
+        if parameter_name in form["inputs"] or parameter_name in form["hidden"]:
+            selected = form
+            break
+    if selected is None:
+        return None
+
+    pairs: list[tuple[str, str]] = []
+    for k, v in selected["hidden"].items():
+        if k != parameter_name:
+            pairs.append((k, v))
+    for k in selected["inputs"]:
+        if k != parameter_name:
+            pairs.append((k, "wsc1"))
+    return urlencode(pairs) if pairs else None
+
+
 async def detect_sqli(
     target: str,
     parameter_name: str,
@@ -671,6 +775,7 @@ async def detect_sqli(
     *,
     boundary_level: int | None = None,
     runner: Runner | None = None,
+    probe_fn: ProbeCallable | None = None,
     executable: str | None = None,
 ) -> dict[str, Any]:
     """Run constrained, non-destructive SQLMap detection on one candidate parameter."""
@@ -712,6 +817,20 @@ async def detect_sqli(
     ):
         raise ToolError("E_INVALID_ARGUMENT", "boundary_level must be 1, 2, or 3")
 
+    effective_body = body
+    if normalized_method in {"POST", "PUT", "PATCH"} and normalized_location == "FORM":
+        csrf_tok = _extract_csrf_cookie_value(safe_headers, safe_cookies)
+        if csrf_tok and _header_get_ci(safe_headers, "X-CSRFToken") is None:
+            _header_set_ci(safe_headers, "X-CSRFToken", csrf_tok)
+        if not effective_body and not raw_request and (runner is None or probe_fn is not None):
+            effective_body = await _preflight_form_context(
+                target,
+                safe_param,
+                safe_headers,
+                safe_cookies,
+                probe_fn=probe_fn or probes.probe_http,
+            )
+
     exe = _resolve_executable(executable)
     raw_http, level, p_flag = _build_request_and_profile(
         target=target,
@@ -720,7 +839,7 @@ async def detect_sqli(
         parameter_location=normalized_location,
         headers=safe_headers,
         cookies=safe_cookies,
-        body=body,
+        body=effective_body,
         sample_value=sample_value,
         raw_request=raw_request,
     )

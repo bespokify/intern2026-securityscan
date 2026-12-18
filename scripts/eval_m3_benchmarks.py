@@ -40,7 +40,7 @@ DEFAULT_REPORT_PATH = REPO_ROOT / ".pytest_cache" / "reports" / "m3_benchmarks_e
 
 
 def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
-    """Build deterministic M3 confirmation targets for Juice Shop, PyGoat, and DVNA."""
+    """Build deterministic multi-capability M3 confirmation targets for Juice Shop, PyGoat, DVNA."""
     return {
         "juiceshop": {
             "display_name": "OWASP Juice Shop",
@@ -69,6 +69,37 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "capability_id": "UNAUTH_ACCESS_CHECK",
                     "capability_arguments": {
                         "check_modes": ["NO_AUTH_HEADER", "INVALID_BEARER_TOKEN"],
+                        "compare_with_authenticated_baseline": False,
+                    },
+                },
+                {
+                    "id": "JS-M3-03",
+                    "method": "POST",
+                    "path": "/rest/user/login",
+                    "path_contains": "/rest/user/login",
+                    "parameter": "email",
+                    "location": InputLocation.JSON_BODY.value,
+                    "category": "SQL_INJECTION",
+                    "capability_id": "SQLI_DETECTION",
+                    "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "seed_raw_request": (
+                        f"POST /rest/user/login HTTP/1.1\r\n"
+                        f"Host: {host}:3000\r\n"
+                        "Content-Type: application/json\r\n\r\n"
+                        '{"email":"admin@juice-sh.op","password":"x"}'
+                    ),
+                },
+                {
+                    "id": "JS-M3-04",
+                    "method": "GET",
+                    "path": "/ftp",
+                    "path_contains": "/ftp",
+                    "parameter": None,
+                    "location": InputLocation.HEADER.value,
+                    "category": "BROKEN_ACCESS_CONTROL",
+                    "capability_id": "UNAUTH_ACCESS_CHECK",
+                    "capability_arguments": {
+                        "check_modes": ["NO_AUTH_HEADER"],
                         "compare_with_authenticated_baseline": False,
                     },
                 },
@@ -104,6 +135,24 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "capability_id": "SQLI_DETECTION",
                     "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
                 },
+                {
+                    "id": "PG-M3-03",
+                    "method": "POST",
+                    "path": "/cmd_lab",
+                    "path_contains": "/cmd_lab",
+                    "parameter": "domain",
+                    "location": InputLocation.FORM.value,
+                    "category": "OS_COMMAND_INJECTION",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "capability_arguments": {
+                        "verify_mode": "CMD_ECHO_CANARY",
+                        "payload_candidates": [
+                            "127.0.0.1; echo $((137*73))",
+                            "127.0.0.1; echo $((139*71))",
+                        ],
+                        "expected_marker": "10001",
+                    },
+                },
             ],
             "negative_controls": [
                 {"method": "GET", "path": "/login"},
@@ -124,6 +173,12 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
                     "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "seed_raw_request": (
+                        f"POST /app/usersearch HTTP/1.1\r\n"
+                        f"Host: {host}:9090\r\n"
+                        "Content-Type: application/x-www-form-urlencoded\r\n\r\n"
+                        "login=admin"
+                    ),
                 },
                 {
                     "id": "DV-M3-02",
@@ -135,6 +190,39 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "category": "XSS",
                     "capability_id": "XSS_DETECTION",
                     "capability_arguments": {"risk_profile": "LOW", "timeout_seconds": 60},
+                },
+                {
+                    "id": "DV-M3-03",
+                    "method": "POST",
+                    "path": "/app/ping",
+                    "path_contains": "/app/ping",
+                    "parameter": "address",
+                    "location": InputLocation.FORM.value,
+                    "category": "OS_COMMAND_INJECTION",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "capability_arguments": {
+                        "verify_mode": "CMD_ECHO_CANARY",
+                        "payload_candidates": [
+                            "127.0.0.1; echo $((137*73))",
+                            "127.0.0.1; echo $((139*71))",
+                        ],
+                        "expected_marker": "10001",
+                    },
+                },
+                {
+                    "id": "DV-M3-04",
+                    "method": "POST",
+                    "path": "/app/calc",
+                    "path_contains": "/app/calc",
+                    "parameter": "eqn",
+                    "location": InputLocation.FORM.value,
+                    "category": "CODE_INJECTION",
+                    "capability_id": "SAFE_HTTP_VERIFY",
+                    "capability_arguments": {
+                        "verify_mode": "CODE_EVAL_ARITHMETIC",
+                        "payload_candidates": ["137*73", "139*71"],
+                        "expected_marker": "10001",
+                    },
                 },
             ],
             "negative_controls": [
@@ -149,6 +237,7 @@ def _build_handoff(
     case: Mapping[str, Any],
     *,
     auth_ref: str | None = None,
+    request_artifact_ref: str | None = None,
 ) -> dict[str, Any]:
     url = f"{origin.rstrip('/')}/{str(case['path']).lstrip('/')}"
     resolved: dict[str, Any] = {
@@ -161,6 +250,8 @@ def _build_handoff(
         }
     if auth_ref:
         resolved["auth_ref"] = auth_ref
+    if request_artifact_ref:
+        resolved["request_artifact_ref"] = request_artifact_ref
 
     capability_id = str(case["capability_id"])
     if capability_id == "UNAUTH_ACCESS_CHECK":
@@ -172,6 +263,19 @@ def _build_handoff(
                 "dependencies": [],
                 "stop_conditions": ["VERIFIED_PROOF_FOUND", "RATE_LIMITED"],
                 "max_requests": 4,
+                "capability_arguments": dict(case.get("capability_arguments") or {}),
+            }
+        ]
+        agg_budget = 10
+    elif capability_id == "SAFE_HTTP_VERIFY":
+        test_cases = [
+            {
+                "test_case_id": "TC-001",
+                "tactic_step_ref": "primary_m3_verify",
+                "capability_id": capability_id,
+                "dependencies": [],
+                "stop_conditions": ["VERIFIED_PROOF_FOUND", "AUTH_FAILURE", "RATE_LIMITED"],
+                "max_requests": 6,
                 "capability_arguments": dict(case.get("capability_arguments") or {}),
             }
         ]
@@ -259,7 +363,16 @@ async def evaluate_m3_target(
     case_details: list[dict[str, Any]] = []
     case_errors = 0
     for case in spec["cases"]:
-        handoff = _build_handoff(origin, case, auth_ref=auth_ref)
+        seed_ref: str | None = None
+        seed_raw = case.get("seed_raw_request")
+        if isinstance(seed_raw, str) and seed_raw.strip():
+            seed_ref = f"art-seed-{str(case['id']).lower()}"
+            mat = getattr(executor, "materializer", None)
+            if mat is not None and hasattr(mat, "register_raw_request"):
+                mat.register_raw_request(seed_ref, seed_raw)
+        handoff = _build_handoff(
+            origin, case, auth_ref=auth_ref, request_artifact_ref=seed_ref
+        )
         try:
             res = await executor.execute_handoff(handoff)
             confirmed = res.outcome == ValidationOutcome.CONFIRMED
