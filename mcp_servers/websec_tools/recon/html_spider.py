@@ -45,7 +45,9 @@ _STATIC_EXTENSIONS = (
 )
 _MAX_HTML_BYTES = 512 * 1024
 _MAX_REDIRECT_HOPS = 5
-_ONCLICK_PATH_RE = re.compile(r"location(?:\.href)?\s*=\s*['\"](/[^'\"\s<>]{1,128})['\"]")
+_ONCLICK_PATH_RE = re.compile(
+    r"(?:location(?:\.href)?|window\.open)\s*\(?\s*=?\s*['\"]([^'\"\s<>]{1,128})['\"]"
+)
 
 
 class _LinkAndFormParser(HTMLParser):
@@ -58,11 +60,15 @@ class _LinkAndFormParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if tag_l == "a":
+        if tag_l in {"a", "li", "button", "div"}:
             href = attr_map.get("href", "").strip()
             if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
                 self.links.append(href)
-        elif tag_l == "button":
+            for attr_name in ("data-href", "data-url"):
+                candidate = attr_map.get(attr_name, "").strip()
+                if candidate and not candidate.startswith(("#", "javascript:", "mailto:", "tel:")):
+                    self.links.append(candidate)
+        if tag_l in {"a", "li", "button", "div"}:
             onclick = attr_map.get("onclick", "")
             for match in _ONCLICK_PATH_RE.findall(onclick):
                 self.links.append(match)
@@ -256,6 +262,8 @@ async def crawl_html_surface(
                     entry["form_params"] = sorted(set(entry["form_params"]) | set(inputs))
                 else:
                     entry["query_params"] = sorted(set(entry["query_params"]) | set(inputs))
+                    if depth < max_depth and action_url not in visited:
+                        queue.append((action_url, depth + 1))
 
             if depth < max_depth:
                 for raw_href in parser.links:

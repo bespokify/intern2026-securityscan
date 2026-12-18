@@ -402,6 +402,9 @@ rules:
           - pattern: render($REQ, $TPL, $HTML, ...)
           - focus-metavariable: $HTML
       - patterns:
+          - pattern: render($REQ, $TPL, context=$HTML, ...)
+          - focus-metavariable: $HTML
+      - patterns:
           - pattern: format_html($FMT, ...)
           - focus-metavariable: $FMT
 

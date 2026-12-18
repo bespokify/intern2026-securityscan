@@ -293,6 +293,8 @@ rules:
       - pattern: vm.runInContext($CODE, ...)
       - pattern: vm.runInThisContext($CODE, ...)
       - pattern: $VM.run($CODE, ...)
+      - pattern: new VM(...).run($CODE, ...)
+      - pattern: vm.run($CODE, ...)
 
   - id: websec.js.a05.xss-html-output
     languages:

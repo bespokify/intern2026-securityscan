@@ -143,3 +143,29 @@ def admin_create_user(body: UserCreate):
     assert by_key[("POST", "/api/users")].is_likely_public_path is True
     assert by_key[("POST", "/api/admin/users")].is_likely_public_path is False
     assert by_key[("POST", "/api/admin/users")].is_anomalous_unprotected is True
+
+
+def test_auth_guard_skips_fastapi_router_mounted_only_in_local_env(tmp_path: Path) -> None:
+    routes_dir = tmp_path / "app" / "api" / "routes"
+    routes_dir.mkdir(parents=True)
+    for name, prefix in (("private", "private"), ("admin", "admin")):
+        (routes_dir / f"{name}.py").write_text(
+            "from fastapi import APIRouter\n"
+            f"router = APIRouter(prefix='/{prefix}')\n"
+            "@router.post('/users')\n"
+            f"def create_{name}_user():\n    return {{'ok': True}}\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "app" / "api" / "main.py").write_text(
+        "from fastapi import APIRouter\n"
+        "from app.api.routes import admin, private\n"
+        "api_router = APIRouter()\n"
+        "api_router.include_router(admin.router)\n"
+        "if settings.ENVIRONMENT == 'local':\n"
+        "    api_router.include_router(private.router)\n",
+        encoding="utf-8",
+    )
+    result = analyze_auth_guard_surface(tmp_path)
+    paths = [record.path for record in result.anomalies]
+    assert "/admin/users" in paths
+    assert "/private/users" not in paths

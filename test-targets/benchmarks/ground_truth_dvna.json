@@ -10,6 +10,7 @@
   "whitebox_expected": [
     {
       "id": "DV-WB-01",
+      "source_ref": "routes/usersearch.js:POST /app/usersearch; Sequelize raw query",
       "method": "POST",
       "path_contains": "/app/usersearch",
       "injection_subtype": "SQL_INJECTION",
@@ -17,6 +18,7 @@
     },
     {
       "id": "DV-WB-02",
+      "source_ref": "routes/ping.js:POST /app/ping; child_process.exec address",
       "method": "POST",
       "path_contains": "/app/ping",
       "injection_subtype": "OS_COMMAND_INJECTION",
@@ -24,6 +26,7 @@
     },
     {
       "id": "DV-WB-03",
+      "source_ref": "routes/products.js:POST /app/products; EJS product search view",
       "method": "POST",
       "path_contains": "/app/products",
       "injection_subtype": "XSS",
@@ -31,6 +34,7 @@
     },
     {
       "id": "DV-WB-04",
+      "source_ref": "routes/calc.js:POST /app/calc; eval arithmetic expression",
       "method": "POST",
       "path_contains": "/app/calc",
       "injection_subtype": "CODE_INJECTION",
@@ -38,6 +42,7 @@
     },
     {
       "id": "DV-WB-05",
+      "source_ref": "routes/redirect.js:GET /app/redirect; redirect URL response header",
       "method": "GET",
       "path_contains": "/app/redirect",
       "injection_subtype": "CRLF_INJECTION",
@@ -47,6 +52,7 @@
   "blackbox_expected": [
     {
       "id": "DV-BB-01",
+      "source_ref": "routes/products.js:POST /app/products; reflected product search field",
       "method": "POST",
       "path_contains": "/app/products",
       "vulnerability_category": "XSS",
@@ -54,6 +60,7 @@
     },
     {
       "id": "DV-BB-02",
+      "source_ref": "routes/ping.js:POST /app/ping; shell arithmetic address input",
       "method": "POST",
       "path_contains": "/app/ping",
       "vulnerability_category": "OS_COMMAND_INJECTION",

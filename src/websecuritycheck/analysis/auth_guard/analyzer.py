@@ -75,6 +75,79 @@ _SENSITIVE_PATH_TOKENS = (
     "/role",
 )
 
+_DEV_ENVIRONMENTS = frozenset({"local", "dev", "development", "test", "testing"})
+
+
+def _is_dev_only_environment_test(test: ast.expr) -> bool:
+    """Return whether *test* positively restricts execution to a dev environment."""
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or len(test.comparators) != 1:
+        return False
+    left = test.left
+    if isinstance(left, ast.Attribute):
+        name = left.attr
+    elif isinstance(left, ast.Name):
+        name = left.id
+    else:
+        return False
+    if name.casefold() not in {"environment", "env"}:
+        return False
+    literal = test.comparators[0]
+    if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
+        values = {literal.value.casefold()}
+    elif isinstance(literal, (ast.Set, ast.Tuple, ast.List)):
+        values = {
+            item.value.casefold()
+            for item in literal.elts
+            if isinstance(item, ast.Constant) and isinstance(item.value, str)
+        }
+    else:
+        return False
+    return bool(values) and values <= _DEV_ENVIRONMENTS and isinstance(
+        test.ops[0], (ast.Eq, ast.In)
+    )
+
+
+def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
+    """Find Python router modules mounted only inside positive dev guards."""
+    guarded: set[str] = set()
+    unconditional: set[str] = set()
+    module_paths = {
+        path.stem: path.relative_to(repo_root).as_posix()
+        for path in repo_root.rglob("*.py")
+    }
+    for path in repo_root.rglob("*.py"):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        guarded_nodes: set[int] = set()
+        for if_node in ast.walk(tree):
+            if isinstance(if_node, ast.If) and _is_dev_only_environment_test(if_node.test):
+                guarded_nodes.update(
+                    id(child) for child in ast.walk(if_node) if isinstance(child, ast.Call)
+                )
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+            fn = call.func
+            if not isinstance(fn, ast.Attribute) or fn.attr != "include_router" or not call.args:
+                continue
+            target = call.args[0]
+            if isinstance(target, ast.Attribute) and target.attr == "router":
+                module = target.value
+                if isinstance(module, ast.Name):
+                    module_name = module.id
+                elif isinstance(module, ast.Attribute):
+                    module_name = module.attr
+                else:
+                    module_name = ""
+                if module_name:
+                    (guarded if id(call) in guarded_nodes else unconditional).add(module_name)
+        
+    return frozenset(
+        module_paths[module]
+        for module in guarded - unconditional
+        if module in module_paths
+    )
+
 
 def _route_group_prefix(path: str) -> str:
     segs = [s for s in path.strip("/").split("/") if s and not s.startswith(("{", ":"))]
@@ -227,6 +300,7 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
 
     preliminary: list[dict[str, object]] = []
     group_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [protected, total]
+    dev_only_modules = _collect_dev_only_router_modules(root)
 
     sorted_routes = sorted(
         raw_routes,
@@ -234,6 +308,8 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
     )
     for r in sorted_routes:
         rel = r.file_path
+        if rel.replace("\\", "/") in dev_only_modules:
+            continue
         if rel not in file_lines_cache:
             fpath = root / rel
             try:

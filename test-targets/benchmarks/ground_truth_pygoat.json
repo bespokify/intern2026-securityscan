@@ -10,6 +10,7 @@
   "whitebox_expected": [
     {
       "id": "PG-WB-01",
+      "source_ref": "introduction/views.py:sql_lab view; raw SQL query",
       "method": "ANY",
       "path_contains": "sql_lab",
       "injection_subtype": "SQL_INJECTION",
@@ -17,6 +18,7 @@
     },
     {
       "id": "PG-WB-02",
+      "source_ref": "introduction/views.py:cmd_lab view; subprocess shell execution",
       "method": "ANY",
       "path_contains": "/cmd_lab",
       "injection_subtype": "OS_COMMAND_INJECTION",
@@ -24,6 +26,7 @@
     },
     {
       "id": "PG-WB-03",
+      "source_ref": "mitre/views.py:MITRE lab 17 API; ip command argument",
       "method": "ANY",
       "path_contains": "/mitre/17/lab/api",
       "injection_subtype": "OS_COMMAND_INJECTION",
@@ -31,6 +34,7 @@
     },
     {
       "id": "PG-WB-04",
+      "source_ref": "introduction/views.py:xssL1 view; Lab/XSS/xss_lab.html uses |safe",
       "method": "ANY",
       "path_contains": "xssL1",
       "injection_subtype": "XSS",
@@ -38,6 +42,7 @@
     },
     {
       "id": "PG-WB-05",
+      "source_ref": "introduction/views.py:a9_lab view; unsafe yaml/pickle deserialization",
       "method": "ANY",
       "path_contains": "a9_lab",
       "injection_subtype": "CODE_INJECTION",
@@ -45,6 +50,7 @@
     },
     {
       "id": "PG-WB-06",
+      "source_ref": "introduction/views.py:POST cmd_lab2; dynamic eval/exec",
       "method": "POST",
       "path_contains": "/cmd_lab2",
       "injection_subtype": "CODE_INJECTION",
@@ -52,6 +58,7 @@
     },
     {
       "id": "PG-WB-07",
+      "source_ref": "mitre/views.py:POST MITRE lab 25 API; dynamic expression evaluation",
       "method": "POST",
       "path_contains": "/mitre/25/lab/api",
       "injection_subtype": "CODE_INJECTION",
@@ -59,6 +66,7 @@
     },
     {
       "id": "PG-WB-08",
+      "source_ref": "authentication/views.py:POST auth_lab/login; unescaped HTML response",
       "method": "POST",
       "path_contains": "/auth_lab/login",
       "injection_subtype": "XSS",
@@ -66,6 +74,7 @@
     },
     {
       "id": "PG-WB-09",
+      "source_ref": "authentication/views.py:POST auth_lab/signup; unescaped HTML response",
       "method": "POST",
       "path_contains": "/auth_lab/signup",
       "injection_subtype": "XSS",
@@ -75,6 +84,7 @@
   "blackbox_expected": [
     {
       "id": "PG-BB-01",
+      "source_ref": "introduction/views.py:xssL1 route; reflected query value",
       "method": "GET",
       "path_contains": "xss",
       "vulnerability_category": "XSS",
@@ -82,6 +92,7 @@
     },
     {
       "id": "PG-BB-02",
+      "source_ref": "introduction/views.py:POST cmd_lab; shell arithmetic input",
       "method": "POST",
       "path_contains": "cmd_lab",
       "vulnerability_category": "OS_COMMAND_INJECTION",

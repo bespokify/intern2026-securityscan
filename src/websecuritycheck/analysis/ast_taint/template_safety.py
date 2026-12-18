@@ -109,14 +109,22 @@ def check_template_render_safety(
     # stopping at function boundaries so neighboring handlers never bleed in.
     any_re = _JS_RENDER_ANY_RE if is_js else _PY_RENDER_ANY_RE
     call_start_idx: int | None = None
-    floor_idx = max(0, sink_line - 6)
-    for idx in range(sink_line - 1, floor_idx - 1, -1):
+    floor_idx = max(0, sink_line - 8)
+    ceiling_idx = min(len(lines), sink_line + 8)
+    candidate_indices = list(range(sink_line - 1, floor_idx - 1, -1)) + list(
+        range(sink_line, ceiling_idx)
+    )
+    for idx in candidate_indices:
         line_txt = lines[idx]
         if any_re.search(line_txt) is not None:
+            boundary_start = min(idx, sink_line - 1)
+            boundary_end = max(idx, sink_line - 1)
+            if any(
+                lines[boundary_idx].lstrip().startswith(("def ", "async def ", "function "))
+                for boundary_idx in range(boundary_start + 1, boundary_end + 1)
+            ):
+                continue
             call_start_idx = idx
-            break
-        stripped = line_txt.lstrip()
-        if stripped.startswith(("def ", "async def ", "function ")):
             break
 
     if call_start_idx is None:

@@ -147,7 +147,7 @@ class SqlmapDetectionAdapter:
         pass1_level = int(data.get("level_used", 1))
         pass1_anomalies = (
             not bool(data.get("target_stable", True))
-            or bool(data.get("auth_failure_detected", False))
+            or (bool(request.auth_ref) and bool(data.get("auth_failure_detected", False)))
             or bool(data.get("rate_limited", False))
             or bool(data.get("waf_or_filter_detected", False))
         )
@@ -191,7 +191,7 @@ class SqlmapDetectionAdapter:
             data = pass2_data
 
         target_stable = bool(data.get("target_stable", True))
-        auth_failed = bool(data.get("auth_failure_detected", False))
+        auth_failed = bool(request.auth_ref) and bool(data.get("auth_failure_detected", False))
         rate_limited = bool(data.get("rate_limited", False))
         waf_detected = bool(data.get("waf_or_filter_detected", False))
         anomalies = not target_stable or auth_failed or rate_limited or waf_detected

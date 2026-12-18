@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from scripts.eval_m3_benchmarks import _build_handoff, build_m3_target_specs
+
+BENCHMARKS_DIR = Path(__file__).parents[1] / "test-targets" / "benchmarks"
 
 
 def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
@@ -46,6 +51,22 @@ def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
             if case["id"] == "JS-M3-03":
                 assert handoff["plan"]["test_cases"][0]["capability_id"] == "HTTP_REQUEST"
                 assert handoff["plan"]["test_cases"][1]["capability_id"] == "SQLI_DETECTION"
+
+
+def test_tier2_ground_truth_entries_have_source_ref_and_tier3_has_no_fp_suppression() -> None:
+    for target in ("juiceshop", "pygoat", "dvna"):
+        data = json.loads(
+            (BENCHMARKS_DIR / f"ground_truth_{target}.json").read_text(encoding="utf-8")
+        )
+        for section in ("whitebox_expected", "blackbox_expected"):
+            assert all(
+                isinstance(item.get("source_ref"), str) and item["source_ref"].strip()
+                for item in data[section]
+            )
+    tier3 = json.loads(
+        (BENCHMARKS_DIR / "tier3_known_upstream.json").read_text(encoding="utf-8")
+    )
+    assert "fastapi-template" not in tier3["repos"]
 
 
 def test_milestone_report_renders_known_upstream_tp_and_pass_gate(tmp_path) -> None:
@@ -93,4 +114,3 @@ def test_milestone_report_renders_known_upstream_tp_and_pass_gate(tmp_path) -> N
     assert "Known Upstream TP" in md
     assert "| `fastapi-template` | 0 | 0 | 0 | 0 | 0 | PASS (0 CRIT/HIGH FP) |" in md
     assert "| `realworld-express` | 0 | 0 | 0 | 0 | 1 | PASS (0 CRIT/HIGH FP) |" in md
-

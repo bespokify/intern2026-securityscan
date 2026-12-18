@@ -713,8 +713,8 @@ def run_benchmark_cli(
     parser.add_argument(
         "--max-requests",
         type=int,
-        default=300,
-        help="Total Blackbox Canary request budget (default: 300)",
+        default=450,
+        help="Total Blackbox Canary request budget (default: 450)",
     )
     parser.add_argument(
         "--auth-header",
