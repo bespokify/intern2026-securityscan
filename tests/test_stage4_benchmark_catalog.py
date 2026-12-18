@@ -40,3 +40,51 @@ def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
                 assert tc["max_requests"] <= 10
             if seed_ref is not None:
                 assert handoff["resolved_target"]["request_artifact_ref"] == seed_ref
+
+
+def test_milestone_report_renders_known_upstream_tp_and_pass_gate(tmp_path) -> None:
+    import json
+
+    from scripts.generate_a05_milestone_report import build_milestone_summary_markdown
+
+    t3_path = tmp_path / "tier3_clean_repos_eval.json"
+    t3_path.write_text(
+        json.dumps(
+            {
+                "schema": "websecuritycheck.tier3_clean_repos.v1",
+                "all_passed": True,
+                "repos": [
+                    {
+                        "name": "fastapi-template",
+                        "by_severity": {
+                            "CRITICAL": 0,
+                            "HIGH": 0,
+                            "MEDIUM": 0,
+                            "LOW": 0,
+                            "INFO": 0,
+                        },
+                        "known_upstream_tp": 0,
+                        "passed_zero_crit_high_fp": True,
+                    },
+                    {
+                        "name": "realworld-express",
+                        "by_severity": {
+                            "CRITICAL": 0,
+                            "HIGH": 0,
+                            "MEDIUM": 0,
+                            "LOW": 0,
+                            "INFO": 0,
+                        },
+                        "known_upstream_tp": 1,
+                        "passed_zero_crit_high_fp": True,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    md = build_milestone_summary_markdown({"tier3_clean_repos": t3_path})
+    assert "Known Upstream TP" in md
+    assert "| `fastapi-template` | 0 | 0 | 0 | 0 | 0 | PASS (0 CRIT/HIGH FP) |" in md
+    assert "| `realworld-express` | 0 | 0 | 0 | 0 | 1 | PASS (0 CRIT/HIGH FP) |" in md
+

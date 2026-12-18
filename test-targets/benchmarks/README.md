@@ -53,6 +53,11 @@ for d in juice-shop pygoat dvna; do echo "$d: $(git -C ../benchmark-sources/$d r
   ```bash
   .venv/bin/python scripts/eval_tier3_clean_repos.py --repos fastapi-template=/path/to/full-stack-fastapi-template realworld-express=/path/to/realworld-express
   ```
+- **Chạy trọn bộ 3 tầng 1 lệnh (Tier 2 Whitebox/Blackbox + Live M3 11 cases + Tier 3 + Milestone Report):**
+  ```bash
+  TIER3_REPOS="fastapi-template=/tmp/tier3-repos/fastapi-template realworld-express=/tmp/tier3-repos/realworld-express" \
+    ./scripts/kali-test.sh benchmark-all
+  ```
 - **Tổng hợp báo cáo Milestone 3 Tầng:**
   ```bash
   ./scripts/kali-test.sh milestone-report

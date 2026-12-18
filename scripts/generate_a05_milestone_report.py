@@ -140,18 +140,23 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
                 "",
                 "## Tier 3 — Clean Production Open-Source Repo FP Audit",
                 "",
-                "| Repository | CRITICAL FP | HIGH FP | MEDIUM | LOW/INFO | Gate |",
-                "| :--- | :---: | :---: | :---: | :---: | :---: |",
+                (
+                    "| Repository | CRITICAL FP | HIGH FP | MEDIUM | LOW/INFO | "
+                    "Known Upstream TP | Gate |"
+                ),
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
             ]
         )
         for repo_entry in t3_payload.get("repos", []):
             sev = repo_entry.get("by_severity") or {}
             crit = sev.get("CRITICAL", 0)
             high = sev.get("HIGH", 0)
+            upstream_tp = repo_entry.get("known_upstream_tp", 0)
             status = "PASS (0 CRIT/HIGH FP)" if (crit == 0 and high == 0) else "FAIL"
             lines.append(
                 f"| `{repo_entry.get('name')}` | {crit} | {high} | "
-                f"{sev.get('MEDIUM', 0)} | {sev.get('LOW', 0) + sev.get('INFO', 0)} | {status} |"
+                f"{sev.get('MEDIUM', 0)} | {sev.get('LOW', 0) + sev.get('INFO', 0)} | "
+                f"{upstream_tp} | {status} |"
             )
 
     lines.append("")

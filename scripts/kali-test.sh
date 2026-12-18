@@ -119,6 +119,34 @@ case "$cmd" in
     "$PYTHON_BIN" "$REPO_ROOT/scripts/generate_a05_milestone_report.py" "$@"
     ;;
 
+  benchmark-all)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    src_root="${BENCHMARK_SOURCES_DIR:-$REPO_ROOT/../benchmark-sources}"
+    pg_auth="${PYGOAT_AUTH_CONFIG:-/tmp/pygoat-auth.yaml}"
+    dv_auth="${DVNA_AUTH_CONFIG:-/tmp/dvna-auth.yaml}"
+
+    "$0" benchmark juiceshop --mode both --host "$host" --source-dir "$src_root/juice-shop"
+    pg_args=(--mode both --host "$host" --source-dir "$src_root/pygoat")
+    [ -f "$pg_auth" ] && pg_args+=(--auth-config "$pg_auth")
+    "$0" benchmark pygoat "${pg_args[@]}"
+
+    dv_args=(--mode both --host "$host" --source-dir "$src_root/dvna")
+    [ -f "$dv_auth" ] && dv_args+=(--auth-config "$dv_auth")
+    "$0" benchmark dvna "${dv_args[@]}"
+
+    m3_args=(--host "$host" --targets juiceshop,pygoat,dvna)
+    [ -f "$pg_auth" ] && m3_args+=(--auth-config "pygoat=$pg_auth")
+    [ -f "$dv_auth" ] && m3_args+=(--auth-config "dvna=$dv_auth")
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_m3_benchmarks.py" "${m3_args[@]}"
+
+    if [ -n "${TIER3_REPOS:-}" ]; then
+      # shellcheck disable=SC2086
+      "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_tier3_clean_repos.py" --repos $TIER3_REPOS
+    fi
+    "$0" milestone-report
+    ;;
+
   all)
     "$0" doctor
     "$0" unit
