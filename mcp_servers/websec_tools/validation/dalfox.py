@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -186,9 +186,19 @@ def _classify_reflection_context(inject_type: str, evidence: str, payload: str) 
     return "UNKNOWN"
 
 
-def _extract_unencoded_chars(payload: str, evidence: str) -> list[str]:
-    source = evidence or payload
-    return [ch for ch in _DANGEROUS_XSS_CHARS if ch in source]
+def _extract_unencoded_chars(
+    payload: str,
+    evidence: str,
+    *,
+    allowed_chars: Sequence[str] | None = None,
+) -> list[str]:
+    allowed_set = {str(ch) for ch in (allowed_chars or ())}
+    evidence_has_chars = any(ch in evidence for ch in _DANGEROUS_XSS_CHARS)
+    return [
+        ch
+        for ch in _DANGEROUS_XSS_CHARS
+        if ch in allowed_set or ch in evidence or (not evidence_has_chars and ch in payload)
+    ]
 
 
 def _classify_html_context(body: str, marker: str) -> str:
@@ -305,7 +315,13 @@ def parse_dalfox_output(
         payload = str(rec.get("payload") or "").strip()
         evidence = str(rec.get("evidence") or rec.get("message_str") or "").strip()
         ctx = _classify_reflection_context(inject_type, evidence, payload)
-        chars = _extract_unencoded_chars(payload, evidence)
+        filter_obj = rec.get("filter")
+        allowed_chars = (
+            filter_obj.get("allowed")
+            if isinstance(filter_obj, dict) and isinstance(filter_obj.get("allowed"), list)
+            else None
+        )
+        chars = _extract_unencoded_chars(payload, evidence, allowed_chars=allowed_chars)
         key = (rec_type, param, ctx, payload[:120])
         if key in seen_keys:
             continue

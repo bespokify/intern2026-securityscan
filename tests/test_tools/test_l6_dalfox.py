@@ -279,3 +279,32 @@ async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
     # Empty v3 findings wrapper must return [] (not treat wrapper dict as a finding).
     assert dalfox._parse_json_records('{"findings": [], "meta": {"findings_count": 0}}') == []
 
+    # Dalfox v3 prose evidence + filter.allowed must still populate unencoded_chars.
+    v3_parsed = dalfox.parse_dalfox_output(
+        json_output_text=json.dumps(
+            {
+                "findings": [
+                    {
+                        "type": "V",
+                        "inject_type": "inHTML",
+                        "method": "GET",
+                        "parameter": "q",
+                        "payload": "<svg>",
+                        "evidence": "DOM verification successful for param q (DOM marker)",
+                        "filter": {"allowed": ["<", ">", '"', "'"], "blocked": []},
+                    }
+                ]
+            }
+        ),
+        stdout_text="",
+        stderr_text="",
+        target="https://api.example.com/xssL1",
+        method="GET",
+        parameter_name="q",
+        parameter_location="QUERY",
+    )
+    assert len(v3_parsed.findings) == 1
+    assert "<" in v3_parsed.findings[0].unencoded_chars
+    assert ">" in v3_parsed.findings[0].unencoded_chars
+    assert "<" in v3_parsed.unencoded_chars
+
