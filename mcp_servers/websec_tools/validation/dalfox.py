@@ -28,6 +28,7 @@ from ._common import (
     format_cookie_header,
     header_get_ci,
     header_set_ci,
+    redact_sensitive_text,
     resolve_executable,
     run_subprocess,
     set_form_param,
@@ -675,7 +676,9 @@ async def detect_xss(
         )
 
         if returncode != 0 and not json_output_text.strip() and not stdout_text.strip():
-            raise ToolError("E_TOOL_FAILED", f"Dalfox exited with code {returncode}")
+            stderr_summary = redact_sensitive_text(stderr_text).strip().replace("\n", " ")[:200]
+            detail = f": {stderr_summary}" if stderr_summary else ""
+            raise ToolError("E_TOOL_FAILED", f"Dalfox exited with code {returncode}{detail}")
 
         parsed = parse_dalfox_output(
             json_output_text=json_output_text,

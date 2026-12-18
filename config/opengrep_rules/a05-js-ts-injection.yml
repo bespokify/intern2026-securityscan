@@ -286,6 +286,7 @@ rules:
       - pattern: Number(...)
     pattern-sinks:
       - pattern: eval($CODE)
+      - pattern: safeEval($CODE, ...)
       - pattern: $OBJ.eval($CODE)
       - pattern: new Function($CODE)
       - pattern: vm.runInNewContext($CODE, ...)

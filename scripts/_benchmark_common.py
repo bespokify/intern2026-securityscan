@@ -47,6 +47,10 @@ from websecuritycheck.pipeline import (  # noqa: E402
     collect_m1_with_diagnostics,
     run_module2,
 )
+from websecuritycheck.recon.auth_bootstrap import (  # noqa: E402
+    AuthSessionManager,
+    load_auth_config,
+)
 from websecuritycheck.triage import (  # noqa: E402
     CanaryConfig,
     CanarySignalRecord,
@@ -719,6 +723,12 @@ def run_benchmark_cli(
         help="Optional header 'Name: Value' (repeatable)",
     )
     parser.add_argument(
+        "--auth-config",
+        type=Path,
+        default=None,
+        help="Optional auth.yaml (json_api, html_form, or storage_state) for authenticated scans",
+    )
+    parser.add_argument(
         "--report",
         default=str(default_report_path),
         help="Path to write JSON benchmark report",
@@ -742,6 +752,16 @@ def run_benchmark_cli(
     modes_to_run = ("whitebox", "blackbox") if args.mode == "both" else (args.mode,)
 
     async def _runner() -> dict[str, dict[str, Any]]:
+        effective_headers = dict(auth_headers)
+        if args.auth_config is not None:
+            cfg = load_auth_config(args.auth_config)
+            mgr = AuthSessionManager(cfg, target_url=url, authorized_scope=[url])
+            boot = await mgr.bootstrap()
+            # Explicit --auth-header overrides bootstrapped headers if both provided.
+            merged = dict(boot.headers)
+            merged.update(effective_headers)
+            effective_headers = merged
+
         results: dict[str, dict[str, Any]] = {}
         for mode in modes_to_run:
             if mode == "whitebox":
@@ -751,7 +771,7 @@ def run_benchmark_cli(
                     gt,
                     url=url,
                     source_dir=args.source_dir,
-                    auth_headers=auth_headers,
+                    auth_headers=effective_headers,
                     include_browser=not args.no_browser,
                     include_js_bundles=include_js_bundles,
                     include_graphql=include_graphql,
@@ -762,7 +782,7 @@ def run_benchmark_cli(
                     target_name,
                     gt,
                     url=url,
-                    auth_headers=auth_headers,
+                    auth_headers=effective_headers,
                     include_browser=not args.no_browser,
                     include_js_bundles=include_js_bundles,
                     include_graphql=include_graphql,

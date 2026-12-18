@@ -31,7 +31,7 @@
     },
     {
       "id": "JS-WB-04",
-      "method": "POST",
+      "method": "GET",
       "path_contains": "/rest/track-order",
       "injection_subtype": "NOSQL_INJECTION",
       "notes": "MarsDB $where JavaScript expression injection"
