@@ -26,6 +26,7 @@ from ..ast_taint import (
     extract_handler_code_slice,
     trace_intraprocedural_sink_taint,
 )
+from ..ast_taint.template_safety import SAFE_ESCAPED_TEMPLATE_REASON
 from ..inputs import normalize_parameter_name
 from ..opengrep_adapter import validate_source_analysis_scope
 from ..sinks import (
@@ -234,6 +235,17 @@ def _stage3_correlate_sinks(
 
     for snk, man, evd, scope_res in allowed_sinks:
         meta = sink_metadata_map.get(snk.sink_id)
+        if meta and meta.ast_sanitization_reason == SAFE_ESCAPED_TEMPLATE_REASON:
+            diagnostics.append(
+                CorrelationDiagnostic(
+                    subject_ref=snk.sink_id,
+                    stage="input_sink",
+                    outcome="EXCLUDED",
+                    code="AST_PARAMETERIZED_OR_SANITIZED",
+                    reason=SAFE_ESCAPED_TEMPLATE_REASON,
+                )
+            )
+            continue
         taint_sources = list(meta.all_taint_sources) if meta and meta.all_taint_sources else []
         if (
             not taint_sources

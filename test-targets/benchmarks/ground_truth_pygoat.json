@@ -13,28 +13,28 @@
       "method": "ANY",
       "path_contains": "sql_lab",
       "injection_subtype": "SQL_INJECTION",
-      "notes": "Raw SQL string formatting in Django view"
+      "notes": "Raw SQL string formatting in Django view (/injection_sql_lab)"
     },
     {
       "id": "PG-WB-02",
       "method": "ANY",
-      "path_contains": "cmd_lab",
+      "path_contains": "/cmd_lab",
       "injection_subtype": "OS_COMMAND_INJECTION",
-      "notes": "subprocess.Popen/os.system with shell=True"
+      "notes": "subprocess.Popen/os.system with shell=True on /cmd_lab"
     },
     {
       "id": "PG-WB-03",
       "method": "ANY",
-      "path_contains": "ssti_lab",
-      "injection_subtype": "SSTI",
-      "notes": "Jinja2 Template(user_input).render()"
+      "path_contains": "/mitre/17/lab/api",
+      "injection_subtype": "OS_COMMAND_INJECTION",
+      "notes": "OS command injection on MITRE lab 17 ip parameter"
     },
     {
       "id": "PG-WB-04",
       "method": "ANY",
-      "path_contains": "xss_lab",
+      "path_contains": "xssL1",
       "injection_subtype": "XSS",
-      "notes": "Unescaped HTML response / mark_safe"
+      "notes": "Unescaped Django template |safe render on /xssL1"
     },
     {
       "id": "PG-WB-05",
@@ -42,6 +42,34 @@
       "path_contains": "a9_lab",
       "injection_subtype": "CODE_INJECTION",
       "notes": "Unsafe yaml.load / pickle deserialization in PyGoat v2.0.1 A9 lab (/a9_lab)"
+    },
+    {
+      "id": "PG-WB-06",
+      "method": "POST",
+      "path_contains": "/cmd_lab2",
+      "injection_subtype": "CODE_INJECTION",
+      "notes": "Dynamic eval/exec code injection on /cmd_lab2"
+    },
+    {
+      "id": "PG-WB-07",
+      "method": "POST",
+      "path_contains": "/mitre/25/lab/api",
+      "injection_subtype": "CODE_INJECTION",
+      "notes": "Dynamic expression evaluation on MITRE lab 25"
+    },
+    {
+      "id": "PG-WB-08",
+      "method": "POST",
+      "path_contains": "/auth_lab/login",
+      "injection_subtype": "XSS",
+      "notes": "Unescaped HTML response on /auth_lab/login"
+    },
+    {
+      "id": "PG-WB-09",
+      "method": "POST",
+      "path_contains": "/auth_lab/signup",
+      "injection_subtype": "XSS",
+      "notes": "Unescaped HTML response on /auth_lab/signup"
     }
   ],
   "blackbox_expected": [

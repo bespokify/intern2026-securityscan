@@ -356,6 +356,9 @@ rules:
     pattern-sinks:
       - pattern: $RES.send($HTML)
       - pattern: $RES.write($HTML)
+      - patterns:
+          - pattern: $RES.render($VIEW, $HTML, ...)
+          - focus-metavariable: $HTML
       - pattern: $EL.innerHTML = $HTML
       - pattern: $EL.outerHTML = $HTML
       - pattern: document.write($HTML)

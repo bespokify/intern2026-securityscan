@@ -35,6 +35,13 @@
       "path_contains": "/app/calc",
       "injection_subtype": "CODE_INJECTION",
       "notes": "eval() on arithmetic expression input"
+    },
+    {
+      "id": "DV-WB-05",
+      "method": "GET",
+      "path_contains": "/app/redirect",
+      "injection_subtype": "CRLF_INJECTION",
+      "notes": "Unvalidated redirect URL header injection on /app/redirect"
     }
   ],
   "blackbox_expected": [

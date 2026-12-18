@@ -49,6 +49,34 @@
       "path_contains": "/b2b/v2/orders",
       "injection_subtype": "CODE_INJECTION",
       "notes": "vm2/eval execution on orderLinesData"
+    },
+    {
+      "id": "JS-WB-07",
+      "method": "GET",
+      "path_contains": "/rest/products/{id}/reviews",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB review lookup using unvalidated product id"
+    },
+    {
+      "id": "JS-WB-08",
+      "method": "PUT",
+      "path_contains": "/rest/order-history/{id}/delivery-status",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB update query on delivery-status route id"
+    },
+    {
+      "id": "JS-WB-09",
+      "method": "POST",
+      "path_contains": "/profile/image/url",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB update with untrusted imageUrl field"
+    },
+    {
+      "id": "JS-WB-10",
+      "method": "POST",
+      "path_contains": "/rest/deluxe-membership",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB query on deluxe membership upgrade flow"
     }
   ],
   "blackbox_expected": [

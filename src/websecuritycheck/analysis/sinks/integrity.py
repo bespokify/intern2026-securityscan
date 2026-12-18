@@ -25,6 +25,7 @@ from ..ast_taint import (
     AstTaintTraceResult,
     trace_intraprocedural_sink_taint,
 )
+from ..ast_taint.template_safety import check_template_render_safety
 from ..opengrep_adapter import validate_source_analysis_scope
 from .models import SinkCorrelationMetadata, SinkExtractionResult, _compute_confidence
 from .trace_parser import _WHOLE_BODY_READER_RE, sanitize_sink_text
@@ -330,12 +331,23 @@ def enrich_sinks_with_ast_taint(
                 route_path=matched_route,
             )
 
+        is_safe_tpl = False
+        safe_tpl_reason: str | None = None
+        if snk.sink_kind == SinkKind.HTML_OUTPUT:
+            is_safe_tpl, safe_tpl_reason = check_template_render_safety(
+                repo_root, snk.file_path, snk.start_line
+            )
+
         updated_snk = snk
         updated_meta = meta.model_copy(
             update={
                 "candidate_input_names_in_handler": list(ast_res.candidate_input_names_in_handler),
-                "ast_sanitized_or_parameterized": ast_res.is_sanitized_or_parameterized,
-                "ast_sanitization_reason": ast_res.sanitization_reason,
+                "ast_sanitized_or_parameterized": (
+                    True if is_safe_tpl else ast_res.is_sanitized_or_parameterized
+                ),
+                "ast_sanitization_reason": (
+                    safe_tpl_reason if is_safe_tpl else ast_res.sanitization_reason
+                ),
             }
         )
         ast_prov: dict[str, Any] | None = None
