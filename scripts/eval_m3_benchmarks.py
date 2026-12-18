@@ -96,8 +96,8 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                 {
                     "id": "PG-M3-02",
                     "method": "POST",
-                    "path": "/sql_lab",
-                    "path_contains": "/sql_lab",
+                    "path": "/injection_sql_lab",
+                    "path_contains": "/injection_sql_lab",
                     "parameter": "name",
                     "location": InputLocation.FORM.value,
                     "category": "SQL_INJECTION",

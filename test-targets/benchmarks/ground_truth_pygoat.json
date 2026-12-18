@@ -39,9 +39,9 @@
     {
       "id": "PG-WB-05",
       "method": "ANY",
-      "path_contains": "insec_des_lab",
+      "path_contains": "a9_lab",
       "injection_subtype": "CODE_INJECTION",
-      "notes": "Unsafe yaml.load / eval / pickle deserialization"
+      "notes": "Unsafe yaml.load / pickle deserialization in PyGoat v2.0.1 A9 lab (/a9_lab)"
     }
   ],
   "blackbox_expected": [

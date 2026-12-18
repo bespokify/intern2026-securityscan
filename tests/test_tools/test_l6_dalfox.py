@@ -210,6 +210,7 @@ def test_detect_xss_registered_in_server():
 async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
     captured_argv: list[str] = []
     captured_cfg: dict = {}
+    captured_cookie_raw: list[str] = []
 
     async def fake_probe(
         url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
@@ -228,11 +229,13 @@ async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
         out_path = Path(argv[argv.index("-o") + 1])
         cfg_path = Path(argv[argv.index("--config") + 1])
         captured_cfg.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        cookie_path = Path(argv[argv.index("--cookie-from-raw") + 1])
+        captured_cookie_raw.append(cookie_path.read_text(encoding="utf-8"))
         poc = "<svg onload=alert(1)>"
         out_path.write_text(
             json.dumps(
                 {
-                    "pocs": [
+                    "findings": [
                         {
                             "type": "V",
                             "inject_type": "inHTML-URL",
@@ -267,7 +270,12 @@ async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
     assert "--workers=1" in captured_argv
     assert any(a.startswith("--scan-timeout=") for a in captured_argv)
     assert captured_cfg.get("headers") == ["Authorization: Bearer v3-secret"]
-    assert captured_cfg.get("cookies") == ["sessionid=v3-cookie"]
+    assert "cookies" not in captured_cfg
+    assert captured_cookie_raw and "Cookie: sessionid=v3-cookie" in captured_cookie_raw[0]
+    assert not Path(captured_argv[captured_argv.index("--cookie-from-raw") + 1]).exists()
     assert len(res["data"]["findings"]) == 1
     assert res["data"]["findings"][0]["finding_type"] == "V"
+
+    # Empty v3 findings wrapper must return [] (not treat wrapper dict as a finding).
+    assert dalfox._parse_json_records('{"findings": [], "meta": {"findings_count": 0}}') == []
 

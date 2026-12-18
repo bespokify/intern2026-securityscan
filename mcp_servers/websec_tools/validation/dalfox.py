@@ -224,9 +224,9 @@ def _parse_json_records(raw_text: str) -> list[dict[str, Any]]:
         if isinstance(parsed, list):
             return [item for item in parsed if isinstance(item, dict)]
         if isinstance(parsed, dict):
-            nested = parsed.get("results") or parsed.get("findings") or parsed.get("pocs")
-            if isinstance(nested, list):
-                return [item for item in nested if isinstance(item, dict)]
+            for key in ("results", "findings", "pocs"):
+                if key in parsed and isinstance(parsed[key], list):
+                    return [item for item in parsed[key] if isinstance(item, dict)]
             targets = parsed.get("targets")
             if isinstance(targets, list):
                 collected: list[dict[str, Any]] = []
@@ -237,8 +237,9 @@ def _parse_json_records(raw_text: str) -> list[dict[str, Any]]:
                         sub = tgt.get(key)
                         if isinstance(sub, list):
                             collected.extend(item for item in sub if isinstance(item, dict))
-                if collected:
-                    return collected
+                return collected
+            if "meta" in parsed and "type" not in parsed and "finding_type" not in parsed:
+                return []
             return [parsed]
     except json.JSONDecodeError:
         pass
@@ -457,10 +458,10 @@ def _build_dalfox_config(
         else:
             header_list.append(f"{name}: {value}")
     if major_version >= 3:
+        # Dalfox v3 loads cookies via --cookie-from-raw (ephemeral 0o600 file);
+        # non-cookie headers go in the ephemeral JSON config.
         if header_list:
             config["headers"] = header_list
-        if cookie_val:
-            config["cookies"] = [cookie_val]
     else:
         if header_list:
             config["header"] = header_list
@@ -731,6 +732,15 @@ async def detect_xss(
                 tmp_path / "dalfox_config.json", json.dumps(config_payload)
             )
             argv.extend(["--config", str(cfg_file)])
+
+        if major_version >= 3:
+            cookie_hdr = header_get_ci(merged_headers, "Cookie")
+            if cookie_hdr:
+                raw_cookie_text = (
+                    f"GET / HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_hdr}\r\n\r\n"
+                )
+                cookie_file = write_ephemeral_file(tmp_path / "dalfox_cookie.raw", raw_cookie_text)
+                argv.extend(["--cookie-from-raw", str(cookie_file)])
 
         _assert_safe_argv(argv)
 
