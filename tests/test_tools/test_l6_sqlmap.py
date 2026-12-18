@@ -540,3 +540,72 @@ async def test_detect_sqli_form_preflight_ignores_cross_origin_action():
     assert captured_req_http
     assert "evil_tok" not in captured_req_http[0]
 
+
+@async_test
+async def test_detect_sqli_preflight_prefers_post_form_over_get_and_checks_final_url_origin():
+    captured_req_http: list[str] = []
+    large_prefix = "<!-- " + ("x" * 4096) + " -->"
+
+    async def fake_probe_post_vs_get(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": url,
+                "status": 200,
+                "response_body_text": (
+                    large_prefix
+                    + '<form method="GET" action="/search"><input name="name"></form>'
+                    + '<form method="POST" action="/injection_sql_lab">'
+                    + '<input type="hidden" name="csrfmiddlewaretoken" value="post_tok_4k">'
+                    + '<input type="text" name="name"><input type="password" name="pass">'
+                    + "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe_post_vs_get,
+        executable="/usr/bin/sqlmap",
+    )
+    assert "csrfmiddlewaretoken=post_tok_4k" in captured_req_http[-1]
+
+    async def fake_probe_cross_origin_final_url(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": "https://other.example/login",
+                "status": 200,
+                "response_body_text": (
+                    '<form method="POST">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="xorigin_tok">'
+                    '<input name="name"></form>'
+                ),
+            }
+        }
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe_cross_origin_final_url,
+        executable="/usr/bin/sqlmap",
+    )
+    assert "xorigin_tok" not in captured_req_http[-1]
+
+

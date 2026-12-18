@@ -9,11 +9,13 @@ from ..opengrep_adapter import _IGNORED_DIRS
 
 SAFE_ESCAPED_TEMPLATE_REASON = "SAFE_ESCAPED_TEMPLATE"
 
-_JS_RENDER_CALL_RE = re.compile(
+_JS_RENDER_ANY_RE = re.compile(r"\.\s*render\s*\(")
+_JS_RENDER_LITERAL_RE = re.compile(
     r"\.\s*render\s*\(\s*(['\"`])([^'\"`\r\n]{1,200})\1",
 )
-_PY_RENDER_CALL_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])render\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,\s*(['\"])([^'\"\r\n]{1,200})\1",
+_PY_RENDER_ANY_RE = re.compile(r"(?<![A-Za-z0-9_.])render\s*\(")
+_PY_RENDER_LITERAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])render\s*\(\s*[A-Za-z_][A-Za-z0-9_.]*\s*,\s*(['\"])([^'\"\r\n]{1,200})\1",
 )
 _EJS_UNESCAPED_RE = re.compile(r"<%-")
 _DJANGO_UNESCAPED_RE = re.compile(
@@ -102,11 +104,30 @@ def check_template_render_safety(
     if sink_line < 1 or sink_line > len(lines):
         return False, None
 
-    # Inspect a small window around sink_line to cover multi-line render(...) calls.
-    window = "\n".join(lines[max(0, sink_line - 1) : min(len(lines), sink_line + 3)])
-    match = _JS_RENDER_CALL_RE.search(window) if is_js else _PY_RENDER_CALL_RE.search(window)
-    if match is None:
+    # Locate the enclosing render(...) call at or immediately above sink_line
+    # (Opengrep focus-metavariable may point to the context arg in a multi-line call),
+    # stopping at function boundaries so neighboring handlers never bleed in.
+    any_re = _JS_RENDER_ANY_RE if is_js else _PY_RENDER_ANY_RE
+    call_start_idx: int | None = None
+    floor_idx = max(0, sink_line - 6)
+    for idx in range(sink_line - 1, floor_idx - 1, -1):
+        line_txt = lines[idx]
+        if any_re.search(line_txt) is not None:
+            call_start_idx = idx
+            break
+        stripped = line_txt.lstrip()
+        if stripped.startswith(("def ", "async def ", "function ")):
+            break
+
+    if call_start_idx is None:
         return False, None
+
+    window = "\n".join(lines[call_start_idx : min(len(lines), sink_line + 3)])
+    lit_re = _JS_RENDER_LITERAL_RE if is_js else _PY_RENDER_LITERAL_RE
+    match = lit_re.search(window)
+    if match is None:
+        # Dynamic/non-literal template render call fails closed to avoid FPs.
+        return True, SAFE_ESCAPED_TEMPLATE_REASON
 
     tpl_name = match.group(2)
     tpl_path = _find_template_file(repo_root, tpl_name, is_js=is_js)

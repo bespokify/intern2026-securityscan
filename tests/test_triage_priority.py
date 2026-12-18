@@ -77,3 +77,14 @@ def test_js_bundle_minified_angular_http_post_infers_nearby_formgroup_keys() -> 
     ]
     assert len(login_eps) == 1
     assert set(login_eps[0]["body_params"]) >= {"email", "password"}
+
+    # Keyword literal second argument (null/undefined) must NOT borrow adjacent FormGroup keys.
+    null_bundle = (
+        't.form=new r.FormGroup({email:new r.FormControl("")});'
+        'function ping(){return e.http.post(this.host+"/rest/ping",null)}'
+    )
+    null_eps = extract_endpoints_from_js(null_bundle, base_origin="http://192.168.137.1:3000")
+    ping_eps = [ep for ep in null_eps if ep["method"] == "POST" and ep["path"] == "/rest/ping"]
+    assert len(ping_eps) == 1
+    assert ping_eps[0]["body_params"] == []
+

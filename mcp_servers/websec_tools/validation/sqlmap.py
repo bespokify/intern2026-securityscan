@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import probes
 from .._urls import same_origin
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
@@ -704,6 +704,28 @@ def _extract_csrf_cookie_value(headers: dict[str, str], cookies: dict[str, str])
     return None
 
 
+async def _default_form_preflight_probe(
+    url: str,
+    *,
+    method: str = "GET",
+    timeout_seconds: float = 10.0,
+    headers: dict[str, str] | None = None,
+    body: str | None = None,
+) -> dict[str, Any]:
+    """Bounded, no-redirect GET probe reading up to 256KB HTML for CSRF/form discovery."""
+    _ = (method, body)
+    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout_seconds) as client:
+        resp = await client.get(url, headers=headers or {})
+        return {
+            "data": {
+                "url": url,
+                "final_url": str(resp.url),
+                "status": resp.status_code,
+                "response_body_text": resp.text[:256_000],
+            }
+        }
+
+
 async def _preflight_form_context(
     target: str,
     parameter_name: str,
@@ -725,6 +747,9 @@ async def _preflight_form_context(
     status_code = int(data.get("status") or 0)
     if status_code >= 400 or status_code in {301, 302, 303, 307, 308}:
         return None
+    final_url = str(data.get("final_url") or data.get("url") or target)
+    if not same_origin(target, final_url):
+        return None
     body_text = str(data.get("response_body_text") or "")
     if not body_text:
         return None
@@ -733,17 +758,20 @@ async def _preflight_form_context(
     parser.feed(body_text[:256_000])
     parser.close()
 
-    selected: dict[str, Any] | None = None
+    matching_forms: list[dict[str, Any]] = []
     for form in parser.forms:
         action = form["action"]
-        resolved_action = urljoin(target, action) if action else target
+        resolved_action = urljoin(final_url, action) if action else final_url
         if not same_origin(target, resolved_action):
             continue
         if parameter_name in form["inputs"] or parameter_name in form["hidden"]:
-            selected = form
-            break
-    if selected is None:
+            matching_forms.append(form)
+    if not matching_forms:
         return None
+    selected = next(
+        (f for f in matching_forms if f.get("method") in {"POST", "PUT", "PATCH"}),
+        matching_forms[0],
+    )
 
     pairs: list[tuple[str, str]] = []
     for k, v in selected["hidden"].items():
@@ -828,7 +856,7 @@ async def detect_sqli(
                 safe_param,
                 safe_headers,
                 safe_cookies,
-                probe_fn=probe_fn or probes.probe_http,
+                probe_fn=probe_fn or _default_form_preflight_probe,
             )
 
     exe = _resolve_executable(executable)

@@ -65,6 +65,10 @@ _CLIENT_METHOD_RE = re.compile(
 _FORMGROUP_RE = re.compile(r"\bFormGroup\s*\(\s*\{")
 _NEARBY_FORMGROUP_WINDOW = 1500
 _MAX_FORMGROUP_KEYS = 10
+_JS_NON_PAYLOAD_KEYWORDS = frozenset(
+    {"null", "undefined", "true", "false", "void", "this", "new", "typeof"}
+)
+_LEADING_IDENT_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)")
 _FETCH_CALL_RE = re.compile(
     r"\bfetch\s*\(\s*(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
     r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
@@ -332,16 +336,19 @@ def extract_endpoints_from_js(js_text: str, *, base_origin: str) -> list[dict[st
             and method in {"POST", "PUT", "PATCH"}
             and (js_text[next_arg].isalpha() or js_text[next_arg] in {"_", "$"})
         ):
-            win_start = max(0, match.start() - _NEARBY_FORMGROUP_WINDOW)
-            win_end = min(len(js_text), match.end() + _NEARBY_FORMGROUP_WINDOW)
-            window = js_text[win_start:win_end]
-            fg_matches = list(_FORMGROUP_RE.finditer(window))
-            if fg_matches:
-                call_rel = match.start() - win_start
-                nearest = min(fg_matches, key=lambda m: abs(m.start() - call_rel))
-                extracted = _extract_balanced(window, nearest.end() - 1, "{", "}")
-                if extracted is not None:
-                    body_params.extend(_extract_object_keys(extracted[0])[:_MAX_FORMGROUP_KEYS])
+            ident_m = _LEADING_IDENT_RE.match(js_text, next_arg)
+            ident_tok = ident_m.group(1) if ident_m else ""
+            if ident_tok and ident_tok not in _JS_NON_PAYLOAD_KEYWORDS:
+                win_start = max(0, match.start() - _NEARBY_FORMGROUP_WINDOW)
+                win_end = min(len(js_text), match.end() + _NEARBY_FORMGROUP_WINDOW)
+                window = js_text[win_start:win_end]
+                fg_matches = list(_FORMGROUP_RE.finditer(window))
+                if fg_matches:
+                    call_rel = match.start() - win_start
+                    nearest = min(fg_matches, key=lambda m: abs(m.start() - call_rel))
+                    extracted = _extract_balanced(window, nearest.end() - 1, "{", "}")
+                    if extracted is not None:
+                        body_params.extend(_extract_object_keys(extracted[0])[:_MAX_FORMGROUP_KEYS])
         _record(method, path, query_params, body_params)
 
     # 2. fetch(url[, options]) calls

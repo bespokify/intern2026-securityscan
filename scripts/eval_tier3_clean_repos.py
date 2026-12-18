@@ -45,9 +45,8 @@ def _matches_known_upstream(
     entries: Sequence[dict[str, str]],
 ) -> bool:
     for entry in entries:
-        if entry.get("rule_id") == rule_id and location.startswith(
-            str(entry.get("location_prefix") or "")
-        ):
+        prefix = str(entry.get("location_prefix") or "").strip()
+        if prefix and entry.get("rule_id") == rule_id and location.startswith(prefix):
             return True
     return False
 

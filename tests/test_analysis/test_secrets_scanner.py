@@ -125,3 +125,17 @@ def test_tier3_known_upstream_manifest_separates_upstream_tp_from_scanner_fp(
     assert res["unaccounted_crit_high_fp"] == 0
     assert res["passed_zero_crit_high_fp"] is True
 
+
+def test_tier3_known_upstream_rejects_empty_location_prefix() -> None:
+    from scripts.eval_tier3_clean_repos import _matches_known_upstream
+
+    assert (
+        _matches_known_upstream(
+            "JWT_WEAK_CONFIG",
+            "src/other.ts:10",
+            [{"rule_id": "JWT_WEAK_CONFIG", "location_prefix": ""}],
+        )
+        is False
+    )
+
+

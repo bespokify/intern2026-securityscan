@@ -101,6 +101,8 @@ def _inject_location(
                     if sep and cname.strip() == "csrftoken" and cval.strip():
                         csrf_val = cval.strip()
                         break
+                if csrf_val:
+                    break
         if csrf_val:
             if not any(k.casefold() == "x-csrftoken" for k in headers):
                 headers["X-CSRFToken"] = csrf_val
@@ -337,7 +339,15 @@ class SafeHttpVerifyAdapter:
             base_headers.update(mat_req.headers)
             if mat_req.cookies:
                 cookie_str = "; ".join(f"{k}={v}" for k, v in mat_req.cookies.items())
-                base_headers["Cookie"] = cookie_str
+                existing_key = next(
+                    (k for k in base_headers if k.casefold() == "cookie"), None
+                )
+                if existing_key is not None and base_headers[existing_key].strip():
+                    base_headers[existing_key] = (
+                        f"{base_headers[existing_key].rstrip('; ')}; {cookie_str}"
+                    )
+                else:
+                    base_headers["Cookie"] = cookie_str
 
         client_kwargs: dict[str, Any] = {
             "timeout": float(request.timeout_seconds),

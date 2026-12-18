@@ -82,6 +82,7 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
                     "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "skip_baseline": True,
                     "seed_raw_request": (
                         f"POST /rest/user/login HTTP/1.1\r\n"
                         f"Host: {host}:3000\r\n"
@@ -148,7 +149,7 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                         "verify_mode": "CMD_ECHO_CANARY",
                         "payload_candidates": [
                             "127.0.0.1; echo $((137*73))",
-                            "127.0.0.1; echo $((139*71))",
+                            "127.0.0.1 && echo $((137*73))",
                         ],
                         "expected_marker": "10001",
                     },
@@ -204,7 +205,7 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                         "verify_mode": "CMD_ECHO_CANARY",
                         "payload_candidates": [
                             "127.0.0.1; echo $((137*73))",
-                            "127.0.0.1; echo $((139*71))",
+                            "127.0.0.1 && echo $((137*73))",
                         ],
                         "expected_marker": "10001",
                     },
@@ -220,7 +221,7 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "capability_id": "SAFE_HTTP_VERIFY",
                     "capability_arguments": {
                         "verify_mode": "CODE_EVAL_ARITHMETIC",
-                        "payload_candidates": ["137*73", "139*71"],
+                        "payload_candidates": ["137*73", "(137*73)"],
                         "expected_marker": "10001",
                     },
                 },
@@ -251,7 +252,7 @@ def _build_handoff(
     if auth_ref:
         resolved["auth_ref"] = auth_ref
     if request_artifact_ref:
-        resolved["request_artifact_ref"] = request_artifact_ref
+        resolved["request_template_ref"] = request_artifact_ref
 
     capability_id = str(case["capability_id"])
     if capability_id == "UNAUTH_ACCESS_CHECK":
@@ -280,6 +281,20 @@ def _build_handoff(
             }
         ]
         agg_budget = 10
+    elif case.get("skip_baseline"):
+        primary_budget = 100 if capability_id == "SQLI_DETECTION" else 80
+        test_cases = [
+            {
+                "test_case_id": "TC-001",
+                "tactic_step_ref": "primary_m3_verify",
+                "capability_id": capability_id,
+                "dependencies": [],
+                "stop_conditions": ["VERIFIED_PROOF_FOUND", "RATE_LIMITED"],
+                "max_requests": primary_budget,
+                "capability_arguments": dict(case.get("capability_arguments") or {}),
+            }
+        ]
+        agg_budget = primary_budget + 10
     else:
         primary_budget = 100 if capability_id == "SQLI_DETECTION" else 80
         test_cases = [
