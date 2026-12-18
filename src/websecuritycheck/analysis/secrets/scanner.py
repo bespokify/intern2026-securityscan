@@ -137,11 +137,19 @@ def _shannon_entropy(value: str) -> float:
     )
 
 
+_ENV_INTERPOLATION_RE = re.compile(
+    r"^(?:\$\{[A-Za-z_][A-Za-z0-9_:-]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$"
+)
+
+
 def _is_placeholder(value: str) -> bool:
-    low = value.casefold()
+    stripped = value.strip()
+    if _ENV_INTERPOLATION_RE.match(stripped):
+        return True
+    low = stripped.casefold()
     if any(marker in low for marker in _PLACEHOLDER_MARKERS):
         return True
-    return len(set(value)) <= 2
+    return len(set(stripped)) <= 2
 
 
 def _is_test_or_example_path(rel_posix: str) -> bool:

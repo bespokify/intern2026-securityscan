@@ -90,3 +90,38 @@ def test_secrets_scanner_skips_ignored_dirs_and_binary_or_oversized_files(tmp_pa
     result = scan_repository_secrets(tmp_path, max_file_bytes=1024)
     assert result.findings == ()
     assert result.skipped_files >= 2
+
+
+def test_db_uri_with_env_var_interpolation_is_ignored_but_real_dollar_password_is_flagged(
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@localhost:5432/app\n"
+        "MYSQL_URL=mysql://root:$MYSQL_ROOT_PASSWORD@localhost:3306/app\n"
+        "REAL_DB=postgresql://admin:Sup3r$ecretP4ss99@db.internal:5432/prod\n",
+        encoding="utf-8",
+    )
+    res = scan_repository_secrets(tmp_path)
+    lines = [f.line for f in res.findings]
+    assert lines == [3]
+    assert res.findings[0].detector_id == "db_connection_uri_credentials"
+
+
+def test_tier3_known_upstream_manifest_separates_upstream_tp_from_scanner_fp(
+    tmp_path: Path,
+) -> None:
+    from scripts.eval_tier3_clean_repos import evaluate_clean_repository
+
+    auth_dir = tmp_path / "src" / "app" / "routes" / "auth"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / "token.utils.ts").write_text(
+        "import jwt from 'jsonwebtoken';\n"
+        "export const sign = (u: any) => jwt.sign(u, process.env.JWT_SECRET || 'superSecret');\n",
+        encoding="utf-8",
+    )
+    res = evaluate_clean_repository("realworld-express", tmp_path)
+    assert res["known_upstream_tp"] == 1
+    assert res["unaccounted_crit_high_fp"] == 0
+    assert res["passed_zero_crit_high_fp"] is True
+

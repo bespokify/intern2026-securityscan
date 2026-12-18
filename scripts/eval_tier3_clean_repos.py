@@ -23,13 +23,48 @@ from websecuritycheck.analysis.secrets import scan_repository_secrets  # noqa: E
 from websecuritycheck.predeploy import build_predeploy_report  # noqa: E402
 
 DEFAULT_REPORT_PATH = REPO_ROOT / ".pytest_cache" / "reports" / "tier3_clean_repos_eval.json"
+DEFAULT_KNOWN_UPSTREAM_PATH = (
+    REPO_ROOT / "test-targets" / "benchmarks" / "tier3_known_upstream.json"
+)
 
 
-def evaluate_clean_repository(name: str, repo_path: str | Path) -> dict[str, Any]:
+def _load_known_upstream(path: Path | None) -> dict[str, list[dict[str, str]]]:
+    if path is None or not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    repos = raw.get("repos")
+    return repos if isinstance(repos, dict) else {}
+
+
+def _matches_known_upstream(
+    rule_id: str,
+    location: str,
+    entries: Sequence[dict[str, str]],
+) -> bool:
+    for entry in entries:
+        if entry.get("rule_id") == rule_id and location.startswith(
+            str(entry.get("location_prefix") or "")
+        ):
+            return True
+    return False
+
+
+def evaluate_clean_repository(
+    name: str,
+    repo_path: str | Path,
+    *,
+    known_upstream_path: Path | None = DEFAULT_KNOWN_UPSTREAM_PATH,
+) -> dict[str, Any]:
     """Run deterministic SDK static checks on a clean production repo and measure FP counts."""
     root = Path(repo_path).resolve()
     if not root.is_dir():
         raise ValueError(f"Clean benchmark repo does not exist: {root}")
+
+    known_map = _load_known_upstream(known_upstream_path)
+    known_entries = known_map.get(name, [])
 
     sec_res = scan_repository_secrets(root)
     ag_res = analyze_auth_guard_surface(root)
@@ -49,11 +84,17 @@ def evaluate_clean_repository(name: str, repo_path: str | Path) -> dict[str, Any
     }
     by_layer: Counter[str] = Counter()
     crit_high_samples: list[dict[str, Any]] = []
+    known_upstream_tp = 0
 
     for uf in report.findings:
-        by_severity[uf.severity] = by_severity.get(uf.severity, 0) + 1
         for layer in uf.source_layers:
             by_layer[layer] += 1
+        if uf.severity in {"CRITICAL", "HIGH"} and _matches_known_upstream(
+            uf.rule_id, uf.location, known_entries
+        ):
+            known_upstream_tp += 1
+            continue
+        by_severity[uf.severity] = by_severity.get(uf.severity, 0) + 1
         if uf.severity in {"CRITICAL", "HIGH"}:
             crit_high_samples.append(
                 {
@@ -65,7 +106,8 @@ def evaluate_clean_repository(name: str, repo_path: str | Path) -> dict[str, Any
                 }
             )
 
-    passed = by_severity["CRITICAL"] == 0 and by_severity["HIGH"] == 0
+    unaccounted_crit_high_fp = by_severity["CRITICAL"] + by_severity["HIGH"]
+    passed = unaccounted_crit_high_fp == 0
     return {
         "name": name,
         "path": str(root),
@@ -73,6 +115,8 @@ def evaluate_clean_repository(name: str, repo_path: str | Path) -> dict[str, Any
         "suppressed_count": report.suppressed_count,
         "by_severity": by_severity,
         "by_layer": dict(sorted(by_layer.items())),
+        "known_upstream_tp": known_upstream_tp,
+        "unaccounted_crit_high_fp": unaccounted_crit_high_fp,
         "passed_zero_crit_high_fp": passed,
         "crit_high_samples": crit_high_samples[:20],
     }
