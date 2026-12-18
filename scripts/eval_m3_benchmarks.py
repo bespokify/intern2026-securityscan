@@ -82,12 +82,11 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
                     "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
-                    "skip_baseline": True,
                     "seed_raw_request": (
                         f"POST /rest/user/login HTTP/1.1\r\n"
                         f"Host: {host}:3000\r\n"
                         "Content-Type: application/json\r\n\r\n"
-                        '{"email":"admin@juice-sh.op","password":"x"}'
+                        '{"email":"admin@juice-sh.op","password":"admin123"}'
                     ),
                 },
                 {

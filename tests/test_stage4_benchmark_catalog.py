@@ -44,8 +44,8 @@ def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
             if seed_ref is not None:
                 assert handoff["resolved_target"]["request_template_ref"] == seed_ref
             if case["id"] == "JS-M3-03":
-                # Login SQLi returns 401 on invalid password; must invoke SQLI_DETECTION directly.
-                assert handoff["plan"]["test_cases"][0]["capability_id"] == "SQLI_DETECTION"
+                assert handoff["plan"]["test_cases"][0]["capability_id"] == "HTTP_REQUEST"
+                assert handoff["plan"]["test_cases"][1]["capability_id"] == "SQLI_DETECTION"
 
 
 def test_milestone_report_renders_known_upstream_tp_and_pass_gate(tmp_path) -> None:

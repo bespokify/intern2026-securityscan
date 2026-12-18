@@ -135,6 +135,22 @@ class HttpBaselineAdapter:
             auth_ref=request.auth_ref,
         )
         headers = dict(materialized.headers)
+        req_body = materialized.body
+        if materialized.raw_request and req_body is None:
+            head_block, sep, raw_body = materialized.raw_request.partition("\r\n\r\n")
+            if not sep:
+                head_block, sep, raw_body = materialized.raw_request.partition("\n\n")
+            if sep:
+                req_body = raw_body or None
+                for raw_line in head_block.splitlines()[1:]:
+                    if ":" not in raw_line:
+                        continue
+                    h_name, h_val = raw_line.split(":", 1)
+                    h_name = h_name.strip()
+                    if h_name.casefold() != "host" and not any(
+                        k.casefold() == h_name.casefold() for k in headers
+                    ):
+                        headers[h_name] = h_val.strip()
         if materialized.cookies and not any(k.casefold() == "cookie" for k in headers):
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in materialized.cookies.items())
 
@@ -149,7 +165,7 @@ class HttpBaselineAdapter:
                     request.target_url,
                     method=request.method,
                     headers=headers or None,
-                    body=materialized.body,
+                    body=req_body,
                 )
             except ToolError as exc:
                 return HttpRequestCapabilityOutput(

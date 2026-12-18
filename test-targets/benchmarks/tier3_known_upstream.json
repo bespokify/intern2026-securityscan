@@ -1,6 +1,13 @@
 {
   "schema": "websecuritycheck.tier3_known_upstream.v1",
   "repos": {
+    "fastapi-template": [
+      {
+        "rule_id": "AUTH_GUARD_MISSING",
+        "location_prefix": "backend/app/api/routes/private.py:",
+        "reason": "Local-only dev helper router conditionally mounted only when settings.ENVIRONMENT == 'local' in backend/app/api/main.py"
+      }
+    ],
     "realworld-express": [
       {
         "rule_id": "JWT_WEAK_CONFIG",
