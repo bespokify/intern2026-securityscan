@@ -73,6 +73,7 @@ FORBIDDEN_FLAGS = frozenset(
 )
 _FORBIDDEN_FLAG_PREFIXES = (
     "--blind=",
+    "--blind-oob",
     "--mining-dict",
     "--mining-dom",
     "--remote-",
@@ -80,6 +81,9 @@ _FORBIDDEN_FLAG_PREFIXES = (
     "--proxy=",
     "--custom-payload=",
 )
+
+_DALFOX_VERSION_RE = re.compile(r"\b(?:dalfox\s+v?|v)?(\d+)\.\d+", re.IGNORECASE)
+_DALFOX_VERSION_CACHE: dict[str, int] = {}
 
 _DANGEROUS_XSS_CHARS = ("<", ">", '"', "'", "`")
 _CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -137,10 +141,10 @@ class DalfoxExecutionData(BaseModel):
 
 def _assert_safe_argv(argv: list[str]) -> None:
     """Enforce hard safety guardrails on constructed Dalfox CLI arguments."""
-    if "--skip-mining-all" not in argv:
+    if "--skip-mining-all" not in argv and "--skip-mining" not in argv:
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            "Dalfox argv must enforce --skip-mining-all",
+            "Dalfox argv must enforce --skip-mining-all (v2) or --skip-mining (v3)",
         )
     if "--format=json" not in argv and "--format" not in argv:
         raise ToolError("E_INVALID_ARGUMENT", "Dalfox argv must enforce JSON output format")
@@ -150,6 +154,22 @@ def _assert_safe_argv(argv: list[str]) -> None:
         forbidden_prefixes=_FORBIDDEN_FLAG_PREFIXES,
         tool_label="Dalfox",
     )
+
+
+async def _detect_dalfox_major_version(exe: str) -> int:
+    """Detect whether the installed Dalfox binary is v3+ or legacy v2 (cached per path)."""
+    cached = _DALFOX_VERSION_CACHE.get(exe)
+    if cached is not None:
+        return cached
+    try:
+        rc, out_b, err_b = await run_subprocess([exe, "--version"], 3.0, tool_label="Dalfox")
+    except ToolError:
+        return 2
+    combined = (out_b + b"\n" + err_b).decode("utf-8", errors="replace")
+    match = _DALFOX_VERSION_RE.search(combined)
+    major = int(match.group(1)) if (rc == 0 and match) else 2
+    _DALFOX_VERSION_CACHE[exe] = major
+    return major
 
 
 def _classify_reflection_context(inject_type: str, evidence: str, payload: str) -> str:
@@ -204,9 +224,21 @@ def _parse_json_records(raw_text: str) -> list[dict[str, Any]]:
         if isinstance(parsed, list):
             return [item for item in parsed if isinstance(item, dict)]
         if isinstance(parsed, dict):
-            nested = parsed.get("results") or parsed.get("findings")
+            nested = parsed.get("results") or parsed.get("findings") or parsed.get("pocs")
             if isinstance(nested, list):
                 return [item for item in nested if isinstance(item, dict)]
+            targets = parsed.get("targets")
+            if isinstance(targets, list):
+                collected: list[dict[str, Any]] = []
+                for tgt in targets:
+                    if not isinstance(tgt, dict):
+                        continue
+                    for key in ("pocs", "findings", "results"):
+                        sub = tgt.get(key)
+                        if isinstance(sub, list):
+                            collected.extend(item for item in sub if isinstance(item, dict))
+                if collected:
+                    return collected
             return [parsed]
     except json.JSONDecodeError:
         pass
@@ -264,7 +296,10 @@ def parse_dalfox_output(
         rec_type = str(rec.get("type") or rec.get("finding_type") or "R").strip().upper()[:1]
         if rec_type not in {"V", "R", "G"}:
             rec_type = "R"
-        param = str(rec.get("param") or parameter_name).strip() or parameter_name
+        param = (
+            str(rec.get("param") or rec.get("parameter") or parameter_name).strip()
+            or parameter_name
+        )
         inject_type = str(rec.get("inject_type") or "").strip()
         payload = str(rec.get("payload") or "").strip()
         evidence = str(rec.get("evidence") or rec.get("message_str") or "").strip()
@@ -410,7 +445,9 @@ def _prepare_request_inputs(
     return scan_url, merged_headers, merged_cookies, req_body
 
 
-def _build_dalfox_config(headers: dict[str, str]) -> dict[str, Any]:
+def _build_dalfox_config(
+    headers: dict[str, str], *, major_version: int = 2
+) -> dict[str, Any]:
     config: dict[str, Any] = {}
     header_list: list[str] = []
     cookie_val: str | None = None
@@ -419,10 +456,16 @@ def _build_dalfox_config(headers: dict[str, str]) -> dict[str, Any]:
             cookie_val = value
         else:
             header_list.append(f"{name}: {value}")
-    if header_list:
-        config["header"] = header_list
-    if cookie_val:
-        config["cookie"] = cookie_val
+    if major_version >= 3:
+        if header_list:
+            config["headers"] = header_list
+        if cookie_val:
+            config["cookies"] = [cookie_val]
+    else:
+        if header_list:
+            config["header"] = header_list
+        if cookie_val:
+            config["cookie"] = cookie_val
     return config
 
 
@@ -529,6 +572,7 @@ async def detect_xss(
     runner: Runner | None = None,
     probe_fn: ProbeCallable | None = None,
     executable: str | None = None,
+    dalfox_major_version: int | None = None,
 ) -> dict[str, Any]:
     """Run constrained, non-destructive Dalfox XSS detection on one parameter."""
     _validate_target(target)
@@ -629,32 +673,59 @@ async def detect_xss(
         min_s=MIN_PER_REQUEST_TIMEOUT,
         max_s=MAX_PER_REQUEST_TIMEOUT,
     )
+    if dalfox_major_version is not None:
+        major_version = dalfox_major_version
+    elif runner is None:
+        major_version = await _detect_dalfox_major_version(exe)
+    else:
+        major_version = 2
 
     with tempfile.TemporaryDirectory(prefix="websec-dalfox-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         out_file = tmp_path / "dalfox.json"
-        argv = [
-            exe,
-            "url",
-            scan_url,
-            "--silence",
-            "--no-color",
-            "--skip-mining-all",
-            "--only-poc=v,r",
-            "--format=json",
-            "-o",
-            str(out_file),
-            "--worker=1",
-            f"--timeout={per_req_timeout}",
-            "-p",
-            safe_param,
-        ]
+        if major_version >= 3:
+            scan_timeout = max(5, int(validated_timeout) - 5)
+            argv = [
+                exe,
+                "scan",
+                scan_url,
+                "--silence",
+                "--no-color",
+                "--skip-mining",
+                "--skip-ast-analysis",
+                "--only-poc=v,r",
+                "--format=json",
+                "-o",
+                str(out_file),
+                "--workers=1",
+                f"--timeout={per_req_timeout}",
+                f"--scan-timeout={scan_timeout}",
+                "-p",
+                safe_param,
+            ]
+        else:
+            argv = [
+                exe,
+                "url",
+                scan_url,
+                "--silence",
+                "--no-color",
+                "--skip-mining-all",
+                "--only-poc=v,r",
+                "--format=json",
+                "-o",
+                str(out_file),
+                "--worker=1",
+                f"--timeout={per_req_timeout}",
+                "-p",
+                safe_param,
+            ]
         if normalized_method != "GET":
             argv.extend(["--method", normalized_method])
         if normalized_location == "FORM" and req_body:
             argv.extend(["--data", req_body])
 
-        config_payload = _build_dalfox_config(merged_headers)
+        config_payload = _build_dalfox_config(merged_headers, major_version=major_version)
         if config_payload:
             cfg_file = write_ephemeral_file(
                 tmp_path / "dalfox_config.json", json.dumps(config_payload)

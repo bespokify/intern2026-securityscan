@@ -204,3 +204,70 @@ async def test_detect_xss_rejects_forbidden_inputs_and_flags():
 
 def test_detect_xss_registered_in_server():
     assert "detect_xss" in [tool.__name__ for tool in server.TOOLS]
+
+
+@async_test
+async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
+    captured_argv: list[str] = []
+    captured_cfg: dict = {}
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>ok</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        out_path = Path(argv[argv.index("-o") + 1])
+        cfg_path = Path(argv[argv.index("--config") + 1])
+        captured_cfg.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        poc = "<svg onload=alert(1)>"
+        out_path.write_text(
+            json.dumps(
+                {
+                    "pocs": [
+                        {
+                            "type": "V",
+                            "inject_type": "inHTML-URL",
+                            "method": "GET",
+                            "parameter": "q",
+                            "payload": poc,
+                            "evidence": f"<div>{poc}</div>",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        return 0, b"", b""
+
+    res = await dalfox.detect_xss(
+        "https://api.example.com/xssL1?q=test",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        headers={"Authorization": "Bearer v3-secret"},
+        cookies={"sessionid": "v3-cookie"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=3,
+    )
+
+    assert captured_argv[1] == "scan"
+    assert "--skip-mining" in captured_argv
+    assert "--skip-mining-all" not in captured_argv
+    assert "--workers=1" in captured_argv
+    assert any(a.startswith("--scan-timeout=") for a in captured_argv)
+    assert captured_cfg.get("headers") == ["Authorization: Bearer v3-secret"]
+    assert captured_cfg.get("cookies") == ["sessionid=v3-cookie"]
+    assert len(res["data"]["findings"]) == 1
+    assert res["data"]["findings"][0]["finding_type"] == "V"
+
