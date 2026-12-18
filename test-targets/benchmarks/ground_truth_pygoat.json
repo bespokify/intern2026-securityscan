@@ -78,14 +78,14 @@
       "method": "GET",
       "path_contains": "xss",
       "vulnerability_category": "XSS",
-      "notes": "Reflected XSS canary marker in HTML response"
+      "notes": "Reflected XSS canary marker in HTML response (/xssL1)"
     },
     {
       "id": "PG-BB-02",
-      "method": "ANY",
-      "path_contains": "sql",
-      "vulnerability_category": "SQL_INJECTION",
-      "notes": "SQLite/Django error signature or quote differential"
+      "method": "POST",
+      "path_contains": "cmd_lab",
+      "vulnerability_category": "OS_COMMAND_INJECTION",
+      "notes": "Dual shell arithmetic evaluation confirmed on /cmd_lab"
     }
   ],
   "expected_cve_packages": [

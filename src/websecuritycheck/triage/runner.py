@@ -107,6 +107,38 @@ def is_safe_canary_target(
     return True, None
 
 
+_HIGH_PRIORITY_CANARY_LOCATIONS = frozenset(
+    {InputLocation.QUERY, InputLocation.FORM, InputLocation.JSON_BODY}
+)
+_HIGH_PRIORITY_PATH_TOKENS = (
+    "/login",
+    "/search",
+    "/rest/",
+    "/api/",
+    "/app/",
+    "_lab",
+    "/xss",
+)
+
+
+def _canary_input_priority_key(
+    ep: EndpointDefinition | None,
+    cand: InputCandidate,
+) -> tuple[int, int, str, str, str, str]:
+    """Deterministic priority key placing dynamic API/form/query inputs before headers/assets."""
+    if cand.location in _HIGH_PRIORITY_CANARY_LOCATIONS:
+        loc_rank = 0
+    elif cand.location == InputLocation.PATH:
+        loc_rank = 1
+    else:
+        loc_rank = 2
+
+    path_str = ep.path if ep is not None else ""
+    path_low = path_str.casefold()
+    route_rank = 0 if any(tok in path_low for tok in _HIGH_PRIORITY_PATH_TOKENS) else 1
+    return (loc_rank, route_rank, path_str, cand.endpoint_id, cand.parameter_name, cand.input_id)
+
+
 def _is_url_allowed(
     url: str,
     authorized_scope: Sequence[ScopeEntry],
@@ -355,7 +387,7 @@ async def run_blackbox_canary_triage(
     ep_map = {ep.endpoint_id: ep for ep in target_model.endpoints}
     sorted_inputs = sorted(
         inputs,
-        key=lambda i: (i.endpoint_id, i.location.value, i.parameter_name, i.input_id),
+        key=lambda i: _canary_input_priority_key(ep_map.get(i.endpoint_id), i),
     )
 
     signals: list[CanarySignalRecord] = []

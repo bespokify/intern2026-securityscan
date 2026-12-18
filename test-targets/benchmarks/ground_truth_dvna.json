@@ -48,16 +48,16 @@
     {
       "id": "DV-BB-01",
       "method": "POST",
-      "path_contains": "/app/usersearch",
-      "vulnerability_category": "SQL_INJECTION",
-      "notes": "MySQL/Sequelize syntax error differential"
+      "path_contains": "/app/products",
+      "vulnerability_category": "XSS",
+      "notes": "Unencoded XSS marker reflected in HTML response"
     },
     {
       "id": "DV-BB-02",
       "method": "POST",
-      "path_contains": "/app/products",
-      "vulnerability_category": "XSS",
-      "notes": "Unencoded XSS marker reflected in HTML response"
+      "path_contains": "/app/ping",
+      "vulnerability_category": "OS_COMMAND_INJECTION",
+      "notes": "Dual shell arithmetic evaluation confirmed on /app/ping"
     }
   ],
   "expected_cve_packages": [
