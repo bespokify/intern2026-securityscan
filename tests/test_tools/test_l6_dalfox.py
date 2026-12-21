@@ -309,3 +309,71 @@ async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
     assert ">" in v3_parsed.findings[0].unencoded_chars
     assert "<" in v3_parsed.unencoded_chars
 
+
+@async_test
+async def test_detect_xss_medium_budget_does_not_inject_self_timeout_delay():
+    captured_argv: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>wscprobewscx</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/search?q=test",
+        "q",
+        max_requests=100,
+        timeout_seconds=120.0,
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert not any(arg.startswith("--delay=") for arg in captured_argv)
+
+
+@async_test
+async def test_detect_xss_tight_budget_uses_bounded_delay_independent_of_timeout():
+    captured_argv: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>ok</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/search?q=test",
+        "q",
+        max_requests=10,
+        timeout_seconds=120.0,
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    delay_flags = [arg for arg in captured_argv if arg.startswith("--delay=")]
+    assert delay_flags == ["--delay=200"]
+
+
