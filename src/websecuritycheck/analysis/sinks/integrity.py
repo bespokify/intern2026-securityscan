@@ -27,6 +27,7 @@ from ..ast_taint import (
 )
 from ..ast_taint.template_safety import check_template_render_safety
 from ..opengrep_adapter import validate_source_analysis_scope
+from ..repo_fs import read_repo_text_safe
 from .models import SinkCorrelationMetadata, SinkExtractionResult, _compute_confidence
 from .trace_parser import _WHOLE_BODY_READER_RE, sanitize_sink_text
 
@@ -241,12 +242,10 @@ def _infer_route_path_for_sink(
     """Match an AST-inferred route header near handler_start to a known endpoint path."""
     if not endpoint_paths or not ast_res.handler_start_line:
         return None
-    try:
-        lines = (
-            (repo_root / sink.file_path).read_text(encoding="utf-8", errors="replace").splitlines()
-        )
-    except OSError:
+    text = read_repo_text_safe(repo_root, sink.file_path, check_exposure=True)
+    if text is None:
         return None
+    lines = text.splitlines()
     lo = max(1, ast_res.handler_start_line - 5)
     hi = min(len(lines), ast_res.handler_start_line + 1)
     header_window = "\n".join(lines[lo - 1 : hi])

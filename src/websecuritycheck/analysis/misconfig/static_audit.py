@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import re
 from pathlib import Path
 from typing import Any
@@ -16,7 +15,14 @@ from websecuritycheck.analysis.ast_taint.js_ts_ast_utils import (
     _js_text,
     _js_unwrap_parens,
 )
-from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
+from websecuritycheck.analysis.repo_fs import (
+    IGNORED_DIRS,
+    is_symlink_or_junction,
+    iter_repo_files,
+    read_repo_text_safe,
+    safe_json_loads,
+    safe_yaml_load,
+)
 from websecuritycheck.policy.redaction import redact_text
 
 from .models import MisconfigAuditRecord
@@ -571,21 +577,28 @@ def _audit_js_file(
     return findings, seq
 
 
-def _mapping_has_debug_true(obj: Any) -> bool:
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(k, str) and k.casefold() in {
-                "scripts",
-                "dependencies",
-                "devdependencies",
-            }:
-                continue
-            if isinstance(k, str) and k.casefold() == "debug" and v is True:
-                return True
-            if _mapping_has_debug_true(v):
-                return True
-    elif isinstance(obj, list):
-        return any(_mapping_has_debug_true(item) for item in obj)
+def _mapping_has_debug_true(obj: Any, *, max_depth: int = 32) -> bool:
+    stack: list[tuple[Any, int]] = [(obj, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            continue
+        if isinstance(current, dict):
+            for k, v in current.items():
+                if isinstance(k, str) and k.casefold() in {
+                    "scripts",
+                    "dependencies",
+                    "devdependencies",
+                }:
+                    continue
+                if isinstance(k, str) and k.casefold() == "debug" and v is True:
+                    return True
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(current, list):
+            for item in current:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
     return False
 
 
@@ -595,7 +608,7 @@ def _audit_yaml_file(
     findings: list[MisconfigAuditRecord] = []
     seq = seq_start
     try:
-        parsed = yaml.safe_load(text)
+        parsed = safe_yaml_load(text)
     except yaml.YAMLError:
         return findings, seq
     if not _mapping_has_debug_true(parsed):
@@ -635,9 +648,8 @@ def _audit_json_file(
 ) -> tuple[list[MisconfigAuditRecord], int]:
     findings: list[MisconfigAuditRecord] = []
     seq = seq_start
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
+    parsed = safe_json_loads(text)
+    if parsed is None:
         return findings, seq
     if not _mapping_has_debug_true(parsed):
         return findings, seq
@@ -670,20 +682,21 @@ def _audit_json_file(
 
 def scan_repository_misconfigurations(repo_root: str | Path) -> tuple[MisconfigAuditRecord, ...]:
     """Run deterministic static App & API misconfiguration checks over a repository."""
-    root = Path(repo_root).resolve()
+    raw_root = Path(repo_root)
+    if is_symlink_or_junction(raw_root):
+        return ()
+    root = raw_root.resolve()
     if not root.is_dir():
         return ()
 
     results: list[MisconfigAuditRecord] = []
     seq = 0
-    for fpath in sorted(root.rglob("*")):
-        if not fpath.is_file():
-            continue
+    for fpath in iter_repo_files(root, skip_dirs=IGNORED_DIRS):
         try:
             rel = fpath.relative_to(root)
         except ValueError:
             continue
-        if any(part in _IGNORED_DIRS for part in rel.parts) or _is_test_file(rel):
+        if _is_test_file(rel):
             continue
         suffix = fpath.suffix.lower()
         is_code = suffix == ".py" or suffix in _JS_SUFFIXES
@@ -693,11 +706,8 @@ def scan_repository_misconfigurations(repo_root: str | Path) -> tuple[MisconfigA
             continue
         if (is_yaml or is_json) and _is_example_or_sample_config(rel):
             continue
-        try:
-            if fpath.stat().st_size > _MAX_FILE_BYTES:
-                continue
-            text = fpath.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        text = read_repo_text_safe(root, rel, max_bytes=_MAX_FILE_BYTES, check_exposure=True)
+        if text is None:
             continue
 
         rel_posix = rel.as_posix()

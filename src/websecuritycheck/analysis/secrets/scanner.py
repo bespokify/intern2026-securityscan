@@ -8,7 +8,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
-from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
+from websecuritycheck.analysis.repo_fs import (
+    IGNORED_DIRS,
+    is_symlink_or_junction,
+    iter_repo_files,
+    read_repo_bytes_safe,
+)
 from websecuritycheck.policy.redaction import redact_text
 
 from .models import SecretFindingRecord, SecretScanResult
@@ -221,7 +226,10 @@ def scan_repository_secrets(
     max_file_bytes: int = 512_000,
 ) -> SecretScanResult:
     """Scan a local repository for leaked secrets with hard masking (Contract A)."""
-    root = Path(repo_root).resolve()
+    raw_root = Path(repo_root)
+    if is_symlink_or_junction(raw_root):
+        return SecretScanResult()
+    root = raw_root.resolve()
     if not root.is_dir():
         return SecretScanResult()
 
@@ -230,25 +238,19 @@ def scan_repository_secrets(
     skipped_files = 0
     seq = 0
 
-    for file_path in sorted(root.rglob("*")):
-        if not file_path.is_file():
-            continue
+    for file_path in iter_repo_files(root, skip_dirs=IGNORED_DIRS):
         try:
             rel = file_path.relative_to(root)
         except ValueError:
             continue
-        if any(part in _IGNORED_DIRS for part in rel.parts):
-            continue
         if file_path.suffix.lower() in _SKIP_EXTENSIONS:
             skipped_files += 1
             continue
-        try:
-            size = file_path.stat().st_size
-            if size == 0 or size > max_file_bytes:
-                skipped_files += 1
-                continue
-            raw_bytes = file_path.read_bytes()
-        except OSError:
+        # Secrets scanner must inspect .env/.env.* and key files inside the repo.
+        raw_bytes = read_repo_bytes_safe(
+            root, rel, max_bytes=max_file_bytes, check_exposure=False
+        )
+        if raw_bytes is None or len(raw_bytes) == 0:
             skipped_files += 1
             continue
         if b"\x00" in raw_bytes[:4096]:

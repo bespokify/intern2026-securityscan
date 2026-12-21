@@ -22,10 +22,10 @@ from websecuritycheck.domain.analysis_models import EvidenceId, Module2AnalysisR
 from websecuritycheck.recon.evidence import RecordIdAllocator
 
 from ..opengrep_adapter import (
-    _IGNORED_DIRS,
     resolve_source_snapshot,
     validate_source_analysis_scope,
 )
+from ..repo_fs import IGNORED_DIRS, iter_repo_files, read_repo_bytes_safe
 from ..sinks import is_safe_sink_path, normalize_sink_file_path
 from .js_ts_extractor import _extract_js_ts_module
 from .models import (
@@ -255,15 +255,7 @@ def _scan_repository_routes(
     limitations: list[str] = []
     warnings: list[str] = []
 
-    all_files: list[Path] = []
-    for cand in sorted(repo_root.rglob("*")):
-        if cand.is_file():
-            try:
-                rel = cand.relative_to(repo_root)
-            except ValueError:
-                continue
-            if not any(part in _IGNORED_DIRS for part in rel.parts):
-                all_files.append(cand)
+    all_files = list(iter_repo_files(repo_root, skip_dirs=IGNORED_DIRS))
 
     extractions: dict[str, FileRouteExtraction] = {}
     py_file_contents: dict[str, str] = {}
@@ -274,10 +266,9 @@ def _scan_repository_routes(
 
         suffix = file_path.suffix.lower()
         if suffix in {".js", ".mjs", ".cjs", ".jsx"}:
-            try:
-                c_bytes = file_path.read_bytes()
-            except OSError as exc:
-                warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}:{exc}")
+            c_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            if c_bytes is None:
+                warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
                 continue
             ext = _extract_js_ts_module(file_path, rel_posix, c_bytes, is_ts=False)
             extractions[rel_posix] = ext
@@ -285,10 +276,9 @@ def _scan_repository_routes(
             warnings.extend(ext.warnings)
 
         elif suffix in {".ts", ".tsx"}:
-            try:
-                c_bytes = file_path.read_bytes()
-            except OSError as exc:
-                warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}:{exc}")
+            c_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            if c_bytes is None:
+                warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
                 continue
             ext = _extract_js_ts_module(file_path, rel_posix, c_bytes, is_ts=True)
             extractions[rel_posix] = ext
@@ -296,9 +286,13 @@ def _scan_repository_routes(
             warnings.extend(ext.warnings)
 
         elif suffix == ".py":
+            c_str_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            if c_str_bytes is None:
+                warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
+                continue
             try:
-                c_str = file_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
+                c_str = c_str_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
                 warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}:{exc}")
                 continue
             ext = _extract_python_module(file_path, rel_posix, c_str)
@@ -323,15 +317,17 @@ def extract_route_bindings(
 ) -> RouteBindingExtractionResult:
     """Deterministically extract RouteBindingArtifactRef items from repository source code."""
     # Step 1: Validate scope and authorization
-    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=False)
-    if refusal is not None:
-        return RouteBindingExtractionResult(limitations=(refusal,))
+    authorized_path, refusal = validate_source_analysis_scope(
+        request, require_existing_filesystem=True
+    )
+    if refusal is not None or not authorized_path:
+        return RouteBindingExtractionResult(limitations=(refusal or "MISSING_AUTHORIZED_PATH",))
 
     rules = request.target_model.scope_rules
     if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
         return RouteBindingExtractionResult(limitations=("BLACKBOX_OR_MISSING_SOURCE_REPO",))
 
-    repo_root = Path(request.source_repo_path).resolve()
+    repo_root = Path(authorized_path)
     if not repo_root.exists() or not repo_root.is_dir():
         return RouteBindingExtractionResult(
             limitations=(f"Source repository path does not exist on disk: {repo_root}",)

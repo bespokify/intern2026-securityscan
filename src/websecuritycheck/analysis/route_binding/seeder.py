@@ -33,7 +33,7 @@ from ..ast_taint.js_ts_ast_utils import (
     _js_unwrap_parens,
 )
 from ..ast_taint.js_ts_tracer import _js_is_json_body_expr, _js_latest_def, _js_match_direct_source
-from ..ast_taint.models import _JS_SUFFIXES, _TS_SUFFIXES, _resolve_repo_file, _route_path_params
+from ..ast_taint.models import _JS_SUFFIXES, _TS_SUFFIXES, _route_path_params
 from ..ast_taint.python_tracer import (
     _py_collect_active_defs_and_guards,
     _py_extract_handler_param_sources,
@@ -41,6 +41,7 @@ from ..ast_taint.python_tracer import (
     _py_match_direct_source,
 )
 from ..opengrep_adapter import resolve_source_snapshot, validate_source_analysis_scope
+from ..repo_fs import read_repo_bytes_safe, read_repo_text_safe, resolve_repo_file
 from .binder import _scan_repository_routes
 from .models import (
     STATIC_ROUTE_PRODUCER_ID,
@@ -113,15 +114,12 @@ def _resolve_route_methods(
         if valid:
             return tuple(valid)
 
-    resolved = _resolve_repo_file(repo_root, route.file_path)
-    if resolved is not None:
-        try:
-            lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
-            snippet = "\n".join(lines[max(0, route.start_line - 1) : route.end_line])
-            if _POST_HINT_RE.search(snippet):
-                return ("POST",)
-        except OSError:
-            pass
+    text = read_repo_text_safe(repo_root, route.file_path)
+    if text is not None:
+        lines = text.splitlines()
+        snippet = "\n".join(lines[max(0, route.start_line - 1) : route.end_line])
+        if _POST_HINT_RE.search(snippet):
+            return ("POST",)
     return ("GET",)
 
 
@@ -234,15 +232,14 @@ def _extract_handler_parameters(
     found: set[tuple[InputLocation, str]] = {
         (InputLocation.PATH, p) for p in _route_path_params(normalized_path)
     }
-    resolved = _resolve_repo_file(repo_root, route.file_path)
+    resolved = resolve_repo_file(repo_root, route.file_path)
     if resolved is None:
         return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
 
     suffix = resolved.suffix.lower()
     if suffix in _JS_SUFFIXES or suffix in _TS_SUFFIXES:
-        try:
-            content_bytes = resolved.read_bytes()
-        except OSError:
+        content_bytes = read_repo_bytes_safe(repo_root, route.file_path)
+        if content_bytes is None:
             return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
         found.update(
             _extract_js_ts_handler_params(
@@ -254,9 +251,8 @@ def _extract_handler_parameters(
             )
         )
     elif suffix == ".py":
-        try:
-            content_str = resolved.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        content_str = read_repo_text_safe(repo_root, route.file_path)
+        if content_str is None:
             return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
         found.update(
             _extract_python_handler_params(
@@ -284,9 +280,14 @@ def seed_source_routes(
     `request` in place, never duplicates endpoints already observed by Module 1, and tags
     every seeded endpoint with `DiscoverySource.SOURCE_CODE`.
     """
-    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=True)
-    if refusal is not None:
-        return SourceRouteSeedingResult(seeded_request=request, limitations=(refusal,))
+    authorized_path, refusal = validate_source_analysis_scope(
+        request, require_existing_filesystem=True
+    )
+    if refusal is not None or not authorized_path:
+        return SourceRouteSeedingResult(
+            seeded_request=request,
+            limitations=(refusal or "MISSING_AUTHORIZED_PATH",),
+        )
 
     rules = request.target_model.scope_rules
     if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
@@ -302,7 +303,7 @@ def seed_source_routes(
             limitations=("SOURCE_ROUTE_SEEDING_NO_ORIGIN",),
         )
 
-    repo_root = Path(request.source_repo_path).resolve()
+    repo_root = Path(authorized_path)
     snapshot = resolve_source_snapshot(repo_root)
     if snapshot.error:
         return SourceRouteSeedingResult(

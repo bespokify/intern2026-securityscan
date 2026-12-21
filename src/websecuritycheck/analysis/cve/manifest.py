@@ -26,6 +26,12 @@ from websecuritycheck.identity import stable_hash
 from websecuritycheck.recon.evidence import RecordIdAllocator
 
 from ..opengrep_adapter import resolve_source_snapshot, validate_source_analysis_scope
+from ..repo_fs import (
+    has_symlink_or_junction_component,
+    is_symlink_or_junction,
+    read_repo_bytes_safe,
+    safe_json_loads,
+)
 from .version_matcher import parse_bounded_semver_interval
 
 _DEFAULT_MAX_MANIFEST_BYTES = 5_000_000
@@ -100,21 +106,20 @@ def _read_safe_manifest(
     *,
     max_bytes: int,
 ) -> tuple[str | None, str | None]:
-    """Read a manifest file inside root with symlink, containment, and size guards.
+    """Read a manifest file inside root with symlink, junction, containment, and size guards.
 
     Returns (text, warning). If the file does not exist, returns (None, None).
     """
     candidate = root / filename
     try:
-        if candidate.is_symlink():
+        if is_symlink_or_junction(candidate):
             return None, f"Skipped symlinked manifest file: {filename}"
+        if candidate.parent != root and has_symlink_or_junction_component(
+            candidate.parent, stop_at=root
+        ):
+            return None, f"Skipped manifest file with symlinked parent: {filename}"
         if not candidate.exists():
             return None, None
-        for parent in candidate.parents:
-            if parent.is_symlink():
-                return None, f"Skipped manifest file with symlinked parent: {filename}"
-            if parent == root:
-                break
         resolved = candidate.resolve(strict=True)
         resolved.relative_to(root)
         if not resolved.is_file():
@@ -125,7 +130,10 @@ def _read_safe_manifest(
                 None,
                 f"Skipped oversized manifest file {filename} ({size} bytes > {max_bytes} bytes)",
             )
-        return resolved.read_text(encoding="utf-8"), None
+        raw = read_repo_bytes_safe(root, filename, max_bytes=max_bytes, check_exposure=True)
+        if raw is None:
+            return None, f"Failed to read manifest file {filename}"
+        return raw.decode("utf-8"), None
     except (OSError, RuntimeError, UnicodeDecodeError, ValueError) as exc:
         return None, f"Failed to read manifest file {filename}: {exc}"
 
@@ -133,10 +141,9 @@ def _read_safe_manifest(
 def _parse_package_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
     deps: list[ManifestDependency] = []
     warnings: list[str] = []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"Corrupt JSON in package-lock.json: {exc}")
+    data = safe_json_loads(text)
+    if data is None:
+        warnings.append("Corrupt or unsafe JSON in package-lock.json")
         return deps, warnings
 
     if not isinstance(data, dict):
@@ -213,10 +220,9 @@ def _parse_package_lock(text: str) -> tuple[list[ManifestDependency], list[str]]
 def _parse_package_json(text: str) -> tuple[list[ManifestDependency], list[str]]:
     deps: list[ManifestDependency] = []
     warnings: list[str] = []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"Corrupt JSON in package.json: {exc}")
+    data = safe_json_loads(text)
+    if data is None:
+        warnings.append("Corrupt or unsafe JSON in package.json")
         return deps, warnings
 
     if not isinstance(data, dict):
@@ -384,10 +390,9 @@ def _parse_poetry_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
 def _parse_pipfile_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
     deps: list[ManifestDependency] = []
     warnings: list[str] = []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"Corrupt JSON in Pipfile.lock: {exc}")
+    data = safe_json_loads(text)
+    if data is None:
+        warnings.append("Corrupt or unsafe JSON in Pipfile.lock")
         return deps, warnings
     if not isinstance(data, Mapping):
         return deps, warnings
@@ -459,6 +464,10 @@ def extract_dependency_manifests(
     """Parse npm and Python dependency manifests in repo_root fail-closed."""
     try:
         root_candidate = Path(repo_root)
+        if is_symlink_or_junction(root_candidate):
+            return ManifestExtractionResult(
+                limitations=(f"Repository root must not be a symlink or junction: {repo_root}",)
+            )
         if not root_candidate.exists() or not root_candidate.is_dir():
             return ManifestExtractionResult(
                 limitations=(f"Repository root does not exist or is not a directory: {repo_root}",)
@@ -542,9 +551,14 @@ def seed_manifest_technologies(
     include_bounded_ranges: bool = False,
 ) -> ManifestTechSeedingResult:
     """Ground exact-version manifest dependencies as TechnologyRecords without mutating request."""
-    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=True)
-    if refusal is not None:
-        return ManifestTechSeedingResult(seeded_request=request, limitations=(refusal,))
+    authorized_path, refusal = validate_source_analysis_scope(
+        request, require_existing_filesystem=True
+    )
+    if refusal is not None or not authorized_path:
+        return ManifestTechSeedingResult(
+            seeded_request=request,
+            limitations=(refusal or "MISSING_AUTHORIZED_PATH",),
+        )
 
     rules = request.target_model.scope_rules
     if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
@@ -553,7 +567,7 @@ def seed_manifest_technologies(
             limitations=("BLACKBOX_OR_MISSING_SOURCE_REPO",),
         )
 
-    repo_root = Path(request.source_repo_path).resolve()
+    repo_root = Path(authorized_path)
     snapshot = resolve_source_snapshot(repo_root)
     if snapshot.error:
         return ManifestTechSeedingResult(

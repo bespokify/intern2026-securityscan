@@ -31,6 +31,7 @@ from ..opengrep_adapter import (
     LocalOpengrepAdapter,
     validate_source_analysis_scope,
 )
+from ..repo_fs import read_repo_text_safe
 from .classifier import classify_sink_kind
 from .integrity import _SinkAccumulator, enrich_sinks_with_ast_taint
 from .models import (
@@ -112,12 +113,17 @@ def extract_sink_candidates(
     if raw_data.get("files_scanned") == 0:
         limitations.add("OPENGREP_SCAN_EMPTY")
 
-    if scan_path and (scan_path.startswith("/") or bool(re.match(r"^[A-Za-z]:", scan_path))):
+    raw_scan_norm = scan_path.strip().replace("\\", "/")
+    if raw_scan_norm and (
+        raw_scan_norm.startswith("/") or bool(re.match(r"^[A-Za-z]:", raw_scan_norm))
+    ):
         approved_root = request.target_model.scope_rules.source_repository_ref  # type: ignore[union-attr]
         try:
             norm_scan = normalize_sink_file_path(scan_path)
             norm_app = normalize_sink_file_path(approved_root or "")
-            if not PurePosixPath(norm_scan).is_relative_to(PurePosixPath(norm_app)):
+            scan_pure = PurePosixPath(norm_scan)
+            app_pure = PurePosixPath(norm_app)
+            if ".." in scan_pure.parts or not scan_pure.is_relative_to(app_pure):
                 return SinkExtractionResult(
                     limitations=[
                         "Refused Opengrep payload: scan path "
@@ -125,7 +131,12 @@ def extract_sink_candidates(
                     ]
                 )
         except (ValueError, TypeError):
-            pass
+            return SinkExtractionResult(
+                limitations=[
+                    "Refused Opengrep payload: invalid scan path "
+                    f"{scan_path!r} for approved scope {approved_root!r}"
+                ]
+            )
 
     accumulators: dict[tuple[str, str, int, int, int, int, str], _SinkAccumulator] = {}
 
@@ -137,18 +148,25 @@ def extract_sink_candidates(
         if not isinstance(rule_id, str) or not isinstance(file_raw, str):
             continue
 
+        raw_file_norm = file_raw.strip().replace("\\", "/")
         norm_file = normalize_sink_file_path(file_raw)
 
-        if file_raw.startswith("/") or bool(re.match(r"^[A-Za-z]:", file_raw)):
+        if (
+            raw_file_norm.startswith("/")
+            or norm_file.startswith("/")
+            or bool(re.match(r"^[A-Za-z]:", raw_file_norm))
+        ):
             approved_root = request.target_model.scope_rules.source_repository_ref  # type: ignore[union-attr]
             try:
                 norm_app = normalize_sink_file_path(approved_root or "")
-                if not PurePosixPath(norm_file).is_relative_to(PurePosixPath(norm_app)):
+                file_pure = PurePosixPath(norm_file)
+                app_pure = PurePosixPath(norm_app)
+                if ".." in file_pure.parts or not file_pure.is_relative_to(app_pure):
                     warnings.add(
                         f"Skipped finding with path {file_raw!r} lying outside approved repository"
                     )
                     continue
-                norm_file = str(PurePosixPath(norm_file).relative_to(PurePosixPath(norm_app)))
+                norm_file = str(file_pure.relative_to(app_pure))
             except (ValueError, TypeError):
                 warnings.add(f"Skipped finding with invalid absolute path {file_raw!r}")
                 continue
@@ -522,9 +540,8 @@ def read_sink_code_window(
     returns None rather than a partial or unsafe window. Runs only at scan time,
     where ``source_root`` is a real path on disk.
     """
-    try:
-        text = (Path(source_root) / file_path).read_text(encoding="utf-8", errors="replace")
-    except (OSError, ValueError):
+    text = read_repo_text_safe(Path(source_root), file_path, check_exposure=True)
+    if text is None:
         return None
     lines = text.splitlines()
     sink_last = end_line or start_line

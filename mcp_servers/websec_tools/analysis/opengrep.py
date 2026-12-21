@@ -29,9 +29,20 @@ GLOBAL_TIMEOUT = 120.0
 MAX_JSON_BYTES = 10 * 1024 * 1024
 MAX_STDERR_BYTES = 64 * 1024
 MAX_FINDINGS = 500
+MAX_ERRORS = 100
 MAX_OPTIONAL_DEPTH = 12
 MAX_OPTIONAL_ENTRIES = 50
 MAX_OPTIONAL_STRING = 2_048
+_CHILD_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+)
 SENSITIVE_SCAN_EXCLUDES = (
     ".env*",
     "*.der",
@@ -167,10 +178,8 @@ def _normalize_trace(
                     resolved = _resolve_reported_path(execution_root, v)
                     if _is_within(resolved, scan_path) and is_analyzer_safe(resolved):
                         out["path"] = relative_path(approved_root, resolved)
-                    else:
-                        out["path"] = v[:MAX_OPTIONAL_STRING]
                 except ToolError:
-                    out["path"] = v[:MAX_OPTIONAL_STRING]
+                    pass
             else:
                 out[str(k)[:MAX_OPTIONAL_STRING]] = _normalize_trace(
                     v, execution_root, approved_root, scan_path, depth + 1
@@ -208,9 +217,31 @@ def _is_within(path: Path, boundary: Path) -> bool:
     return True
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(callable(is_junction) and is_junction())
+    except OSError:
+        return True
+
+
 def _resolve_reported_path(root: Path, value: str) -> Path:
     reported = Path(value)
     if reported.is_absolute():
+        if _is_symlink_or_junction(reported):
+            raise ToolError("E_PARSE", "Opengrep output is invalid")
+        try:
+            rel_candidate = reported.relative_to(root)
+        except ValueError:
+            rel_candidate = None
+        if rel_candidate is not None:
+            for parent in reported.parents:
+                if parent == root:
+                    break
+                if _is_symlink_or_junction(parent):
+                    raise ToolError("E_PARSE", "Opengrep output is invalid")
         try:
             resolved = reported.resolve(strict=True)
             resolved.relative_to(root)
@@ -314,7 +345,8 @@ def _normalize(
         scanned_files=scanned_files,
         findings=findings,
         errors=[
-            _safe_diagnostic(error, execution_root, approved_root, scan_path) for error in errors
+            _safe_diagnostic(error, execution_root, approved_root, scan_path)
+            for error in errors[:MAX_ERRORS]
         ],
     ).model_dump(mode="json")
     return result, truncated
@@ -324,7 +356,7 @@ Runner = Callable[[list[str], Path, Path, Path], Awaitable[int]]
 
 
 async def _default_runner(argv: list[str], cwd: Path, output_path: Path, stderr_path: Path) -> int:
-    child_env = os.environ.copy()
+    child_env = {key: os.environ[key] for key in _CHILD_ENV_ALLOWLIST if key in os.environ}
     stderr_handle = stderr_path.open("wb")
     try:
         process = await asyncio.create_subprocess_exec(
@@ -340,12 +372,14 @@ async def _default_runner(argv: list[str], cwd: Path, output_path: Path, stderr_
             while True:
                 done, _ = await asyncio.wait({wait_task}, timeout=0.1)
                 if output_path.exists() and output_path.stat().st_size > MAX_JSON_BYTES:
-                    process.kill()
-                    await process.wait()
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
                     raise ToolError("E_TOOL_FAILED", "Opengrep output is too large")
                 if stderr_path.exists() and stderr_path.stat().st_size > MAX_STDERR_BYTES:
-                    process.kill()
-                    await process.wait()
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
                     raise ToolError("E_TOOL_FAILED", "Opengrep diagnostics are too large")
                 if done:
                     return int(wait_task.result() or 0)
@@ -401,7 +435,7 @@ async def analyze_source(
         ]
         argv.extend(f"--exclude={name}" for name in sorted(IGNORED_DIRS))
         argv.extend(f"--exclude={name}" for name in SENSITIVE_SCAN_EXCLUDES)
-        argv.append(relative_scan)
+        argv.extend(["--", relative_scan])
         execute = runner or _default_runner
         try:
             code = await asyncio.wait_for(
@@ -417,7 +451,7 @@ async def analyze_source(
             raw = json.loads(output_path.read_text(encoding="utf-8"))
         except ToolError:
             raise
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             raise ToolError("E_PARSE", "Opengrep output is invalid") from None
     if not isinstance(raw, dict):
         raise ToolError("E_PARSE", "Opengrep output is invalid")

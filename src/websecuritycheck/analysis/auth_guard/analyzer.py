@@ -7,7 +7,12 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
+from websecuritycheck.analysis.repo_fs import (
+    IGNORED_DIRS,
+    is_symlink_or_junction,
+    iter_repo_files,
+    read_repo_text_safe,
+)
 from websecuritycheck.analysis.route_binding.binder import (
     _resolve_python_import,
     _scan_repository_routes,
@@ -116,14 +121,10 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
     """Find Python router modules mounted only inside positive dev guards."""
     known_py_files: set[str] = set()
     stem_to_paths: dict[str, list[str]] = defaultdict(list)
-    for path in sorted(repo_root.rglob("*.py")):
-        if not path.is_file():
-            continue
+    for path in iter_repo_files(repo_root, suffixes=frozenset({".py"}), skip_dirs=IGNORED_DIRS):
         try:
             rel = path.relative_to(repo_root)
         except ValueError:
-            continue
-        if any(part in _IGNORED_DIRS for part in rel.parts):
             continue
         rel_posix = rel.as_posix()
         known_py_files.add(rel_posix)
@@ -132,9 +133,12 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
     guarded_files: set[str] = set()
     unconditional_files: set[str] = set()
     for rel_posix in sorted(known_py_files):
+        source_text = read_repo_text_safe(repo_root, rel_posix)
+        if source_text is None:
+            continue
         try:
-            tree = ast.parse((repo_root / rel_posix).read_text(encoding="utf-8", errors="replace"))
-        except (OSError, SyntaxError):
+            tree = ast.parse(source_text)
+        except SyntaxError:
             continue
 
         imports: dict[str, str] = {}
@@ -342,7 +346,10 @@ def _extract_js_auth_guards(
 
 def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
     """Analyze route middleware/decorator auth coverage across a repository (Contract B)."""
-    root = Path(repo_root).resolve()
+    raw_root = Path(repo_root)
+    if is_symlink_or_junction(raw_root):
+        return AuthGuardScanResult()
+    root = raw_root.resolve()
     if not root.is_dir():
         return AuthGuardScanResult()
 
@@ -367,11 +374,7 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
         if rel.replace("\\", "/") in dev_only_modules:
             continue
         if rel not in file_lines_cache:
-            fpath = root / rel
-            try:
-                content = fpath.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                content = ""
+            content = read_repo_text_safe(root, rel) or ""
             file_lines_cache[rel] = content.splitlines()
             if rel.endswith(".py"):
                 try:
