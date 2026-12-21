@@ -129,6 +129,21 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    import json
+
+    from websecuritycheck.doctor import run_doctor
+
+    report = run_doctor()
+    if args.as_json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.format_table())
+    if args.strict:
+        return 0 if report.all_ok else 1
+    return 0 if report.all_required_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="websecuritycheck",
@@ -236,6 +251,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="write JSON, SARIF 2.1.0, and HTML reports into this directory",
     )
     predeploy.set_defaults(func=_cmd_predeploy)
+
+    doctor = sub.add_parser(
+        "doctor",
+        help="check Python, packages, external security binaries, and Playwright Chromium",
+    )
+    doctor.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="emit machine-readable JSON output",
+    )
+    doctor.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit non-zero if any check (including optional LLM dependencies) is not OK",
+    )
+    doctor.set_defaults(func=_cmd_doctor)
     return parser
 
 
