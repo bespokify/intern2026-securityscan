@@ -319,6 +319,7 @@ def split_raw_request(raw_request: str) -> tuple[str, str, dict[str, str], str]:
     if not req_method or not req_target:
         raise ToolError("E_INVALID_ARGUMENT", "raw_request request-line is invalid")
     headers: dict[str, str] = {}
+    seen_headers: set[str] = set()
     for line in lines[1:]:
         if line == "":
             continue
@@ -333,6 +334,10 @@ def split_raw_request(raw_request: str) -> tuple[str, str, dict[str, str], str]:
             raise ToolError("E_INVALID_ARGUMENT", "raw_request header name is invalid")
         if any(ch in value for ch in "\r\n\x00"):
             raise ToolError("E_INVALID_ARGUMENT", "raw_request contains invalid header characters")
+        lowered_key = key.casefold()
+        if lowered_key in seen_headers:
+            raise ToolError("E_INVALID_ARGUMENT", "raw_request contains duplicate header")
+        seen_headers.add(lowered_key)
         headers[key] = value.strip()
     return req_method, req_target, validate_header_map(headers), body
 

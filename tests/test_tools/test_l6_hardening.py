@@ -850,3 +850,31 @@ def test_split_raw_request_rejects_malformed_header_names_and_lines():
         with pytest.raises(ToolError) as exc_info:
             _common.split_raw_request(bad_raw)
         assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+@pytest.mark.parametrize(
+    "dup_raw",
+    [
+        "GET /items HTTP/1.1\r\nHost: evil.com\r\nHost: app.example.com\r\n\r\n",
+        "GET /items HTTP/1.1\r\nHost: app.example.com\r\nhost: evil.com\r\n\r\n",
+        "GET /items HTTP/1.1\r\nHost: app.example.com\r\nCookie: =invalid\r\nCookie: a=1\r\n\r\n",
+    ],
+)
+def test_split_raw_request_and_sqlmap_reject_duplicate_headers(dup_raw: str):
+    with pytest.raises(ToolError) as exc_split:
+        _common.split_raw_request(dup_raw)
+    assert exc_split.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError) as exc_sqlmap:
+        sqlmap._build_request_and_profile(
+            target="https://app.example.com/items?id=1",
+            method="GET",
+            parameter_name="id",
+            parameter_location="QUERY",
+            headers={},
+            cookies={},
+            body=None,
+            sample_value="1",
+            raw_request=dup_raw,
+        )
+    assert exc_sqlmap.value.code == "E_INVALID_ARGUMENT"
