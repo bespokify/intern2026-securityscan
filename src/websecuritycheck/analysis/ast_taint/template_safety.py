@@ -233,6 +233,7 @@ def check_template_render_safety(
     # stopping at function boundaries so neighboring handlers never bleed in.
     any_re = _JS_RENDER_ANY_RE if is_js else _PY_RENDER_ANY_RE
     call_start_idx: int | None = None
+    call_start_match: re.Match[str] | None = None
     floor_idx = max(0, sink_line - 8)
     ceiling_idx = min(len(lines), sink_line + 8)
     candidate_indices = list(range(sink_line - 1, floor_idx - 1, -1)) + list(
@@ -240,7 +241,8 @@ def check_template_render_safety(
     )
     for idx in candidate_indices:
         line_txt = lines[idx]
-        if any_re.search(line_txt) is not None:
+        found_match = any_re.search(line_txt)
+        if found_match is not None:
             boundary_start = min(idx, sink_line - 1)
             boundary_end = max(idx, sink_line - 1)
             if any(
@@ -249,14 +251,15 @@ def check_template_render_safety(
             ):
                 continue
             call_start_idx = idx
+            call_start_match = found_match
             break
 
-    if call_start_idx is None:
+    if call_start_idx is None or call_start_match is None:
         return False, None
 
     window = "\n".join(lines[call_start_idx : min(len(lines), sink_line + 3)])
     lit_re = _JS_RENDER_LITERAL_RE if is_js else _PY_RENDER_LITERAL_RE
-    match = lit_re.search(window)
+    match = lit_re.match(window[call_start_match.start() :])
     if match is None:
         # Dynamic/non-literal template render call fails closed (keep finding).
         return False, None

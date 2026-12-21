@@ -31,8 +31,62 @@ _ASSIGNMENT_SECRET_RE = re.compile(
     r"""(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\b\s*[:=]\s*(['"])(?:(?!\2).)*\2"""
 )
 _UNQUOTED_ASSIGNMENT_SECRET_RE = re.compile(
-    r"""(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\b\s*[:=]\s*(?!['"<])([^\s;,&'"().]+)"""
+    r"""(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\b(\s*[:=]\s*)(?!['"<])([^\s;,&'"]+)"""
 )
+_SAFE_EXPR_ROOTS = frozenset(
+    {
+        "req",
+        "request",
+        "res",
+        "response",
+        "this",
+        "self",
+        "ctx",
+        "context",
+        "event",
+        "env",
+        "os",
+        "process",
+        "settings",
+        "config",
+        "cfg",
+        "app",
+        "body",
+        "data",
+        "payload",
+        "params",
+        "query",
+        "headers",
+        "cookies",
+        "form",
+        "args",
+        "user",
+        "session",
+        "auth",
+        "url",
+        "location",
+        "document",
+        "window",
+    }
+)
+_DOTTED_SAFE_EXPR_RE = re.compile(
+    r"^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)+(?:\([^()\s]*\)?)?$"
+)
+_ZERO_ARG_CALL_RE = re.compile(r"^[A-Za-z_$][\w$]*\(\)$")
+
+
+def _scrub_unquoted_assignment(match: re.Match[str]) -> str:
+    key, _sep, val = match.group(1), match.group(2), match.group(3)
+    trailing = ""
+    while val.endswith(")") and val.count(")") > val.count("("):
+        val = val[:-1]
+        trailing = ")" + trailing
+    if _ZERO_ARG_CALL_RE.fullmatch(val):
+        return match.group(0)
+    dotted = _DOTTED_SAFE_EXPR_RE.fullmatch(val)
+    if dotted is not None and dotted.group(1) in _SAFE_EXPR_ROOTS:
+        return match.group(0)
+    return f'{key} = "<redacted>"{trailing}'
 _DICT_SECRET_RE = re.compile(
     r"""(?i)(['"])(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\1\s*:\s*(['"])(?:(?!\3).)*\3"""
 )
@@ -87,11 +141,12 @@ def sanitize_sink_text(
         (_GITHUB_TOKEN_RE, "<redacted-token>"),
         (_SLACK_TOKEN_RE, "<redacted-token>"),
         (_ASSIGNMENT_SECRET_RE, r'\1 = "<redacted>"'),
-        (_UNQUOTED_ASSIGNMENT_SECRET_RE, r'\1 = "<redacted>"'),
+        (_UNQUOTED_ASSIGNMENT_SECRET_RE, _scrub_unquoted_assignment),
         (_DICT_SECRET_RE, r'"\2": "<redacted>"'),
     ):
-        if pattern.search(cleaned):
-            cleaned = pattern.sub(repl, cleaned)
+        updated = pattern.sub(repl, cleaned)
+        if updated != cleaned:
+            cleaned = updated
             redaction_applied = True
 
     if _UNRESOLVED_SECRET_KEYWORD_RE.search(cleaned) and re.search(

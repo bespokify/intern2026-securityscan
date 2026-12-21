@@ -25,6 +25,7 @@ from websecuritycheck.analysis.ast_taint.models import (
     REVIEWED_AST_TAINT_PRODUCER,
     _regex_guard_is_strict,
 )
+from websecuritycheck.analysis.ast_taint.python_tracer import _py_check_guard_vars
 from websecuritycheck.analysis.ast_taint.template_safety import (
     SAFE_ESCAPED_TEMPLATE_REASON,
     check_template_render_safety,
@@ -452,3 +453,76 @@ def test_cached_osv_provider_handles_recursion_error_and_oversized_json(tmp_path
     default_provider = CachedOSVCVEProvider()
     match_kind, entry = default_provider.resolve_product("sequelize", TechnologyCategory.FRAMEWORK)
     assert entry is not None and match_kind is not None
+
+
+def test_trace_parser_unquoted_dotted_secret_redacted_while_member_expr_preserved() -> None:
+    dotted_clean, dotted_redacted = sanitize_sink_text(
+        "api_key=tok123.xyz789secret",
+        "src/app.py",
+    )
+    assert dotted_redacted is True
+    assert dotted_clean is not None
+    assert "tok123" not in dotted_clean
+    assert "xyz789secret" not in dotted_clean
+
+    pw_clean, pw_redacted = sanitize_sink_text("password=p@ss.word123", "src/app.py")
+    assert pw_redacted is True
+    assert pw_clean is not None
+    assert "p@ss" not in pw_clean
+    assert "word123" not in pw_clean
+
+    expr_clean, expr_redacted = sanitize_sink_text("token = req.query.token", "src/app.py")
+    assert expr_redacted is False
+    assert expr_clean == "token = req.query.token"
+
+    env_clean, env_redacted = sanitize_sink_text(
+        'api_key = os.environ.get("API_KEY")', "src/app.py"
+    )
+    assert env_redacted is False
+    assert env_clean == 'api_key = os.environ.get("API_KEY")'
+
+    this_clean, this_redacted = sanitize_sink_text("secret = this.secret", "src/app.py")
+    assert this_redacted is False
+    assert this_clean == "secret = this.secret"
+
+
+def test_template_safety_dynamic_render_does_not_bleed_into_adjacent_safe_render(
+    tmp_path: Path,
+) -> None:
+    views = tmp_path / "views"
+    views.mkdir()
+    (views / "safe.ejs").write_text("<h1><%= user %></h1>", encoding="utf-8")
+    (tmp_path / "app.js").write_text(
+        "function handler(req, res) {\n"
+        "  res.render(req.query.view, {});\n"
+        "  res.render('safe', {});\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    assert check_template_render_safety(tmp_path, "app.js", 2) == (False, None)
+    assert check_template_render_safety(tmp_path, "app.js", 3) == (
+        True,
+        SAFE_ESCAPED_TEMPLATE_REASON,
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ('if not re.match(r"^\\d+$", x, re.MULTILINE):\n    return None\n', set()),
+        ('if not re.match(r"^\\d+$", x, flags=re.M):\n    return None\n', set()),
+        ('if not re.match(r"^\\d+$", x, flags=re.I | re.M):\n    return None\n', set()),
+        ('if not re.fullmatch(r"^\\d+$", x, flags=dyn_flags):\n    return None\n', set()),
+        ('if not re.match(r"^\\d+$", x, 8):\n    return None\n', set()),
+        ('if not re.match(r"^\\d+$", x, re.IGNORECASE):\n    return None\n', {"x"}),
+        ('if not re.fullmatch(r"^\\d+$", x):\n    return None\n', {"x"}),
+    ],
+)
+def test_python_tracer_regex_guard_rejects_multiline_and_dynamic_flags(
+    code: str, expected: set[str]
+) -> None:
+    import ast
+
+    if_node = ast.parse(code).body[0]
+    assert isinstance(if_node, ast.If)
+    assert _py_check_guard_vars(if_node) == expected
