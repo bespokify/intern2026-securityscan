@@ -11,11 +11,13 @@ from mcp_servers.websec_tools.errors import ToolError
 from websecuritycheck.domain.analysis_models import Module2AnalysisRequest
 from websecuritycheck.domain.enums import TestingMode
 
+from ..repo_fs import _read_regular_file_bytes, is_symlink_or_junction
 from .snapshot import _IGNORED_DIRS, _has_symlink_component
 
 _REGISTRY_RULESET_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _ALLOWED_RULESET_SUFFIXES = frozenset({".yaml", ".yml", ".json"})
 _MAX_RULESET_DIR_SCAN_FILES = 500
+_MAX_RULESET_FILE_BYTES = 5 * 1024 * 1024
 
 
 def _normalize_logical_abs_path(raw_path: str) -> tuple[PurePath, str] | None:
@@ -46,11 +48,12 @@ def _directory_has_rule_file(directory: Path) -> bool:
         except OSError:
             continue
         for entry in entries:
-            if entry.is_symlink():
+            if entry.name in _IGNORED_DIRS:
+                continue
+            if is_symlink_or_junction(entry):
                 return False
             if entry.is_dir():
-                if entry.name not in _IGNORED_DIRS:
-                    stack.append(entry)
+                stack.append(entry)
             elif entry.is_file():
                 inspected += 1
                 if entry.suffix.lower() in _ALLOWED_RULESET_SUFFIXES:
@@ -64,16 +67,27 @@ def _ruleset_files(path: Path) -> list[Path]:
     if path.is_file():
         return [path]
     files: list[Path] = []
-    for candidate in sorted(path.rglob("*")):
-        if candidate.is_symlink():
-            raise ToolError("E_TOOL_UNAVAILABLE", "Symlinked Opengrep rules are not permitted")
-        if any(part in _IGNORED_DIRS for part in candidate.relative_to(path).parts):
-            continue
-        if candidate.is_file() and candidate.suffix.lower() in _ALLOWED_RULESET_SUFFIXES:
-            files.append(candidate)
-        if len(files) > _MAX_RULESET_DIR_SCAN_FILES:
-            raise ToolError("E_TOOL_UNAVAILABLE", "Opengrep ruleset directory is too large")
-    return files
+    for dirpath, dirnames, filenames in os.walk(path, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames):
+            if dname in _IGNORED_DIRS:
+                continue
+            dir_candidate = current_dir / dname
+            if is_symlink_or_junction(dir_candidate):
+                raise ToolError("E_TOOL_UNAVAILABLE", "Symlinked Opengrep rules are not permitted")
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            candidate = current_dir / fname
+            if is_symlink_or_junction(candidate):
+                raise ToolError("E_TOOL_UNAVAILABLE", "Symlinked Opengrep rules are not permitted")
+            if candidate.is_file() and candidate.suffix.lower() in _ALLOWED_RULESET_SUFFIXES:
+                files.append(candidate)
+            if len(files) > _MAX_RULESET_DIR_SCAN_FILES:
+                raise ToolError("E_TOOL_UNAVAILABLE", "Opengrep ruleset directory is too large")
+    return sorted(files, key=lambda p: p.relative_to(path).as_posix())
 
 
 def compute_ruleset_sha256(ruleset_path: str | Path) -> str:
@@ -81,7 +95,13 @@ def compute_ruleset_sha256(ruleset_path: str | Path) -> str:
     resolved = Path(validate_offline_ruleset_path(ruleset_path))
     if resolved.is_file():
         # Preserve the conventional sha256sum value for a single ruleset file.
-        return hashlib.sha256(resolved.read_bytes()).hexdigest()
+        content = _read_regular_file_bytes(resolved, _MAX_RULESET_FILE_BYTES)
+        if content is None:
+            raise ToolError(
+                "E_TOOL_UNAVAILABLE",
+                "Opengrep ruleset file is too large or unreadable",
+            )
+        return hashlib.sha256(content).hexdigest()
 
     digest = hashlib.sha256()
     base = resolved
@@ -89,7 +109,12 @@ def compute_ruleset_sha256(ruleset_path: str | Path) -> str:
         relative = rule_file.relative_to(base).as_posix().encode("utf-8")
         digest.update(len(relative).to_bytes(8, "big"))
         digest.update(relative)
-        content = rule_file.read_bytes()
+        content = _read_regular_file_bytes(rule_file, _MAX_RULESET_FILE_BYTES)
+        if content is None:
+            raise ToolError(
+                "E_TOOL_UNAVAILABLE",
+                "Opengrep ruleset file is too large or unreadable",
+            )
         digest.update(len(content).to_bytes(8, "big"))
         digest.update(content)
     return digest.hexdigest()

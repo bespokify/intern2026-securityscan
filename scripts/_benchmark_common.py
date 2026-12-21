@@ -47,6 +47,10 @@ from websecuritycheck.pipeline import (  # noqa: E402
     collect_m1_with_diagnostics,
     run_module2,
 )
+from websecuritycheck.recon.auth_bootstrap import (  # noqa: E402
+    AuthSessionManager,
+    load_auth_config,
+)
 from websecuritycheck.triage import (  # noqa: E402
     CanaryConfig,
     CanarySignalRecord,
@@ -152,8 +156,13 @@ def score_benchmark_whitebox(
         if method and path:
             detected_endpoints.add((method, path))
 
+    neg_endpoints: set[tuple[str, str]] = {
+        (str(ctrl["method"]).upper(), str(ctrl["path"])) for ctrl in negative_controls
+    }
+
     matched_ids: list[str] = []
     missed_ids: list[str] = []
+    matched_sink_keys: set[tuple[str, str, str, str]] = set()
     for item in expected_pos:
         exp_method = str(item["method"]).upper()
         exp_sub = str(item["path_contains"])
@@ -163,35 +172,57 @@ def score_benchmark_whitebox(
             if exp_type == "SQL_INJECTION"
             else {exp_type}
         )
-        hit = any(
-            (exp_method == "ANY" or m == exp_method) and exp_sub in p and st in accepted_types
-            for (m, p, _, st) in dedup_sink_keys
-        )
-        if hit:
+        hits = [
+            key
+            for key in dedup_sink_keys
+            if (key[0], key[1]) not in neg_endpoints
+            and (exp_method == "ANY" or key[0] == exp_method)
+            and exp_sub in key[1]
+            and key[3] in accepted_types
+        ]
+        if hits:
             matched_ids.append(str(item["id"]))
+            matched_sink_keys.update(hits)
         else:
             missed_ids.append(str(item["id"]))
 
-    false_positives = [
-        (str(ctrl["method"]).upper(), str(ctrl["path"]))
-        for ctrl in negative_controls
-        if (str(ctrl["method"]).upper(), str(ctrl["path"])) in detected_endpoints
-    ]
+    hard_neg_fps: list[tuple[str, str]] = []
+    trivial_neg_fps: list[tuple[str, str]] = []
+    for ctrl in negative_controls:
+        ep_pair = (str(ctrl["method"]).upper(), str(ctrl["path"]))
+        if ep_pair in detected_endpoints:
+            tier = str(ctrl.get("tier") or "trivial").strip().casefold()
+            if tier == "hard":
+                hard_neg_fps.append(ep_pair)
+            else:
+                trivial_neg_fps.append(ep_pair)
+
+    false_positives = hard_neg_fps + trivial_neg_fps
+    unlabeled_extra = sum(
+        1
+        for key in dedup_sink_keys
+        if key not in matched_sink_keys and (key[0], key[1]) not in neg_endpoints
+    )
 
     tp = len(matched_ids)
     fn = len(missed_ids)
     fp = len(false_positives)
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+    precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else None
+    recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else None
     return {
         "tp": tp,
         "fn": fn,
         "fp": fp,
-        "precision": round(precision, 4),
-        "recall": round(recall, 4),
+        "hard_negative_fp": len(hard_neg_fps),
+        "trivial_negative_fp": len(trivial_neg_fps),
+        "unlabeled_extra_findings": unlabeled_extra,
+        "precision": precision,
+        "recall": recall,
         "matched_ids": matched_ids,
         "missed_ids": missed_ids,
         "false_positives": false_positives,
+        "hard_negative_false_positives": hard_neg_fps,
+        "trivial_negative_false_positives": trivial_neg_fps,
         "verified_count": len(verified_keys),
         "partial_count": len(partial_keys),
         "cve_count": len(dedup_cve_ids),
@@ -232,15 +263,108 @@ def score_benchmark_blackbox(
         if cve_id and cve_id not in dedup_cve_ids:
             dedup_cve_ids.add(cve_id)
 
+    neg_endpoints: set[tuple[str, str]] = {
+        (str(ctrl["method"]).upper(), str(ctrl["path"])) for ctrl in negative_controls
+    }
+
     matched_ids: list[str] = []
     missed_ids: list[str] = []
+    matched_triples: set[tuple[str, str, str]] = set()
     for item in expected_pos:
         exp_method = str(item["method"]).upper()
         exp_sub = str(item["path_contains"])
         exp_cat = str(item["vulnerability_category"])
+        hits = [
+            triple
+            for triple in unique_triples
+            if (triple[0], triple[1]) not in neg_endpoints
+            and (exp_method == "ANY" or triple[0] == exp_method)
+            and exp_sub in triple[1]
+            and triple[2] == exp_cat
+        ]
+        if hits:
+            matched_ids.append(str(item["id"]))
+            matched_triples.update(hits)
+        else:
+            missed_ids.append(str(item["id"]))
+
+    hard_neg_fps: list[tuple[str, str]] = []
+    trivial_neg_fps: list[tuple[str, str]] = []
+    for ctrl in negative_controls:
+        ep_pair = (str(ctrl["method"]).upper(), str(ctrl["path"]))
+        if ep_pair in detected_endpoints:
+            tier = str(ctrl.get("tier") or "trivial").strip().casefold()
+            if tier == "hard":
+                hard_neg_fps.append(ep_pair)
+            else:
+                trivial_neg_fps.append(ep_pair)
+
+    false_positives = hard_neg_fps + trivial_neg_fps
+    unlabeled_extra = sum(
+        1
+        for triple in unique_triples
+        if triple not in matched_triples and (triple[0], triple[1]) not in neg_endpoints
+    )
+
+    tp = len(matched_ids)
+    fn = len(missed_ids)
+    fp = len(false_positives)
+    precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else None
+    recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else None
+    return {
+        "tp": tp,
+        "fn": fn,
+        "fp": fp,
+        "hard_negative_fp": len(hard_neg_fps),
+        "trivial_negative_fp": len(trivial_neg_fps),
+        "unlabeled_extra_findings": unlabeled_extra,
+        "precision": precision,
+        "recall": recall,
+        "matched_ids": matched_ids,
+        "missed_ids": missed_ids,
+        "false_positives": false_positives,
+        "hard_negative_false_positives": hard_neg_fps,
+        "trivial_negative_false_positives": trivial_neg_fps,
+        "unique_signal_count": len(unique_triples),
+        "cve_count": len(dedup_cve_ids),
+        "by_category": dict(sorted(category_counter.items())),
+    }
+
+
+def score_m3_confirmed(
+    expected_m3: Sequence[Mapping[str, Any]],
+    observed_m3: Sequence[Mapping[str, Any]],
+    negative_controls: Sequence[Mapping[str, str]] = (),
+) -> dict[str, Any]:
+    """Score live Module 3 proof-verified verdicts against benchmark ground truth."""
+    confirmed_triples: set[tuple[str, str, str]] = set()
+    confirmed_endpoints: set[tuple[str, str]] = set()
+    for rec in observed_m3:
+        if not rec.get("confirmed"):
+            continue
+        method = str(rec.get("method") or "GET").upper()
+        path = str(rec.get("path") or "")
+        cat = str(rec.get("category") or "").upper()
+        confirmed_triples.add((method, path, cat))
+        if path:
+            confirmed_endpoints.add((method, path))
+
+    neg_endpoints: set[tuple[str, str]] = {
+        (str(ctrl["method"]).upper(), str(ctrl["path"])) for ctrl in negative_controls
+    }
+
+    matched_ids: list[str] = []
+    missed_ids: list[str] = []
+    for item in expected_m3:
+        exp_method = str(item.get("method") or "ANY").upper()
+        exp_sub = str(item["path_contains"])
+        exp_cat = str(item["category"]).upper()
         hit = any(
-            (exp_method == "ANY" or m == exp_method) and exp_sub in p and cat == exp_cat
-            for (m, p, cat) in unique_triples
+            (m, p) not in neg_endpoints
+            and (exp_method == "ANY" or m == exp_method)
+            and exp_sub in p
+            and c == exp_cat
+            for (m, p, c) in confirmed_triples
         )
         if hit:
             matched_ids.append(str(item["id"]))
@@ -250,29 +374,77 @@ def score_benchmark_blackbox(
     false_positives = [
         (str(ctrl["method"]).upper(), str(ctrl["path"]))
         for ctrl in negative_controls
-        if (str(ctrl["method"]).upper(), str(ctrl["path"])) in detected_endpoints
+        if (str(ctrl["method"]).upper(), str(ctrl["path"])) in confirmed_endpoints
     ]
-
     tp = len(matched_ids)
     fn = len(missed_ids)
     fp = len(false_positives)
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
     return {
         "tp": tp,
         "fn": fn,
         "fp": fp,
-        "precision": round(precision, 4),
-        "recall": round(recall, 4),
+        "precision": round(tp / (tp + fp), 4) if (tp + fp) > 0 else None,
+        "recall": round(tp / (tp + fn), 4) if (tp + fn) > 0 else None,
         "matched_ids": matched_ids,
         "missed_ids": missed_ids,
         "false_positives": false_positives,
-        "unique_signal_count": len(unique_triples),
-        "cve_count": len(dedup_cve_ids),
-        "by_category": dict(sorted(category_counter.items())),
+        "confirmed_count": len(confirmed_triples),
     }
 
 
+def score_plan2_checklist(
+    expected_categories: Sequence[str],
+    report: Any,
+) -> dict[str, Any]:
+    """Score Plan 2 (Secrets/AuthGuard/Misconfig) findings against expected categories."""
+    observed_cats: set[str] = set()
+    by_layer: Counter[str] = Counter()
+    for uf in getattr(report, "findings", ()):
+        cat = str(getattr(uf, "category", "") or "").upper()
+        if cat:
+            observed_cats.add(cat)
+        for layer in getattr(uf, "source_layers", ()):
+            by_layer[str(layer)] += 1
+
+    exp_norm = [c.strip().upper() for c in expected_categories if c.strip()]
+    matched = [c for c in exp_norm if c in observed_cats]
+    missed = [c for c in exp_norm if c not in observed_cats]
+    tp = len(matched)
+    fn = len(missed)
+    return {
+        "tp": tp,
+        "fn": fn,
+        "fp": 0,
+        "precision": 1.0 if tp > 0 else None,
+        "recall": round(tp / (tp + fn), 4) if (tp + fn) > 0 else None,
+        "matched_categories": matched,
+        "missed_categories": missed,
+        "by_layer": dict(sorted(by_layer.items())),
+    }
+
+
+def _fmt_metric_pct(value: Any) -> str:
+    if value is None:
+        return "N/A"
+    if isinstance(value, (int, float)):
+        return f"{value:.2%}"
+    return "N/A"
+
+
+def format_benchmark_cli_summary(
+    target_name: str, mode: str, res: Mapping[str, Any]
+) -> str:
+    """Format a terminal summary line safely handling None precision/recall as N/A."""
+    return (
+        f"\n=== {target_name} ({mode.upper()}) ===\n"
+        f"  URL={res.get('url', '-')} | TP={res.get('tp', 0)} FN={res.get('fn', 0)} "
+        f"FP={res.get('fp', 0)} (Hard={res.get('hard_negative_fp', 0)}, "
+        f"Trivial={res.get('trivial_negative_fp', 0)}, "
+        f"Extra={res.get('unlabeled_extra_findings', 0)}) | "
+        f"Precision={_fmt_metric_pct(res.get('precision'))} "
+        f"Recall={_fmt_metric_pct(res.get('recall'))} | "
+        f"CVEs={res.get('cve_count', 0)} | Elapsed={res.get('elapsed_seconds', 0)}s"
+    )
 def _build_cve_provider(*, live_osv: bool) -> CachedOSVCVEProvider | LiveOSVCVEProvider:
     if live_osv:
         return LiveOSVCVEProvider(enable_live_osv=True)
@@ -336,6 +508,7 @@ async def _run_whitebox_benchmark(
         include_source_routes=True,
         cve_provider=cve_provider,
         include_dependency_manifests=True,
+        include_bounded_manifest_ranges=True,
     )
     elapsed = round(time.monotonic() - t0, 2)
 
@@ -435,6 +608,7 @@ async def _run_blackbox_benchmark(
         max_requests_per_input=15,
         max_total_requests=max_requests,
         max_consecutive_auth_failures=200,
+        timeout_seconds=15.0,
         extra_headers=auth_headers,
         follow_same_origin_post_redirect=True,
     )
@@ -541,14 +715,20 @@ def run_benchmark_cli(
     parser.add_argument(
         "--max-requests",
         type=int,
-        default=300,
-        help="Total Blackbox Canary request budget (default: 300)",
+        default=450,
+        help="Total Blackbox Canary request budget (default: 450)",
     )
     parser.add_argument(
         "--auth-header",
         action="append",
         default=[],
         help="Optional header 'Name: Value' (repeatable)",
+    )
+    parser.add_argument(
+        "--auth-config",
+        type=Path,
+        default=None,
+        help="Optional auth.yaml (json_api, html_form, or storage_state) for authenticated scans",
     )
     parser.add_argument(
         "--report",
@@ -574,6 +754,16 @@ def run_benchmark_cli(
     modes_to_run = ("whitebox", "blackbox") if args.mode == "both" else (args.mode,)
 
     async def _runner() -> dict[str, dict[str, Any]]:
+        effective_headers = dict(auth_headers)
+        if args.auth_config is not None:
+            cfg = load_auth_config(args.auth_config)
+            mgr = AuthSessionManager(cfg, target_url=url, authorized_scope=[url])
+            boot = await mgr.bootstrap()
+            # Explicit --auth-header overrides bootstrapped headers if both provided.
+            merged = dict(boot.headers)
+            merged.update(effective_headers)
+            effective_headers = merged
+
         results: dict[str, dict[str, Any]] = {}
         for mode in modes_to_run:
             if mode == "whitebox":
@@ -583,7 +773,7 @@ def run_benchmark_cli(
                     gt,
                     url=url,
                     source_dir=args.source_dir,
-                    auth_headers=auth_headers,
+                    auth_headers=effective_headers,
                     include_browser=not args.no_browser,
                     include_js_bundles=include_js_bundles,
                     include_graphql=include_graphql,
@@ -594,7 +784,7 @@ def run_benchmark_cli(
                     target_name,
                     gt,
                     url=url,
-                    auth_headers=auth_headers,
+                    auth_headers=effective_headers,
                     include_browser=not args.no_browser,
                     include_js_bundles=include_js_bundles,
                     include_graphql=include_graphql,
@@ -628,12 +818,7 @@ def run_benchmark_cli(
     total_fp = 0
     for mode, res in mode_results.items():
         total_fp += res["fp"]
-        print(
-            f"\n=== {target_name} ({mode.upper()}) ===\n"
-            f"  URL={res['url']} | TP={res['tp']} FN={res['fn']} FP={res['fp']} | "
-            f"Precision={res['precision']:.2%} Recall={res['recall']:.2%} | "
-            f"CVEs={res['cve_count']} | Elapsed={res['elapsed_seconds']}s"
-        )
+        print(format_benchmark_cli_summary(target_name, mode, res))
         if res.get("missed_ids"):
             print(f"  Missed IDs: {res['missed_ids']}")
         if res.get("false_positives"):

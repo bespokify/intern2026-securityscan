@@ -583,3 +583,47 @@ def test_bootstrap_recon_auth_json_cookie_and_scope_guard() -> None:
             )
         )
 
+
+def test_run_module2_include_bounded_manifest_ranges_zero_fp(tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from websecuritycheck.analysis import (
+        CachedOSVCVEProvider,
+        build_reviewed_a05_trust_policy,
+    )
+    from websecuritycheck.domain import TestingMode
+    from websecuritycheck.domain.analysis_models import Module2AnalysisRequest
+    from websecuritycheck.domain.models import TargetModel
+
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"ejs": "^2.5.7", "express": "^4.16.2"}}',
+        encoding="utf-8",
+    )
+    req = Module2AnalysisRequest(
+        target_model=TargetModel(
+            target_id="TGT-001",
+            assessment_id="ASM-001",
+            last_updated=datetime.now(UTC),
+            scope_rules=make_scope_rules(
+                testing_mode=TestingMode.WHITEBOX,
+                source_repository_ref=str(tmp_path.resolve()),
+            ),
+        ),
+        observations=[],
+        evidence_records=[],
+        source_repo_path=str(tmp_path.resolve()),
+    )
+    env = asyncio.run(
+        run_module2(
+            req,
+            trust_policy=build_reviewed_a05_trust_policy(),
+            opengrep_payload={"data": {"findings": []}},
+            cve_provider=CachedOSVCVEProvider(),
+            include_dependency_manifests=True,
+            include_bounded_manifest_ranges=True,
+        )
+    )
+    cve_ids = {c.cve_id for c in env.output.cve_candidates}
+    assert "CVE-2022-29078" in cve_ids
+    assert "CVE-2024-29041" not in cve_ids
+

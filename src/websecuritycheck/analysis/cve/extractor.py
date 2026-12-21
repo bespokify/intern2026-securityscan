@@ -33,8 +33,10 @@ from .provider import (
 from .version_matcher import (
     _calculate_provenance_independence,
     _parse_numeric_dot_tuple,
+    evaluate_interval_subset_applicability,
     evaluate_version_applicability,
     normalize_technology_fingerprint,
+    parse_bounded_semver_interval,
 )
 
 
@@ -226,9 +228,15 @@ def extract_cve_candidates(
                 )
                 continue
 
-            app_status, app_reason = evaluate_version_applicability(
-                norm_version, adv.affected_range, scheme=product_entry.version_scheme
-            )
+            bounded_interval = parse_bounded_semver_interval(norm_version)
+            if bounded_interval is not None:
+                app_status, app_reason = evaluate_interval_subset_applicability(
+                    bounded_interval[0], bounded_interval[1], adv.affected_range
+                )
+            else:
+                app_status, app_reason = evaluate_version_applicability(
+                    norm_version, adv.affected_range, scheme=product_entry.version_scheme
+                )
             if app_status == VersionApplicability.NOT_AFFECTED:
                 continue
             if app_status == VersionApplicability.UNKNOWN:

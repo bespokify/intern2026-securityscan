@@ -2,12 +2,15 @@
   "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
   "target": "dvna",
   "display_name": "DVNA (Damn Vulnerable NodeJS Application)",
+  "pinned_image_tag": "appsecco/dvna:sqlite",
+  "pinned_source_ref": "sqlite",
   "default_port": 9090,
   "stack": "nodejs-express",
   "health_path": "/login",
   "whitebox_expected": [
     {
       "id": "DV-WB-01",
+      "source_ref": "routes/usersearch.js:POST /app/usersearch; Sequelize raw query",
       "method": "POST",
       "path_contains": "/app/usersearch",
       "injection_subtype": "SQL_INJECTION",
@@ -15,6 +18,7 @@
     },
     {
       "id": "DV-WB-02",
+      "source_ref": "routes/ping.js:POST /app/ping; child_process.exec address",
       "method": "POST",
       "path_contains": "/app/ping",
       "injection_subtype": "OS_COMMAND_INJECTION",
@@ -22,6 +26,7 @@
     },
     {
       "id": "DV-WB-03",
+      "source_ref": "routes/products.js:POST /app/products; EJS product search view",
       "method": "POST",
       "path_contains": "/app/products",
       "injection_subtype": "XSS",
@@ -29,26 +34,37 @@
     },
     {
       "id": "DV-WB-04",
+      "source_ref": "routes/calc.js:POST /app/calc; eval arithmetic expression",
       "method": "POST",
       "path_contains": "/app/calc",
       "injection_subtype": "CODE_INJECTION",
       "notes": "eval() on arithmetic expression input"
+    },
+    {
+      "id": "DV-WB-05",
+      "source_ref": "routes/redirect.js:GET /app/redirect; redirect URL response header",
+      "method": "GET",
+      "path_contains": "/app/redirect",
+      "injection_subtype": "CRLF_INJECTION",
+      "notes": "Unvalidated redirect URL header injection on /app/redirect"
     }
   ],
   "blackbox_expected": [
     {
       "id": "DV-BB-01",
-      "method": "POST",
-      "path_contains": "/app/usersearch",
-      "vulnerability_category": "SQL_INJECTION",
-      "notes": "MySQL/Sequelize syntax error differential"
-    },
-    {
-      "id": "DV-BB-02",
+      "source_ref": "routes/products.js:POST /app/products; reflected product search field",
       "method": "POST",
       "path_contains": "/app/products",
       "vulnerability_category": "XSS",
       "notes": "Unencoded XSS marker reflected in HTML response"
+    },
+    {
+      "id": "DV-BB-02",
+      "source_ref": "routes/ping.js:POST /app/ping; shell arithmetic address input",
+      "method": "POST",
+      "path_contains": "/app/ping",
+      "vulnerability_category": "OS_COMMAND_INJECTION",
+      "notes": "Dual shell arithmetic evaluation confirmed on /app/ping"
     }
   ],
   "expected_cve_packages": [
@@ -59,15 +75,18 @@
   "negative_controls": [
     {
       "method": "GET",
-      "path": "/login"
+      "path": "/login",
+      "tier": "hard"
     },
     {
       "method": "GET",
-      "path": "/register"
+      "path": "/register",
+      "tier": "hard"
     },
     {
       "method": "GET",
-      "path": "/forgotpw"
+      "path": "/forgotpw",
+      "tier": "trivial"
     }
   ]
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -758,6 +759,11 @@ urlpatterns = [
 """,
         encoding="utf-8",
     )
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo, check=True)
     ep_sql = make_endpoint(method="POST", path="/sql_lab")
     ep_cmd = make_endpoint(method="POST", path="/cmd_lab")
     request = make_shop_analysis_request_with_scope(
@@ -822,6 +828,11 @@ app.use('/app', require('./routes/app')());
 """,
         encoding="utf-8",
     )
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo, check=True)
 
     ep = make_endpoint(method="POST", path="/app/usersearch")
     request = make_shop_analysis_request_with_scope(

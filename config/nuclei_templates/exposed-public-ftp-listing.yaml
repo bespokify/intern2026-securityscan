@@ -1,0 +1,29 @@
+id: exposed-public-ftp-listing
+
+info:
+  name: Exposed Public Directory Listing (/ftp)
+  author: websecuritycheck
+  severity: medium
+  description: Non-destructive GET check detecting an unauthenticated exposed /ftp directory listing.
+  tags: safe,http,exposure,misconfig
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/ftp"
+    headers:
+      Accept: "text/html"
+
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        name: ftp-listing
+        part: body
+        condition: or
+        words:
+          - "Index of /ftp"
+          - "listing directory /ftp"
+          - "<ul id=\"files\""

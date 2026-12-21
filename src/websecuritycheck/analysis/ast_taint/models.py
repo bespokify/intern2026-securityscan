@@ -9,9 +9,10 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from mcp_servers.websec_tools.analysis.source import is_exposure_safe
 from websecuritycheck.domain.analysis_models import SinkKind, StrictModel
 from websecuritycheck.domain.enums import InputLocation
+
+from ..repo_fs import is_secret_artifact_path, resolve_repo_file
 
 
 class TrustedTaintProducer(BaseModel):
@@ -39,12 +40,14 @@ REVIEWED_AST_TAINT_PRODUCER = TrustedTaintProducer(
 )
 
 _SAFE_SANITIZER_REGEXES = (
-    r"\^\\d\+[$\\]",
-    r"\^\[0-9\]\+[$\\]",
-    r"\^\\d\{",
-    r"\^\[a-zA-Z0-9_-\]\+[$\\]",
-    r"\^\\w\+[$\\]",
+    r"^(?:\\A|\^)\\d\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\[0-9\]\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\\d\{\d+(?:,\d*)?\}(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\[a-zA-Z0-9_-\]\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\\w\+(?:\$|\\Z)$",
 )
+_JS_REGEX_LITERAL_RE = re.compile(r"^/(.*)/([a-zA-Z]*)$")
+_PY_MULTILINE_FLAG_RE = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*\)")
 _NUMERIC_COERCION_FUNCS = frozenset({"parseInt", "parseFloat", "Number", "int", "float"})
 _STRING_PROPAGATOR_METHODS = frozenset(
     {
@@ -264,27 +267,15 @@ def deduplicate_resolved_inputs(items: list[ResolvedTaintInput]) -> tuple[Resolv
 
 def _resolve_repo_file(repo_root: str | Path, file_path: str) -> Path | None:
     """Safely resolve a relative source file inside repo_root without following symlinks."""
-    try:
-        root = Path(repo_root).resolve(strict=True)
-        if not root.is_dir():
-            return None
-        candidate = root / file_path
-        if not candidate.exists() or candidate.is_symlink() or not candidate.is_file():
-            return None
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root)
-        for parent in candidate.parents:
-            if parent.is_symlink():
-                return None
-            if parent == root:
-                break
-        if not is_exposure_safe(resolved):
-            return None
-        if resolved.stat().st_size > _SAFE_FILE_LIMIT_BYTES:
-            return None
-        return resolved
-    except (OSError, RuntimeError, ValueError):
+    resolved = resolve_repo_file(
+        repo_root,
+        file_path,
+        max_bytes=_SAFE_FILE_LIMIT_BYTES,
+        check_exposure=False,
+    )
+    if resolved is None or is_secret_artifact_path(resolved):
         return None
+    return resolved
 
 
 def _route_path_params(route_path: str | None) -> list[str]:
@@ -299,7 +290,16 @@ def _route_path_params(route_path: str | None) -> list[str]:
 
 
 def _regex_guard_is_strict(pattern_text: str) -> bool:
-    return any(re.search(pat, pattern_text) for pat in _SAFE_SANITIZER_REGEXES)
+    text = pattern_text.strip()
+    if not text or _PY_MULTILINE_FLAG_RE.search(text):
+        return False
+    js_match = _JS_REGEX_LITERAL_RE.match(text)
+    if js_match is not None:
+        body, flags = js_match.group(1), js_match.group(2)
+        if "m" in flags:
+            return False
+        text = body
+    return any(re.fullmatch(pat, text) for pat in _SAFE_SANITIZER_REGEXES)
 
 
 def extract_handler_code_slice(

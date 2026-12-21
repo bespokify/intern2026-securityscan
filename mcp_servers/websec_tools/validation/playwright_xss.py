@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import json
 import re
 import time
@@ -19,14 +20,16 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._browser_proxy import trusted_proxy as _trusted_proxy
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
-from ..recon.browser import _trusted_proxy
 from ._common import (
     ALLOWED_XSS_METHODS,
     build_redacted_manifest,
     merge_headers_and_cookies,
+    redact_sensitive_text,
+    redact_url_secrets,
     set_form_param,
     set_query_param,
     validate_cookie_map,
@@ -211,19 +214,25 @@ async def _deliver_payload(
         if hasattr(page, "evaluate"):
             try:
                 submitted = bool(
-                    await page.evaluate(
-                        """([param, value, reqMethod]) => {
-                            const field = document.querySelector(`[name="${CSS.escape(param)}"]`);
-                            if (field && field.form) {
-                                field.value = value;
-                                field.form.submit();
-                                return true;
-                            }
-                            return false;
-                        }""",
-                        [parameter_name, payload, method],
+                    await asyncio.wait_for(
+                        page.evaluate(
+                            """([param, value, reqMethod]) => {
+                                const q = `[name="${CSS.escape(param)}"]`;
+                                const field = document.querySelector(q);
+                                if (field && field.form) {
+                                    field.value = value;
+                                    field.form.submit();
+                                    return true;
+                                }
+                                return false;
+                            }""",
+                            [parameter_name, payload, method],
+                        ),
+                        timeout=_remaining(),
                     )
                 )
+            except TimeoutError:
+                raise
             except Exception:
                 submitted = False
 
@@ -234,23 +243,26 @@ async def _deliver_payload(
 
         # Fallback: same-origin deterministic form submission to target
         encoded_body = set_form_param(body, parameter_name, payload, overwrite=True)
-        await page.evaluate(
-            """([actionUrl, formMethod, pairsQuery]) => {
-                const form = document.createElement("form");
-                form.method = formMethod;
-                form.action = actionUrl;
-                const params = new URLSearchParams(pairsQuery);
-                for (const [k, v] of params.entries()) {
-                    const input = document.createElement("input");
-                    input.type = "hidden";
-                    input.name = k;
-                    input.value = v;
-                    form.appendChild(input);
-                }
-                document.body.appendChild(form);
-                form.submit();
-            }""",
-            [target, method, encoded_body],
+        await asyncio.wait_for(
+            page.evaluate(
+                """([actionUrl, formMethod, pairsQuery]) => {
+                    const form = document.createElement("form");
+                    form.method = formMethod;
+                    form.action = actionUrl;
+                    const params = new URLSearchParams(pairsQuery);
+                    for (const [k, v] of params.entries()) {
+                        const input = document.createElement("input");
+                        input.type = "hidden";
+                        input.name = k;
+                        input.value = v;
+                        form.appendChild(input);
+                    }
+                    document.body.appendChild(form);
+                    form.submit();
+                }""",
+                [target, method, encoded_body],
+            ),
+            timeout=_remaining(),
         )
         with contextlib.suppress(Exception):
             await asyncio.wait_for(page.wait_for_load_state("domcontentloaded"), timeout=3.0)
@@ -269,9 +281,10 @@ async def _deliver_payload(
                 page.wait_for_load_state("networkidle"),
                 timeout=min(5.0, _remaining()),
             )
+    escaped_css_param = re.sub(r"([^\w-])", r"\\\1", parameter_name)
     selector = (
-        f'input[name="{parameter_name}"], textarea[name="{parameter_name}"], '
-        f'select[name="{parameter_name}"], #{parameter_name}'
+        f'input[name="{escaped_css_param}"], textarea[name="{escaped_css_param}"], '
+        f'select[name="{escaped_css_param}"], #{escaped_css_param}'
     )
     filled = False
     if hasattr(page, "locator"):
@@ -284,33 +297,45 @@ async def _deliver_payload(
             filled = False
 
     if not filled and hasattr(page, "evaluate"):
-        await page.evaluate(
-            """([param, value]) => {
-                const el = document.querySelector(`[name="${param}"], #${param}`);
-                if (!el) return false;
-                el.value = value;
-                el.dispatchEvent(new Event("input", { bubbles: true }));
-                el.dispatchEvent(new Event("change", { bubbles: true }));
-                return true;
-            }""",
-            [parameter_name, payload],
+        await asyncio.wait_for(
+            page.evaluate(
+                """([param, value]) => {
+                    const escaped = CSS.escape(param);
+                    const el = document.querySelector(`[name="${escaped}"], #${escaped}`);
+                    if (!el) return false;
+                    el.value = value;
+                    el.dispatchEvent(new Event("input", { bubbles: true }));
+                    el.dispatchEvent(new Event("change", { bubbles: true }));
+                    return true;
+                }""",
+                [parameter_name, payload],
+            ),
+            timeout=_remaining(),
         )
 
     if hasattr(page, "evaluate"):
-        with contextlib.suppress(Exception):
-            await page.evaluate(
-                """([param]) => {
-                    const el = document.querySelector(`[name="${param}"], #${param}`);
-                    if (!el) return;
-                    const form = el.closest("form");
-                    const scope = form || el.parentElement || document;
-                    const btn = scope.querySelector(
-                        'button[type="submit"], input[type="submit"], button'
-                    );
-                    if (btn) btn.click();
-                }""",
-                [parameter_name],
+        try:
+            await asyncio.wait_for(
+                page.evaluate(
+                    """([param]) => {
+                        const escaped = CSS.escape(param);
+                        const el = document.querySelector(`[name="${escaped}"], #${escaped}`);
+                        if (!el) return;
+                        const form = el.form || el.closest("form");
+                        if (!form) return;
+                        const btn = form.querySelector(
+                            'button[type="submit"], input[type="submit"], button'
+                        );
+                        if (btn) btn.click();
+                    }""",
+                    [parameter_name],
+                ),
+                timeout=_remaining(),
             )
+        except TimeoutError:
+            raise
+        except Exception:
+            pass
 
 
 async def verify_xss_browser(
@@ -350,35 +375,11 @@ async def verify_xss_browser(
     safe_cookies = validate_cookie_map(cookies)
     payload = _prepare_browser_payload(candidate_payload, safe_token)
 
-    try:
-        if playwright_factory is not None:
-            playwright = await playwright_factory()
-            owns_playwright = False
-        else:
-            try:
-                from playwright.async_api import async_playwright
-            except ImportError as exc:
-                raise ToolError("E_TOOL_UNAVAILABLE", "Playwright is not installed") from exc
-            playwright = await async_playwright().start()
-            owns_playwright = True
-
-        browser = await playwright.chromium.launch(headless=True)
-        proxy = _trusted_proxy()
-        context_kwargs: dict[str, Any] = {}
-        if proxy:
-            context_kwargs["proxy"] = proxy
-
-        merged_headers = merge_headers_and_cookies(safe_headers, safe_cookies)
-        if merged_headers:
-            context_kwargs["extra_http_headers"] = merged_headers
-
-        context = await browser.new_context(**context_kwargs)
-        await context.add_init_script(_INIT_SCRIPT)
-        page = await context.new_page()
-    except ToolError:
-        raise
-    except Exception as exc:
-        raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
+    playwright: Any = None
+    browser: Any = None
+    context: Any = None
+    owns_playwright = False
+    setup_done = False
 
     blocked_cross_origin: list[str] = []
     dialog_messages: list[str] = []
@@ -386,16 +387,41 @@ async def verify_xss_browser(
     csp_header_present = False
     warnings: list[str] = []
     deadline = time.monotonic() + validated_timeout
+    background_tasks: set[asyncio.Task[Any]] = set()
+
+    def _remaining() -> float:
+        return max(0.5, deadline - time.monotonic())
 
     async def _route_handler(route: Any) -> None:
         req = route.request
         if not _same_origin(target, req.url):
-            blocked_cross_origin.append(str(req.url))
+            blocked_cross_origin.append(redact_url_secrets(str(req.url)))
             await route.abort()
             return
         await route.continue_()
 
-    background_tasks: set[asyncio.Task[Any]] = set()
+    async def _ws_route_handler(ws: Any) -> None:
+        ws_url = str(getattr(ws, "url", "") or "")
+        parsed_ws = urlsplit(ws_url)
+        scheme = parsed_ws.scheme.lower()
+        http_equiv = urlunsplit(
+            (
+                "https" if scheme == "wss" else "http",
+                parsed_ws.netloc,
+                parsed_ws.path,
+                "",
+                "",
+            )
+        )
+        if scheme not in {"ws", "wss"} or not _same_origin(target, http_equiv):
+            blocked_cross_origin.append(redact_url_secrets(ws_url))
+            with contextlib.suppress(Exception):
+                close_res = ws.close()
+                if inspect.isawaitable(close_res):
+                    await close_res
+            return
+        with contextlib.suppress(Exception):
+            ws.connect_to_server()
 
     def _on_dialog(dialog: Any) -> None:
         dialog_messages.append(str(getattr(dialog, "message", "")))
@@ -416,10 +442,44 @@ async def verify_xss_browser(
                 csp_header_present = True
 
     try:
-        await page.route("**/*", _route_handler)
+        if playwright_factory is not None:
+            playwright = await playwright_factory()
+            owns_playwright = False
+        else:
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError as exc:
+                raise ToolError("E_TOOL_UNAVAILABLE", "Playwright is not installed") from exc
+            playwright = await async_playwright().start()
+            owns_playwright = True
+
+        browser = await playwright.chromium.launch(headless=True)
+        proxy = _trusted_proxy()
+        context_kwargs: dict[str, Any] = {
+            "service_workers": "block",
+            "accept_downloads": False,
+        }
+        if proxy:
+            context_kwargs["proxy"] = proxy
+
+        merged_headers = merge_headers_and_cookies(safe_headers, safe_cookies)
+        if merged_headers:
+            context_kwargs["extra_http_headers"] = merged_headers
+
+        context = await browser.new_context(**context_kwargs)
+        await context.add_init_script(_INIT_SCRIPT)
+        page = await context.new_page()
+        if hasattr(context, "route"):
+            await context.route("**/*", _route_handler)
+        else:
+            await page.route("**/*", _route_handler)
+        if hasattr(context, "route_web_socket"):
+            with contextlib.suppress(Exception):
+                await context.route_web_socket("**/*", _ws_route_handler)
         page.on("dialog", _on_dialog)
         page.on("console", _on_console)
         page.on("response", _on_response)
+        setup_done = True
 
         await _deliver_payload(
             page,
@@ -431,32 +491,47 @@ async def verify_xss_browser(
             body=body,
             deadline=deadline,
         )
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(min(0.25, _remaining()))
 
-        hook_state = await page.evaluate(
-            """() => ({
-                executions: Array.isArray(window.__websecExecutions)
-                    ? window.__websecExecutions
-                    : [],
-                cspBlocked: Boolean(window.__websecCspBlocked),
-                cspViolations: Array.isArray(window.__websecCspViolations)
-                    ? window.__websecCspViolations
-                    : []
-            })"""
+        hook_state = await asyncio.wait_for(
+            page.evaluate(
+                """() => ({
+                    executions: Array.isArray(window.__websecExecutions)
+                        ? window.__websecExecutions
+                        : [],
+                    cspBlocked: Boolean(window.__websecCspBlocked),
+                    cspViolations: Array.isArray(window.__websecCspViolations)
+                        ? window.__websecCspViolations
+                        : []
+                })"""
+            ),
+            timeout=_remaining(),
         )
-        dom_snapshot = await page.content()
+        dom_snapshot = await asyncio.wait_for(page.content(), timeout=_remaining())
     except TimeoutError as exc:
         raise ToolError("E_TIMEOUT", "Playwright XSS verification timed out") from exc
     except ToolError:
         raise
     except Exception as exc:
-        raise ToolError("E_TOOL_FAILED", f"Playwright XSS verification failed: {exc}") from exc
+        if not setup_done:
+            raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
+        raise ToolError(
+            "E_TOOL_FAILED",
+            f"Playwright XSS verification failed: {redact_sensitive_text(str(exc))}",
+        ) from exc
     finally:
-        with contextlib.suppress(Exception):
-            await context.close()
-        with contextlib.suppress(Exception):
-            await browser.close()
-        if owns_playwright:
+        for task in list(background_tasks):
+            if not task.done():
+                task.cancel()
+        if background_tasks:
+            await asyncio.gather(*list(background_tasks), return_exceptions=True)
+        if context is not None:
+            with contextlib.suppress(Exception):
+                await context.close()
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await browser.close()
+        if owns_playwright and playwright is not None:
             with contextlib.suppress(Exception):
                 await playwright.stop()
 
@@ -494,8 +569,10 @@ async def verify_xss_browser(
     if blocked_cross_origin:
         warnings.append(f"Aborted {len(blocked_cross_origin)} cross-origin browser request(s)")
 
+    safe_target = redact_url_secrets(target)
+    safe_warnings = [redact_sensitive_text(w) for w in warnings]
     trace_payload = {
-        "target": urlsplit(target)._replace(query="", fragment="").geturl(),
+        "target": redact_url_secrets(urlsplit(target)._replace(query="", fragment="").geturl()),
         "method": normalized_method,
         "parameter_name": safe_param,
         "parameter_location": normalized_location,
@@ -505,7 +582,7 @@ async def verify_xss_browser(
         "csp_blocked": csp_blocked,
         "csp_violations": csp_violations,
         "blocked_cross_origin_count": len(blocked_cross_origin),
-        "warnings": warnings,
+        "warnings": safe_warnings,
     }
     trace_manifest = build_redacted_manifest(
         prefix="browser-trace",
@@ -534,7 +611,7 @@ async def verify_xss_browser(
     )
 
     result = PlaywrightXssExecutionData(
-        target=target,
+        target=safe_target,
         method=normalized_method,
         parameter_name=safe_param,
         parameter_location=normalized_location,
@@ -543,7 +620,7 @@ async def verify_xss_browser(
         execution_sink=execution_sink,
         csp_blocked=csp_blocked,
         blocked_cross_origin_count=len(blocked_cross_origin),
-        warnings=warnings,
+        warnings=safe_warnings,
         artifact_manifests=[trace_manifest, dom_manifest],
     )
     summary = (

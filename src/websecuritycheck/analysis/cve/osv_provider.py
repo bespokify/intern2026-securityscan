@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from websecuritycheck.domain.enums import TechnologyCategory
 
+from ..repo_fs import safe_json_loads
 from .models import (
     CPEProductEntry,
     CVEAdvisoryRecord,
@@ -28,6 +29,18 @@ _CVE_ID_RE = re.compile(r"^CVE-(1999|20[0-9]{2})-[0-9]{4,}$")
 _CWE_ID_RE = re.compile(r"^CWE-[1-9][0-9]*$")
 _NUMERIC_VERSION_RE = re.compile(r"^[vV]?(\d+\.\d+(?:\.\d+)?)$")
 _DEFAULT_OSV_API_URL = "https://api.osv.dev/v1/query"
+_MAX_OSV_RESPONSE_BYTES = 5 * 1024 * 1024
+_MAX_OSV_CACHE_BYTES = 16 * 1024 * 1024
+
+
+def _validate_osv_api_url(api_url: str) -> str:
+    if not isinstance(api_url, str) or not api_url.strip():
+        raise ValueError("LiveOSVCVEProvider api_url must be a non-empty HTTPS URL")
+    cleaned = api_url.strip()
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"LiveOSVCVEProvider api_url must use https scheme: {api_url!r}")
+    return cleaned
 
 
 def _normalize_numeric_version(raw: Any) -> str | None:
@@ -267,12 +280,24 @@ class CachedOSVCVEProvider:
         if not self._path.exists() or not self._path.is_file():
             raise CVEProviderError(f"OSV cache file does not exist: {self._path}")
         try:
-            with open(self._path, encoding="utf-8") as f:
-                raw_data = json.load(f)
+            with open(self._path, "rb") as f:
+                raw_bytes = f.read(_MAX_OSV_CACHE_BYTES + 1)
+            if len(raw_bytes) > _MAX_OSV_CACHE_BYTES:
+                raise CVEProviderError(
+                    f"OSV cache file exceeds {_MAX_OSV_CACHE_BYTES} bytes: {self._path}"
+                )
+            raw_data = safe_json_loads(raw_bytes.decode("utf-8"))
+        except CVEProviderError:
+            raise
         except Exception as exc:
             raise CVEProviderError(
                 f"Failed to read OSV cache JSON from {self._path}: {exc}"
             ) from exc
+
+        if raw_data is None:
+            raise CVEProviderError(
+                f"Failed to parse OSV cache JSON from {self._path}: invalid or deeply nested JSON"
+            )
 
         if not isinstance(raw_data, dict):
             raise CVEProviderError("OSV cache JSON root must be an object")
@@ -438,7 +463,7 @@ class LiveOSVCVEProvider:
         self._transport = transport
         self._scope_policy = scope_policy or InjectionScopePolicy()
         self._fallback = fallback_provider or CachedOSVCVEProvider(scope_policy=self._scope_policy)
-        self._api_url = api_url
+        self._api_url = _validate_osv_api_url(api_url)
         self._warnings: list[str] = []
 
     @property
@@ -468,18 +493,42 @@ class LiveOSVCVEProvider:
         payload = {"package": {"name": package_name, "ecosystem": ecosystem}}
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout_seconds,
-                transport=self._transport,
-            ) as client:
-                response = await client.post(self._api_url, json=payload)
-            if response.status_code != 200:
-                self._warnings.append(
-                    f"Live OSV query for {ecosystem}/{package_name} returned HTTP "
-                    f"{response.status_code}; fell back to CachedOSVCVEProvider."
-                )
-                return await self._fallback.aquery_by_product(vendor, product)
-            data = response.json()
+            async with (
+                httpx.AsyncClient(
+                    timeout=self._timeout_seconds,
+                    transport=self._transport,
+                    follow_redirects=False,
+                ) as client,
+                client.stream("POST", self._api_url, json=payload) as response,
+            ):
+                if response.status_code != 200:
+                    self._warnings.append(
+                        f"Live OSV query for {ecosystem}/{package_name} returned HTTP "
+                        f"{response.status_code}; fell back to CachedOSVCVEProvider."
+                    )
+                    return await self._fallback.aquery_by_product(vendor, product)
+                content_length = response.headers.get("content-length")
+                if (
+                    content_length
+                    and content_length.isdigit()
+                    and int(content_length) > _MAX_OSV_RESPONSE_BYTES
+                ):
+                    raise ValueError(
+                        f"Live OSV response exceeded {_MAX_OSV_RESPONSE_BYTES} bytes"
+                    )
+                chunks: list[bytes] = []
+                total_bytes = 0
+                async for chunk in response.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > _MAX_OSV_RESPONSE_BYTES:
+                        raise ValueError(
+                            f"Live OSV response exceeded {_MAX_OSV_RESPONSE_BYTES} bytes"
+                        )
+                    chunks.append(chunk)
+            raw_text = b"".join(chunks).decode("utf-8", errors="replace")
+            data = safe_json_loads(raw_text)
+            if data is None:
+                raise ValueError("Live OSV response was invalid or deeply nested JSON")
         except Exception as exc:
             self._warnings.append(
                 f"Live OSV query for {ecosystem}/{package_name} failed ({exc}); "

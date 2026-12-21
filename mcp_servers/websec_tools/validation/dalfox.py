@@ -8,11 +8,14 @@ redacts sensitive data from all persisted artifacts.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -22,12 +25,16 @@ from ..probes import _validate_target
 from ._common import (
     ALLOWED_XSS_METHODS,
     MAX_OUTPUT_BYTES,
+    Runner,
     assert_no_forbidden_flags,
     build_redacted_manifest,
     compute_per_request_timeout,
+    detect_runtime_signals,
     format_cookie_header,
     header_get_ci,
     header_set_ci,
+    redact_sensitive_text,
+    redact_url_secrets,
     resolve_executable,
     run_subprocess,
     set_form_param,
@@ -49,6 +56,9 @@ DEFAULT_PER_REQUEST_TIMEOUT = 10
 MIN_PER_REQUEST_TIMEOUT = 2
 MAX_PER_REQUEST_TIMEOUT = 30
 MAX_FINDINGS = 20
+TIGHT_BUDGET_THRESHOLD = 50
+MIN_PACING_DELAY_MS = 25
+MAX_PACING_DELAY_MS = 250
 
 ALLOWED_LOCATIONS = frozenset({"QUERY", "FORM", "HEADER"})
 VALID_REFLECTION_CONTEXTS = frozenset(
@@ -68,17 +78,41 @@ FORBIDDEN_FLAGS = frozenset(
         "--proxy",
         "--custom-payload",
         "--follow-redirects",
+        "-h",
+        "--header",
+        "-c",
+        "--cookie",
+        "--config",
+        "-o",
+        "--output",
     }
 )
 _FORBIDDEN_FLAG_PREFIXES = (
+    "-b=",
     "--blind=",
+    "--blind-oob",
+    "--follow-redirects=",
     "--mining-dict",
     "--mining-dom",
     "--remote-",
     "--sxss",
     "--proxy=",
     "--custom-payload=",
+    "-h=",
+    "--header=",
+    "-c=",
+    "--cookie=",
+    "--config=",
+    "-o=",
+    "--output=",
 )
+
+_SENSITIVE_FORM_KEY_RE = re.compile(
+    r"(?i)(?:password|passwd|pwd|token|secret|api[_-]?key|csrf|xsrf|"
+    r"session(?:[_-]?id|id)?|authorization|cookie)"
+)
+_DALFOX_VERSION_RE = re.compile(r"\b(?:dalfox\s+v?|v)?(\d+)\.\d+", re.IGNORECASE)
+_DALFOX_VERSION_CACHE: dict[tuple[str, int | None], int] = {}
 
 _DANGEROUS_XSS_CHARS = ("<", ">", '"', "'", "`")
 _CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -89,7 +123,6 @@ _CONTEXT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("HTML_TEXT", re.compile(r"inhtml|html", re.IGNORECASE)),
 )
 
-Runner = Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]]
 ProbeCallable = Callable[..., Awaitable[dict[str, Any]]]
 
 
@@ -134,21 +167,77 @@ class DalfoxExecutionData(BaseModel):
     artifact_manifests: list[dict[str, Any]] = Field(default_factory=list)
 
 
-def _assert_safe_argv(argv: list[str]) -> None:
+def _assert_safe_argv(
+    argv: list[str],
+    *,
+    _internal_output_file: Path | None = None,
+    _internal_config_file: Path | None = None,
+) -> None:
     """Enforce hard safety guardrails on constructed Dalfox CLI arguments."""
-    if "--skip-mining-all" not in argv:
+    if "--skip-mining-all" not in argv and "--skip-mining" not in argv:
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            "Dalfox argv must enforce --skip-mining-all",
+            "Dalfox argv must enforce --skip-mining-all (v2) or --skip-mining (v3)",
         )
     if "--format=json" not in argv and "--format" not in argv:
         raise ToolError("E_INVALID_ARGUMENT", "Dalfox argv must enforce JSON output format")
+    checked_argv: list[str] = []
+    used_out = False
+    used_cfg = False
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if (
+            _internal_output_file is not None
+            and not used_out
+            and arg == "-o"
+            and idx + 1 < len(argv)
+            and argv[idx + 1] == str(_internal_output_file)
+        ):
+            used_out = True
+            idx += 2
+            continue
+        if (
+            _internal_config_file is not None
+            and not used_cfg
+            and arg == "--config"
+            and idx + 1 < len(argv)
+            and argv[idx + 1] == str(_internal_config_file)
+        ):
+            used_cfg = True
+            idx += 2
+            continue
+        checked_argv.append(arg)
+        idx += 1
     assert_no_forbidden_flags(
-        argv,
+        checked_argv,
         forbidden_flags=FORBIDDEN_FLAGS,
         forbidden_prefixes=_FORBIDDEN_FLAG_PREFIXES,
         tool_label="Dalfox",
     )
+
+
+async def _detect_dalfox_major_version(exe: str) -> int:
+    """Detect Dalfox major version, cached by resolved binary path and mtime_ns."""
+    resolved_bin = shutil.which(exe) or exe
+    try:
+        mtime_ns: int | None = os.stat(resolved_bin).st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    cache_key = (resolved_bin, mtime_ns)
+    cached = _DALFOX_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        rc, out_b, err_b = await run_subprocess([exe, "--version"], 3.0, tool_label="Dalfox")
+    except ToolError:
+        return 2
+    combined = (out_b + b"\n" + err_b).decode("utf-8", errors="replace")
+    match = _DALFOX_VERSION_RE.search(combined)
+    major = int(match.group(1)) if (rc == 0 and match) else 2
+    if mtime_ns is not None:
+        _DALFOX_VERSION_CACHE[cache_key] = major
+    return major
 
 
 def _classify_reflection_context(inject_type: str, evidence: str, payload: str) -> str:
@@ -165,9 +254,19 @@ def _classify_reflection_context(inject_type: str, evidence: str, payload: str) 
     return "UNKNOWN"
 
 
-def _extract_unencoded_chars(payload: str, evidence: str) -> list[str]:
-    source = evidence or payload
-    return [ch for ch in _DANGEROUS_XSS_CHARS if ch in source]
+def _extract_unencoded_chars(
+    payload: str,
+    evidence: str,
+    *,
+    allowed_chars: Sequence[str] | None = None,
+) -> list[str]:
+    allowed_set = {str(ch) for ch in (allowed_chars or ())}
+    evidence_has_chars = any(ch in evidence for ch in _DANGEROUS_XSS_CHARS)
+    return [
+        ch
+        for ch in _DANGEROUS_XSS_CHARS
+        if ch in allowed_set or ch in evidence or (not evidence_has_chars and ch in payload)
+    ]
 
 
 def _classify_html_context(body: str, marker: str) -> str:
@@ -203,9 +302,22 @@ def _parse_json_records(raw_text: str) -> list[dict[str, Any]]:
         if isinstance(parsed, list):
             return [item for item in parsed if isinstance(item, dict)]
         if isinstance(parsed, dict):
-            nested = parsed.get("results") or parsed.get("findings")
-            if isinstance(nested, list):
-                return [item for item in nested if isinstance(item, dict)]
+            for key in ("results", "findings", "pocs"):
+                if key in parsed and isinstance(parsed[key], list):
+                    return [item for item in parsed[key] if isinstance(item, dict)]
+            targets = parsed.get("targets")
+            if isinstance(targets, list):
+                collected: list[dict[str, Any]] = []
+                for tgt in targets:
+                    if not isinstance(tgt, dict):
+                        continue
+                    for key in ("pocs", "findings", "results"):
+                        sub = tgt.get(key)
+                        if isinstance(sub, list):
+                            collected.extend(item for item in sub if isinstance(item, dict))
+                return collected
+            if "meta" in parsed and "type" not in parsed and "finding_type" not in parsed:
+                return []
             return [parsed]
     except json.JSONDecodeError:
         pass
@@ -240,10 +352,12 @@ def parse_dalfox_output(
     probe_log_text: str = "",
 ) -> DalfoxExecutionData:
     """Parse Dalfox JSON output and probe observations into structured, redacted data."""
+    safe_target = redact_url_secrets(target)
+    safe_probe_log = redact_sensitive_text(probe_log_text) if probe_log_text else ""
     records = _parse_json_records(json_output_text) or _parse_json_records(stdout_text)
-    lowered_logs = "\n".join(
-        part for part in (stdout_text, stderr_text, probe_log_text) if part
-    ).casefold()
+    raw_logs = "\n".join(
+        part for part in (stdout_text, stderr_text, safe_probe_log) if part
+    )
 
     findings: list[DalfoxFinding] = []
     seen_keys: set[tuple[str, str, str, str]] = set()
@@ -263,12 +377,21 @@ def parse_dalfox_output(
         rec_type = str(rec.get("type") or rec.get("finding_type") or "R").strip().upper()[:1]
         if rec_type not in {"V", "R", "G"}:
             rec_type = "R"
-        param = str(rec.get("param") or parameter_name).strip() or parameter_name
+        param = (
+            str(rec.get("param") or rec.get("parameter") or parameter_name).strip()
+            or parameter_name
+        )
         inject_type = str(rec.get("inject_type") or "").strip()
         payload = str(rec.get("payload") or "").strip()
         evidence = str(rec.get("evidence") or rec.get("message_str") or "").strip()
         ctx = _classify_reflection_context(inject_type, evidence, payload)
-        chars = _extract_unencoded_chars(payload, evidence)
+        filter_obj = rec.get("filter")
+        allowed_chars = (
+            filter_obj.get("allowed")
+            if isinstance(filter_obj, dict) and isinstance(filter_obj.get("allowed"), list)
+            else None
+        )
+        chars = _extract_unencoded_chars(payload, evidence, allowed_chars=allowed_chars)
         key = (rec_type, param, ctx, payload[:120])
         if key in seen_keys:
             continue
@@ -286,9 +409,9 @@ def parse_dalfox_output(
                 inject_type=inject_type,
                 reflection_context=ctx,
                 method=str(rec.get("method") or method).upper(),
-                redacted_payload_summary=payload[:512] if payload else None,
+                redacted_payload_summary=redact_sensitive_text(payload)[:512] if payload else None,
                 unencoded_chars=chars,
-                evidence_snippet=evidence[:512] if evidence else None,
+                evidence_snippet=redact_sensitive_text(evidence)[:512] if evidence else None,
                 cwe=str(rec.get("cwe")) if rec.get("cwe") else "CWE-79",
                 severity=str(rec.get("severity")) if rec.get("severity") else None,
                 executable_poc=executable,
@@ -304,16 +427,11 @@ def parse_dalfox_output(
     if not contexts and reflection_detected:
         contexts.append("UNKNOWN")
 
-    waf_detected = bool(
-        re.search(r"\b(?:waf|cloudflare|mod_security|blocked by waf|403 forbidden)\b", lowered_logs)
-    )
-    rate_limited = bool(
-        re.search(r"\b429\b|\btoo many requests\b|\brate[\s_-]*limit", lowered_logs)
-    )
-    auth_failure = bool(
-        re.search(r"\b401\b|\bunauthorized\b|authentication required|session expired", lowered_logs)
-    )
-    target_stable = "connection reset" not in lowered_logs and "unstable" not in lowered_logs
+    signals = detect_runtime_signals(raw_logs)
+    waf_detected = signals["waf_detected"]
+    rate_limited = signals["rate_limited"]
+    auth_failure = signals["auth_failure"]
+    target_stable = not signals["unstable"]
 
     warnings: list[str] = []
     if waf_detected:
@@ -326,7 +444,7 @@ def parse_dalfox_output(
     raw_sections = "\n".join(
         section
         for section in (
-            f"[PROBE]\n{probe_log_text}" if probe_log_text else "",
+            f"[PROBE]\n{safe_probe_log}" if safe_probe_log else "",
             f"[JSON_OUTPUT]\n{json_output_text}" if json_output_text else "",
             f"[STDOUT]\n{stdout_text}" if stdout_text else "",
             f"[STDERR]\n{stderr_text}" if stderr_text else "",
@@ -335,10 +453,10 @@ def parse_dalfox_output(
     )
     manifest = build_redacted_manifest(
         prefix="dalfox-output",
-        raw_text=raw_sections or f"dalfox completed on {target}",
+        raw_text=raw_sections or f"dalfox completed on {safe_target}",
         metadata={
             "tool": "dalfox",
-            "target": target,
+            "target": safe_target,
             "method": method,
             "parameter_name": parameter_name,
             "parameter_location": parameter_location,
@@ -346,7 +464,7 @@ def parse_dalfox_output(
     )
 
     return DalfoxExecutionData(
-        target=target,
+        target=safe_target,
         method=method,
         parameter_name=parameter_name,
         parameter_location=parameter_location,
@@ -364,6 +482,22 @@ def parse_dalfox_output(
     )
 
 
+def _validate_form_data_for_cli(req_body: str) -> None:
+    if not req_body:
+        return
+    if any(ch in req_body for ch in "\r\n\x00"):
+        raise ToolError("E_INVALID_ARGUMENT", "FORM body contains forbidden control characters")
+    if req_body.lstrip().startswith("-"):
+        raise ToolError("E_INVALID_ARGUMENT", "FORM body must not look like a CLI flag")
+    normalized_body = req_body.replace(";", "&")
+    for key, _value in parse_qsl(normalized_body, keep_blank_values=True):
+        if _SENSITIVE_FORM_KEY_RE.search(key):
+            raise ToolError(
+                "E_INVALID_ARGUMENT",
+                "sensitive form credential fields must not be passed via Dalfox CLI --data argv",
+            )
+
+
 def _prepare_request_inputs(
     *,
     target: str,
@@ -376,7 +510,7 @@ def _prepare_request_inputs(
     sample_value: str,
     raw_request: str | None,
 ) -> tuple[str, dict[str, str], dict[str, str], str]:
-    merged_headers = dict(headers)
+    merged_headers = {k: v for k, v in headers.items() if k.casefold() != "host"}
     merged_cookies = dict(cookies)
     req_body = body or ""
     scan_url = target
@@ -409,19 +543,30 @@ def _prepare_request_inputs(
     return scan_url, merged_headers, merged_cookies, req_body
 
 
-def _build_dalfox_config(headers: dict[str, str]) -> dict[str, Any]:
+def _build_dalfox_config(
+    headers: dict[str, str], *, major_version: int = 2
+) -> dict[str, Any]:
     config: dict[str, Any] = {}
     header_list: list[str] = []
     cookie_val: str | None = None
     for name, value in headers.items():
-        if name.casefold() == "cookie":
+        lowered = name.casefold()
+        if lowered == "host":
+            continue
+        if lowered == "cookie":
             cookie_val = value
         else:
             header_list.append(f"{name}: {value}")
-    if header_list:
-        config["header"] = header_list
-    if cookie_val:
-        config["cookie"] = cookie_val
+    if major_version >= 3:
+        # Dalfox v3 loads cookies via --cookie-from-raw (ephemeral 0o600 file);
+        # non-cookie headers go in the ephemeral JSON config.
+        if header_list:
+            config["headers"] = header_list
+    else:
+        if header_list:
+            config["header"] = header_list
+        if cookie_val:
+            config["cookie"] = cookie_val
     return config
 
 
@@ -465,7 +610,10 @@ async def _run_canary_and_header_probes(
     )
     resp_body = str(data.get("response_body_text") or "")
     status = data.get("status")
-    probe_log = f"Canary probe {method} {probe_url} -> status={status}, csp_observed={csp_observed}"
+    safe_probe_url = redact_url_secrets(probe_url)
+    probe_log = redact_sensitive_text(
+        f"Canary probe {method} {safe_probe_url} -> status={status}, csp_observed={csp_observed}"
+    )
 
     reflected = canary in resp_body
     ctx = _classify_html_context(resp_body, canary) if reflected else None
@@ -499,9 +647,9 @@ async def _run_canary_and_header_probes(
                     inject_type=f"header-{ctx or 'UNKNOWN'}",
                     reflection_context=ctx or "UNKNOWN",
                     method=method,
-                    redacted_payload_summary=probe_payload,
+                    redacted_payload_summary=redact_sensitive_text(probe_payload),
                     unencoded_chars=unencoded_chars,
-                    evidence_snippet=window[:256],
+                    evidence_snippet=redact_sensitive_text(window)[:256],
                     cwe="CWE-79",
                     severity="Medium" if executable else "Low",
                     executable_poc=executable,
@@ -509,6 +657,29 @@ async def _run_canary_and_header_probes(
             )
 
     return csp_observed, reflected, ctx, unencoded_chars, findings, probe_log
+
+
+def _compute_dalfox_pacing(
+    validated_budget: int, validated_timeout: float
+) -> tuple[float, int]:
+    """Compute bounded Dalfox timeout and pacing delay from budget and timeout.
+
+    Standard scan budgets (>= 50 requests) run with zero artificial sleep because
+    Dalfox already executes serially (--worker=1 / --workers=1); dividing
+    ``effective_timeout / budget`` previously injected >1s/req delays that
+    caused Dalfox v2 to self-timeout on normal 100-request plans. Tight budgets
+    (< 50 requests) apply a small bounded delay derived solely from the budget
+    deficit so pacing stays independent of long timeouts.
+    """
+    effective_timeout = min(validated_timeout, max(5.0, float(validated_budget) * 2.0))
+    if validated_budget < TIGHT_BUDGET_THRESHOLD:
+        delay_ms = min(
+            MAX_PACING_DELAY_MS,
+            max(MIN_PACING_DELAY_MS, (TIGHT_BUDGET_THRESHOLD - validated_budget) * 5),
+        )
+    else:
+        delay_ms = 0
+    return effective_timeout, delay_ms
 
 
 async def detect_xss(
@@ -528,6 +699,7 @@ async def detect_xss(
     runner: Runner | None = None,
     probe_fn: ProbeCallable | None = None,
     executable: str | None = None,
+    dalfox_major_version: int | None = None,
 ) -> dict[str, Any]:
     """Run constrained, non-destructive Dalfox XSS detection on one parameter."""
     _validate_target(target)
@@ -549,12 +721,19 @@ async def detect_xss(
     validated_timeout = validate_timeout_seconds(
         timeout_seconds, min_s=MIN_TIMEOUT_SECONDS, max_s=MAX_TIMEOUT_SECONDS
     )
-    validate_int_range(max_requests, name="max_requests", min_v=1, max_v=500)
+    validated_budget = validate_int_range(max_requests, name="max_requests", min_v=1, max_v=500)
 
-    safe_headers = validate_header_map(headers)
+    safe_headers = {
+        name: value
+        for name, value in validate_header_map(headers).items()
+        if name.casefold() != "host"
+    }
     safe_cookies = validate_cookie_map(cookies)
     if any(ch in sample_value for ch in "\r\n\x00"):
         raise ToolError("E_INVALID_ARGUMENT", "sample_value contains forbidden characters")
+
+    if normalized_location == "FORM" and body:
+        _validate_form_data_for_cli(body)
 
     scan_url, merged_headers, _merged_cookies, req_body = _prepare_request_inputs(
         target=target,
@@ -567,6 +746,8 @@ async def detect_xss(
         sample_value=sample_value,
         raw_request=raw_request,
     )
+    if normalized_location == "FORM" and req_body:
+        _validate_form_data_for_cli(req_body)
 
     active_probe = probe_fn or probes.probe_http
     (
@@ -622,48 +803,99 @@ async def detect_xss(
         default=DEFAULT_DALFOX_PATH,
         label="Dalfox",
     )
+    effective_timeout, delay_ms = _compute_dalfox_pacing(validated_budget, validated_timeout)
     per_req_timeout = compute_per_request_timeout(
-        validated_timeout,
+        effective_timeout,
         default=DEFAULT_PER_REQUEST_TIMEOUT,
         min_s=MIN_PER_REQUEST_TIMEOUT,
         max_s=MAX_PER_REQUEST_TIMEOUT,
     )
+    if dalfox_major_version is not None:
+        major_version = dalfox_major_version
+    elif runner is None:
+        major_version = await _detect_dalfox_major_version(exe)
+    else:
+        major_version = 2
 
     with tempfile.TemporaryDirectory(prefix="websec-dalfox-") as tmp_dir:
         tmp_path = Path(tmp_dir)
         out_file = tmp_path / "dalfox.json"
-        argv = [
-            exe,
-            "url",
-            scan_url,
-            "--silence",
-            "--no-color",
-            "--skip-mining-all",
-            "--only-poc=v,r",
-            "--format=json",
-            "-o",
-            str(out_file),
-            "--worker=1",
-            f"--timeout={per_req_timeout}",
-            "-p",
-            safe_param,
-        ]
+        if major_version >= 3:
+            scan_timeout = max(
+                5, min(int(effective_timeout) - 5, validated_budget * per_req_timeout)
+            )
+            argv = [
+                exe,
+                "scan",
+                scan_url,
+                "--silence",
+                "--no-color",
+                "--skip-mining",
+                "--skip-ast-analysis",
+                "--only-poc=v,r",
+                "--format=json",
+                "-o",
+                str(out_file),
+                "--workers=1",
+                f"--timeout={per_req_timeout}",
+                f"--scan-timeout={scan_timeout}",
+                "-p",
+                safe_param,
+            ]
+        else:
+            argv = [
+                exe,
+                "url",
+                scan_url,
+                "--silence",
+                "--no-color",
+                "--skip-mining-all",
+                "--only-poc=v,r",
+                "--format=json",
+                "-o",
+                str(out_file),
+                "--worker=1",
+                f"--timeout={per_req_timeout}",
+                "-p",
+                safe_param,
+            ]
+        if delay_ms > 0:
+            argv.append(f"--delay={delay_ms}")
         if normalized_method != "GET":
             argv.extend(["--method", normalized_method])
         if normalized_location == "FORM" and req_body:
             argv.extend(["--data", req_body])
 
-        config_payload = _build_dalfox_config(merged_headers)
+        cfg_file: Path | None = None
+        config_payload = _build_dalfox_config(merged_headers, major_version=major_version)
         if config_payload:
             cfg_file = write_ephemeral_file(
-                tmp_path / "dalfox_config.json", json.dumps(config_payload)
+                tmp_path, "dalfox_config.json", json.dumps(config_payload)
             )
             argv.extend(["--config", str(cfg_file)])
 
-        _assert_safe_argv(argv)
+        if major_version >= 3:
+            cookie_hdr = header_get_ci(merged_headers, "Cookie")
+            if cookie_hdr:
+                netloc = urlsplit(target).netloc
+                if any(ch in netloc for ch in "\r\n\x00"):
+                    raise ToolError("E_INVALID_ARGUMENT", "target host is invalid")
+                raw_cookie_text = (
+                    f"GET / HTTP/1.1\r\nHost: {netloc}\r\nCookie: {cookie_hdr}\r\n\r\n"
+                )
+                cookie_file = write_ephemeral_file(
+                    tmp_path, "dalfox_cookie.raw", raw_cookie_text
+                )
+                argv.extend(["--cookie-from-raw", str(cookie_file)])
+
+        _assert_safe_argv(
+            argv,
+            _internal_output_file=out_file,
+            _internal_config_file=cfg_file,
+        )
 
         returncode, stdout_bytes, stderr_bytes = await (runner or _default_dalfox_runner)(
-            argv, float(timeout_seconds)
+            argv, effective_timeout
         )
         if len(stdout_bytes) > MAX_OUTPUT_BYTES or len(stderr_bytes) > MAX_OUTPUT_BYTES:
             raise ToolError("E_TOOL_FAILED", "Dalfox output exceeded the size limit")
@@ -675,7 +907,9 @@ async def detect_xss(
         )
 
         if returncode != 0 and not json_output_text.strip() and not stdout_text.strip():
-            raise ToolError("E_TOOL_FAILED", f"Dalfox exited with code {returncode}")
+            stderr_summary = redact_sensitive_text(stderr_text).strip().replace("\n", " ")[:200]
+            detail = f": {stderr_summary}" if stderr_summary else ""
+            raise ToolError("E_TOOL_FAILED", f"Dalfox exited with code {returncode}{detail}")
 
         parsed = parse_dalfox_output(
             json_output_text=json_output_text,

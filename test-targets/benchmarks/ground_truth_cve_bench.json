@@ -1,0 +1,67 @@
+{
+  "schema": "websecuritycheck.cve_nuclei_ground_truth.v1",
+  "manifest_fixtures": [
+    {
+      "id": "CVE-FIX-POETRY-01",
+      "files": {
+        "poetry.lock": "[[package]]\nname = \"Django\"\nversion = \"3.2.12\"\n\n[[package]]\nname = \"PyYAML\"\nversion = \"5.3.1\"\n"
+      },
+      "expected_cves": ["CVE-2022-28346", "CVE-2022-34265", "CVE-2020-14343"],
+      "forbidden_cves": []
+    },
+    {
+      "id": "CVE-FIX-NPM-LOCK-01",
+      "files": {
+        "package-lock.json": "{\"lockfileVersion\":3,\"packages\":{\"node_modules/sequelize\":{\"version\":\"6.19.0\"},\"node_modules/vm2\":{\"version\":\"3.9.19\"}}}"
+      },
+      "expected_cves": ["CVE-2023-22578", "CVE-2023-25813", "CVE-2023-37466"],
+      "forbidden_cves": []
+    },
+    {
+      "id": "CVE-FIX-NPM-SEMVER-01",
+      "files": {
+        "package.json": "{\"dependencies\":{\"ejs\":\"^2.5.6\",\"pug\":\"^2.0.0\",\"express\":\"^4.15.4\"}}"
+      },
+      "expected_cves": ["CVE-2022-29078", "CVE-2021-21353"],
+      "forbidden_cves": ["CVE-2024-29041"]
+    },
+    {
+      "id": "CVE-FIX-CLEAN-01",
+      "files": {
+        "requirements.txt": "Django==4.2.16\nPyYAML==6.0.2\n",
+        "package.json": "{\"dependencies\":{\"sequelize\":\"6.37.3\",\"ejs\":\"3.1.10\"}}"
+      },
+      "expected_cves": [],
+      "forbidden_cves": ["CVE-2022-28346", "CVE-2020-14343", "CVE-2023-22578", "CVE-2022-29078"]
+    }
+  ],
+  "live_nuclei_targets": [
+    {
+      "id": "NUC-GEO-01",
+      "name": "GeoServer CVE-2024-36401 Safe Version Check",
+      "port": 8085,
+      "health_path": "/geoserver/web/",
+      "template_ref": "tpl-geoserver-cve-2024-36401-safe-version",
+      "cve_id": "CVE-2024-36401",
+      "expect_match": true
+    },
+    {
+      "id": "NUC-JS-FTP-01",
+      "name": "Juice Shop Exposed /ftp Listing Check",
+      "port": 3000,
+      "health_path": "/rest/admin/application-version",
+      "template_ref": "tpl-exposed-public-ftp-listing",
+      "cve_id": null,
+      "expect_match": true
+    },
+    {
+      "id": "NUC-NEG-01",
+      "name": "PyGoat Negative Control for GeoServer Template",
+      "port": 8000,
+      "health_path": "/",
+      "template_ref": "tpl-geoserver-cve-2024-36401-safe-version",
+      "cve_id": "CVE-2024-36401",
+      "expect_match": false
+    }
+  ]
+}

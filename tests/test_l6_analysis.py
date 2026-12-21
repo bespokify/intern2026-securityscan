@@ -45,6 +45,7 @@ def test_source_paths_and_sensitive_content_are_rejected(tmp_path: Path):
 
 
 def test_opengrep_parser_uses_authoritative_scanned_paths_and_redacts(tmp_path: Path):
+    (tmp_path / ".git").mkdir()
     (tmp_path / ".env.production").write_text("TOKEN=secret", encoding="utf-8")
 
     async def fake_runner(argv, cwd, output_path, stderr_path):
@@ -85,6 +86,7 @@ def test_opengrep_parser_uses_authoritative_scanned_paths_and_redacts(tmp_path: 
 
 
 def test_opengrep_missing_scanned_paths_is_null_and_uses_taint_intrafile(tmp_path: Path):
+    (tmp_path / ".git").mkdir()
     (tmp_path / "main.py").write_text("x = 1", encoding="utf-8")
 
     async def fake_runner(argv, cwd, output_path, stderr_path):
@@ -110,6 +112,7 @@ def test_opengrep_missing_scanned_paths_is_null_and_uses_taint_intrafile(tmp_pat
 
 
 def test_opengrep_strips_requires_login_placeholder(tmp_path: Path):
+    (tmp_path / ".git").mkdir()
     (tmp_path / "app.js").write_text("eval(x);\n", encoding="utf-8")
 
     async def fake_runner(argv, cwd, output_path, stderr_path):
@@ -267,6 +270,7 @@ def test_opengrep_preserves_cli_dataflow_trace_with_relative_paths(tmp_path: Pat
 def test_opengrep_rejects_out_of_scope_scanned_path(tmp_path: Path):
     approved = tmp_path / "approved"
     approved.mkdir()
+    (approved / ".git").mkdir()
     outside = tmp_path / "outside.py"
     outside.write_text("print('outside')", encoding="utf-8")
 
@@ -288,6 +292,7 @@ def test_opengrep_rejects_out_of_scope_scanned_path(tmp_path: Path):
 
 
 def test_opengrep_empty_env_vars_fall_back_and_whitespace_fails(tmp_path: Path, monkeypatch):
+    (tmp_path / ".git").mkdir()
     (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
     seen_argv: list[str] = []
 

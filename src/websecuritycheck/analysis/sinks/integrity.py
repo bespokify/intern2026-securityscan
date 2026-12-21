@@ -25,7 +25,9 @@ from ..ast_taint import (
     AstTaintTraceResult,
     trace_intraprocedural_sink_taint,
 )
+from ..ast_taint.template_safety import check_template_render_safety
 from ..opengrep_adapter import validate_source_analysis_scope
+from ..repo_fs import read_repo_text_safe, safe_json_loads
 from .models import SinkCorrelationMetadata, SinkExtractionResult, _compute_confidence
 from .trace_parser import _WHOLE_BODY_READER_RE, sanitize_sink_text
 
@@ -173,12 +175,22 @@ def _repackage_sink_evidence(
     ast_provenance: dict[str, Any] | None = None,
 ) -> tuple[ArtifactManifest, EvidenceArtifactRecord]:
     """Deterministically re-serialize manifest and recompute SHA-256 after AST enrichment."""
-    try:
-        payload = json.loads(manifest.content or "{}")
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        payload = {}
+    if manifest.content is None:
+        raise ValueError("Cannot repackage sink manifest with missing content")
+    raw_bytes = manifest.content.encode("utf-8")
+    actual_digest = hashlib.sha256(raw_bytes).hexdigest()
+    if manifest.sha256_hash and manifest.sha256_hash.lower() != actual_digest:
+        raise ValueError("Cannot repackage sink manifest with mismatched sha256_hash")
+    if manifest.size_bytes is not None and manifest.size_bytes != len(raw_bytes):
+        raise ValueError("Cannot repackage sink manifest with mismatched size_bytes")
+    if record.sha256_hash and record.sha256_hash.lower() != actual_digest:
+        raise ValueError("Cannot repackage sink evidence record with mismatched sha256_hash")
+    if record.size_bytes != len(raw_bytes):
+        raise ValueError("Cannot repackage sink evidence record with mismatched size_bytes")
+
+    payload = safe_json_loads(manifest.content)
     if not isinstance(payload, dict):
-        payload = {}
+        raise ValueError("Cannot repackage sink manifest with corrupted or non-object JSON")
 
     payload["snippet"] = sink.snippet
     payload["has_static_taint_flow"] = sink.has_static_taint_flow
@@ -240,12 +252,10 @@ def _infer_route_path_for_sink(
     """Match an AST-inferred route header near handler_start to a known endpoint path."""
     if not endpoint_paths or not ast_res.handler_start_line:
         return None
-    try:
-        lines = (
-            (repo_root / sink.file_path).read_text(encoding="utf-8", errors="replace").splitlines()
-        )
-    except OSError:
+    text = read_repo_text_safe(repo_root, sink.file_path, check_exposure=False)
+    if text is None:
         return None
+    lines = text.splitlines()
     lo = max(1, ast_res.handler_start_line - 5)
     hi = min(len(lines), ast_res.handler_start_line + 1)
     header_window = "\n".join(lines[lo - 1 : hi])
@@ -330,12 +340,23 @@ def enrich_sinks_with_ast_taint(
                 route_path=matched_route,
             )
 
+        is_safe_tpl = False
+        safe_tpl_reason: str | None = None
+        if snk.sink_kind == SinkKind.HTML_OUTPUT:
+            is_safe_tpl, safe_tpl_reason = check_template_render_safety(
+                repo_root, snk.file_path, snk.start_line
+            )
+
         updated_snk = snk
         updated_meta = meta.model_copy(
             update={
                 "candidate_input_names_in_handler": list(ast_res.candidate_input_names_in_handler),
-                "ast_sanitized_or_parameterized": ast_res.is_sanitized_or_parameterized,
-                "ast_sanitization_reason": ast_res.sanitization_reason,
+                "ast_sanitized_or_parameterized": (
+                    True if is_safe_tpl else ast_res.is_sanitized_or_parameterized
+                ),
+                "ast_sanitization_reason": (
+                    safe_tpl_reason if is_safe_tpl else ast_res.sanitization_reason
+                ),
             }
         )
         ast_prov: dict[str, Any] | None = None
@@ -428,6 +449,10 @@ def enrich_sinks_with_ast_taint(
                 updated_meta = updated_meta.model_copy(update={"taint_origin": "opengrep"})
 
         if modified_artifact and evd is not None and man is not None:
+            if not verify_sink_evidence_integrity(evd, man):
+                new_sinks.append(snk)
+                new_meta_map[snk.sink_id] = meta
+                continue
             new_man, new_evd = _repackage_sink_evidence(
                 sink=updated_snk,
                 meta=updated_meta,

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from .._headers import validate_http_headers
+from .._http import read_bounded_stream
 from .._urls import normalize_path, origin_identity
 from ..errors import ToolError, envelope, safe_message
 from ..probes import _validate_target
@@ -216,11 +217,16 @@ async def introspect_graphql(
         transport=transport,
     ) as client:
         try:
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 endpoint_url,
                 json={"query": INTROSPECTION_QUERY},
                 headers=request_headers,
-            )
+            ) as response:
+                status_code = response.status_code
+                body_bytes, stream_truncated = await read_bounded_stream(
+                    response, MAX_RESPONSE_BYTES
+                )
         except httpx.HTTPError as exc:
             warnings.append(f"GraphQL introspection request failed: {safe_message(exc)}")
             return envelope(
@@ -236,14 +242,14 @@ async def introspect_graphql(
                 truncated=False,
             )
 
-    if response.status_code < 200 or response.status_code >= 300:
-        warnings.append(f"GraphQL endpoint returned HTTP {response.status_code}")
-    elif len(response.content) > MAX_RESPONSE_BYTES:
+    if status_code < 200 or status_code >= 300:
+        warnings.append(f"GraphQL endpoint returned HTTP {status_code}")
+    elif stream_truncated:
         truncated = True
         warnings.append("GraphQL introspection response exceeded size limit")
     else:
         try:
-            parsed_json = response.json()
+            parsed_json = json.loads(body_bytes.decode("utf-8", errors="replace"))
         except ValueError:
             warnings.append("GraphQL endpoint returned non-JSON response")
             parsed_json = None

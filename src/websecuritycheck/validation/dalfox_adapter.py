@@ -8,10 +8,12 @@ from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import dalfox as l6_dalfox
+from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
     check_scope_and_policy,
+    classify_anomaly_error,
     effective_timeout_seconds,
     execution_status_for_tool_error,
     record_artifact_manifests,
@@ -81,6 +83,7 @@ class DalfoxDetectionAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("dalfox", "detect_xss"),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return policy_err
@@ -146,15 +149,7 @@ class DalfoxDetectionAdapter:
             or bool(data.get("waf_or_filter_detected", False))
         )
 
-        error_code: str | None = None
-        if data.get("auth_failure_detected"):
-            error_code = "E_AUTH_EXPIRED"
-        elif data.get("rate_limited"):
-            error_code = "E_RATE_LIMITED"
-        elif data.get("waf_or_filter_detected"):
-            error_code = "E_WAF_BLOCKED"
-        elif data.get("target_stable") is False:
-            error_code = "E_TARGET_UNSTABLE"
+        error_code = classify_anomaly_error(data)
 
         top_contexts = _parse_contexts(data.get("reflection_contexts"))
         top_unencoded = [str(ch) for ch in (data.get("unencoded_chars") or [])]
@@ -175,12 +170,19 @@ class DalfoxDetectionAdapter:
                     top_unencoded.append(ch)
 
             poc_raw = finding.get("executable_poc")
-            poc_payload = (
-                poc_raw
-                if isinstance(poc_raw, str) and poc_raw.strip()
-                else finding.get("redacted_payload_summary")
-            )
-            is_executable_poc = bool(poc_raw) or finding.get("finding_type") == "V"
+            if isinstance(poc_raw, bool):
+                is_executable_poc = poc_raw or finding.get("finding_type") == "V"
+                poc_payload = finding.get("redacted_payload_summary")
+            else:
+                poc_payload = (
+                    poc_raw
+                    if isinstance(poc_raw, str) and poc_raw.strip()
+                    else finding.get("redacted_payload_summary")
+                )
+                is_executable_poc = (
+                    (isinstance(poc_raw, str) and bool(poc_raw.strip()))
+                    or finding.get("finding_type") == "V"
+                )
             if is_executable_poc:
                 has_executable_poc = True
                 if isinstance(poc_payload, str) and poc_payload.strip() and callable(recorder):

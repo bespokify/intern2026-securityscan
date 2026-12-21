@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -59,8 +60,11 @@ def _now(execution: ToolExecutionResult) -> datetime:
 
 
 def _url_parts(url: str) -> tuple[str, str]:
-    parsed = urlsplit(url)
-    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    try:
+        parsed = urlsplit(url)
+        origin = normalize_origin(url)
+    except ValueError:
+        return "", "/"
     return origin, parsed.path or "/"
 
 
@@ -94,36 +98,8 @@ def _record(
     )
 
 
-_OBSERVATION_SOURCES = {
-    "HTTPPROBERESULT": ObservationSource.HTTP_OBSERVATION,
-    "JS_BUNDLE_SURFACE": ObservationSource.HTTP_OBSERVATION,
-    "ZAP_CRAWL": ObservationSource.ZAP,
-    "ZAP_PASSIVE": ObservationSource.ZAP,
-    "ZAP_PROXY_TRAFFIC": ObservationSource.ZAP_PROXY,
-    "OPENAPI_SPEC": ObservationSource.API_SPEC,
-    "APISPECRESULT": ObservationSource.API_SPEC,
-    "GRAPHQL_INTROSPECTION": ObservationSource.API_SPEC,
-    "WHATWEB_FINGERPRINT": ObservationSource.WHATWEB,
-    "BROWSER_FLOW": ObservationSource.BROWSER,
-    "NMAP_SCAN": ObservationSource.NMAP,
-}
-
-
 def _source(result_type: str) -> ObservationSource:
-    value = result_type.upper()
-    if value in _OBSERVATION_SOURCES:
-        return _OBSERVATION_SOURCES[value]
-    if "OPENAPI" in value or "API_SPEC" in value or "APISPEC" in value:
-        return ObservationSource.API_SPEC
-    if "ZAP" in value or "CRAWL" in value:
-        return ObservationSource.ZAP
-    if "WHATWEB" in value or "FINGERPRINT" in value:
-        return ObservationSource.WHATWEB
-    if "BROWSER" in value or "PLAYWRIGHT" in value:
-        return ObservationSource.BROWSER
-    if "NMAP" in value:
-        return ObservationSource.NMAP
-    return ObservationSource.HTTP_OBSERVATION
+    return _resolve_observation_entry(result_type)[0]
 
 
 def _http(
@@ -172,6 +148,12 @@ def _http(
     )
     result = [_record(execution, allocator, ObservationType.ENDPOINT, payload, refs)]
     for index, redirect in enumerate(data.get("redirects") or []):
+        if not isinstance(redirect, dict):
+            continue
+        try:
+            status_code = int(redirect.get("status", 302))
+        except (TypeError, ValueError):
+            continue
         result.append(
             _record(
                 execution,
@@ -180,7 +162,7 @@ def _http(
                 RedirectObservationPayload(
                     from_url=str(redirect.get("from") or redirect.get("from_url")),
                     to_url=str(redirect.get("to") or redirect.get("to_url")),
-                    status=int(redirect.get("status", 302)),
+                    status=status_code,
                     followed=True,
                 ),
                 refs,
@@ -706,25 +688,32 @@ def _nmap(
             )
         )
         for service_index, service in enumerate(host.get("services") or []):
-            if isinstance(service, dict):
-                records.append(
-                    _record(
-                        execution,
-                        allocator,
-                        ObservationType.NETWORK_SERVICE,
-                        NetworkServiceObservationPayload(
-                            address=address,
-                            port=int(service.get("port")),
-                            protocol=str(service.get("protocol") or "unknown"),
-                            state=str(service.get("state") or "unknown"),
-                            service=service.get("service"),
-                            product=service.get("product"),
-                            version=service.get("version"),
-                        ),
-                        refs,
-                        f"hosts[{host_index}].services[{service_index}]",
-                    )
+            if not isinstance(service, dict):
+                continue
+            try:
+                port = int(service.get("port"))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= port <= 65535:
+                continue
+            records.append(
+                _record(
+                    execution,
+                    allocator,
+                    ObservationType.NETWORK_SERVICE,
+                    NetworkServiceObservationPayload(
+                        address=address,
+                        port=port,
+                        protocol=str(service.get("protocol") or "unknown"),
+                        state=str(service.get("state") or "unknown"),
+                        service=service.get("service"),
+                        product=service.get("product"),
+                        version=service.get("version"),
+                    ),
+                    refs,
+                    f"hosts[{host_index}].services[{service_index}]",
                 )
+            )
     return records
 
 
@@ -909,20 +898,45 @@ def _zap_passive(
     return []
 
 
-_OBSERVATION_EXTRACTORS = {
-    "HTTPPROBERESULT": _http,
-    "HTML_SPIDER": _html_spider,
-    "JS_BUNDLE_SURFACE": _js_bundle_surface,
-    "ZAP_CRAWL": _zap,
-    "ZAP_PROXY_TRAFFIC": _zap_proxy,
-    "ZAP_PASSIVE": _zap_passive,
-    "OPENAPI_SPEC": _openapi,
-    "APISPECRESULT": _openapi,
-    "GRAPHQL_INTROSPECTION": _graphql_introspection,
-    "WHATWEB_FINGERPRINT": _whatweb,
-    "BROWSER_FLOW": _browser,
-    "NMAP_SCAN": _nmap,
+_ObservationExtractor = Callable[
+    [ToolExecutionResult, RecordIdAllocator, list[str]], list[ObservationRecord]
+]
+
+_OBSERVATION_REGISTRY: dict[str, tuple[ObservationSource, _ObservationExtractor]] = {
+    "HTTPPROBERESULT": (ObservationSource.HTTP_OBSERVATION, _http),
+    "HTML_SPIDER": (ObservationSource.HTTP_OBSERVATION, _html_spider),
+    "JS_BUNDLE_SURFACE": (ObservationSource.HTTP_OBSERVATION, _js_bundle_surface),
+    "ZAP_CRAWL": (ObservationSource.ZAP, _zap),
+    "ZAP_PROXY_TRAFFIC": (ObservationSource.ZAP_PROXY, _zap_proxy),
+    "ZAP_PASSIVE": (ObservationSource.ZAP, _zap_passive),
+    "OPENAPI_SPEC": (ObservationSource.API_SPEC, _openapi),
+    "APISPECRESULT": (ObservationSource.API_SPEC, _openapi),
+    "GRAPHQL_INTROSPECTION": (ObservationSource.API_SPEC, _graphql_introspection),
+    "WHATWEB_FINGERPRINT": (ObservationSource.WHATWEB, _whatweb),
+    "BROWSER_FLOW": (ObservationSource.BROWSER, _browser),
+    "NMAP_SCAN": (ObservationSource.NMAP, _nmap),
 }
+
+_OBSERVATION_FALLBACK_RULES: tuple[
+    tuple[tuple[str, ...], ObservationSource, _ObservationExtractor], ...
+] = (
+    (("OPENAPI", "API_SPEC", "APISPEC"), ObservationSource.API_SPEC, _openapi),
+    (("ZAP", "CRAWL"), ObservationSource.ZAP, _zap),
+    (("WHATWEB", "FINGERPRINT"), ObservationSource.WHATWEB, _whatweb),
+    (("BROWSER", "PLAYWRIGHT"), ObservationSource.BROWSER, _browser),
+    (("NMAP",), ObservationSource.NMAP, _nmap),
+)
+
+
+def _resolve_observation_entry(result_type: str) -> tuple[ObservationSource, _ObservationExtractor]:
+    value = result_type.upper()
+    entry = _OBSERVATION_REGISTRY.get(value)
+    if entry is not None:
+        return entry
+    for tokens, source, extractor in _OBSERVATION_FALLBACK_RULES:
+        if any(tok in value for tok in tokens):
+            return (source, extractor)
+    return (ObservationSource.HTTP_OBSERVATION, _http)
 
 
 def extract_observations(
@@ -933,18 +947,5 @@ def extract_observations(
 ) -> list[ObservationRecord]:
     allocator = allocator or RecordIdAllocator()
     refs = evidence_refs(evidence)
-    result_type = execution.result_type.upper()
-    extractor = _OBSERVATION_EXTRACTORS.get(result_type)
-    if extractor is not None:
-        return extractor(execution, allocator, refs)
-    if "OPENAPI" in result_type or "API_SPEC" in result_type:
-        return _openapi(execution, allocator, refs)
-    if "ZAP" in result_type or "CRAWL" in result_type:
-        return _zap(execution, allocator, refs)
-    if "WHATWEB" in result_type or "FINGERPRINT" in result_type:
-        return _whatweb(execution, allocator, refs)
-    if "BROWSER" in result_type or "PLAYWRIGHT" in result_type:
-        return _browser(execution, allocator, refs)
-    if "NMAP" in result_type:
-        return _nmap(execution, allocator, refs)
-    return _http(execution, allocator, refs)
+    _source_type, extractor = _resolve_observation_entry(execution.result_type)
+    return extractor(execution, allocator, refs)

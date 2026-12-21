@@ -20,6 +20,7 @@ STABLE_ERROR_CODES = frozenset(
         "E_PARSE",
         "E_UNSUPPORTED_INPUT",
         "E_SCOPE",
+        "E_POLICY_BLOCKED",
     }
 )
 

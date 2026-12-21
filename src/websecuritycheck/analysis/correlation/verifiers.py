@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -11,6 +10,7 @@ from websecuritycheck.domain.analysis_models import Module2AnalysisRequest
 from websecuritycheck.domain.enums import ArtifactType, TestingMode
 from websecuritycheck.domain.models import EvidenceArtifactRecord, ObservationRecord
 
+from ..repo_fs import safe_json_loads
 from ..sinks import is_safe_sink_path, normalize_sink_file_path
 from .models import (
     IndependenceAssessment,
@@ -70,17 +70,36 @@ def verify_route_binding_artifact(
     if matched_evd is None or matched_evd.artifact_type != ArtifactType.SOURCE_ARTIFACT:
         return None, f"EVIDENCE_RECORD_NOT_FOUND_OR_NOT_SOURCE_ARTIFACT:{evd_id}"
 
-    content = manifest.content or ""
+    if manifest.artifact_ref != matched_evd.artifact_ref:
+        return (
+            None,
+            f"ARTIFACT_REF_MISMATCH:manifest={manifest.artifact_ref},record={matched_evd.artifact_ref}",
+        )
+    if manifest.artifact_type != ArtifactType.SOURCE_ARTIFACT:
+        return None, f"INVALID_MANIFEST_ARTIFACT_TYPE:{manifest.artifact_type}"
+    if manifest.content is None:
+        return None, "MISSING_MANIFEST_CONTENT"
+
+    content = manifest.content
     content_bytes = content.encode("utf-8")
+    if matched_evd.size_bytes != len(content_bytes):
+        return (
+            None,
+            f"SIZE_MISMATCH:record={matched_evd.size_bytes},actual={len(content_bytes)}",
+        )
+    if manifest.size_bytes is not None and manifest.size_bytes != len(content_bytes):
+        return (
+            None,
+            f"MANIFEST_SIZE_MISMATCH:manifest={manifest.size_bytes},actual={len(content_bytes)}",
+        )
     actual_hash = hashlib.sha256(content_bytes).hexdigest()
     if matched_evd.sha256_hash.lower() != actual_hash.lower():
         return None, f"HASH_MISMATCH:record={matched_evd.sha256_hash},actual={actual_hash}"
     if manifest.sha256_hash and manifest.sha256_hash.lower() != actual_hash.lower():
         return None, f"MANIFEST_HASH_MISMATCH:manifest={manifest.sha256_hash},actual={actual_hash}"
 
-    try:
-        payload = json.loads(content)
-    except Exception:
+    payload = safe_json_loads(content)
+    if not isinstance(payload, dict):
         return None, "MALFORMED_JSON_CONTENT"
 
     if payload.get("schema") != "websecuritycheck.route_binding_artifact.v1":

@@ -81,7 +81,8 @@ async def test_detect_xss_query_runs_safe_argv_cleans_config_and_redacts_secrets
     assert "--skip-mining-all" in captured_argv
     assert "--only-poc=v,r" in captured_argv
     assert "--worker=1" in captured_argv
-    assert not any(flag in captured_argv for flag in dalfox.FORBIDDEN_FLAGS)
+    unexpected_forbidden = dalfox.FORBIDDEN_FLAGS - {"-o", "--config"}
+    assert not any(flag.casefold() in unexpected_forbidden for flag in captured_argv)
     assert captured_argv[captured_argv.index("-p") + 1] == "q"
     assert not Path(captured_argv[captured_argv.index("--config") + 1]).exists()
     assert any("Authorization: Bearer" in h for h in captured_cfg.get("header", []))
@@ -204,3 +205,175 @@ async def test_detect_xss_rejects_forbidden_inputs_and_flags():
 
 def test_detect_xss_registered_in_server():
     assert "detect_xss" in [tool.__name__ for tool in server.TOOLS]
+
+
+@async_test
+async def test_detect_xss_v3_builds_scan_argv_and_v3_config():
+    captured_argv: list[str] = []
+    captured_cfg: dict = {}
+    captured_cookie_raw: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>ok</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        out_path = Path(argv[argv.index("-o") + 1])
+        cfg_path = Path(argv[argv.index("--config") + 1])
+        captured_cfg.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        cookie_path = Path(argv[argv.index("--cookie-from-raw") + 1])
+        captured_cookie_raw.append(cookie_path.read_text(encoding="utf-8"))
+        poc = "<svg onload=alert(1)>"
+        out_path.write_text(
+            json.dumps(
+                {
+                    "findings": [
+                        {
+                            "type": "V",
+                            "inject_type": "inHTML-URL",
+                            "method": "GET",
+                            "parameter": "q",
+                            "payload": poc,
+                            "evidence": f"<div>{poc}</div>",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        return 0, b"", b""
+
+    res = await dalfox.detect_xss(
+        "https://api.example.com/xssL1?q=test",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        headers={"Authorization": "Bearer v3-secret"},
+        cookies={"sessionid": "v3-cookie"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=3,
+    )
+
+    assert captured_argv[1] == "scan"
+    assert "--skip-mining" in captured_argv
+    assert "--skip-mining-all" not in captured_argv
+    assert "--workers=1" in captured_argv
+    assert any(a.startswith("--scan-timeout=") for a in captured_argv)
+    assert captured_cfg.get("headers") == ["Authorization: Bearer v3-secret"]
+    assert "cookies" not in captured_cfg
+    assert captured_cookie_raw and "Cookie: sessionid=v3-cookie" in captured_cookie_raw[0]
+    assert not Path(captured_argv[captured_argv.index("--cookie-from-raw") + 1]).exists()
+    assert len(res["data"]["findings"]) == 1
+    assert res["data"]["findings"][0]["finding_type"] == "V"
+
+    # Empty v3 findings wrapper must return [] (not treat wrapper dict as a finding).
+    assert dalfox._parse_json_records('{"findings": [], "meta": {"findings_count": 0}}') == []
+
+    # Dalfox v3 prose evidence + filter.allowed must still populate unencoded_chars.
+    v3_parsed = dalfox.parse_dalfox_output(
+        json_output_text=json.dumps(
+            {
+                "findings": [
+                    {
+                        "type": "V",
+                        "inject_type": "inHTML",
+                        "method": "GET",
+                        "parameter": "q",
+                        "payload": "<svg>",
+                        "evidence": "DOM verification successful for param q (DOM marker)",
+                        "filter": {"allowed": ["<", ">", '"', "'"], "blocked": []},
+                    }
+                ]
+            }
+        ),
+        stdout_text="",
+        stderr_text="",
+        target="https://api.example.com/xssL1",
+        method="GET",
+        parameter_name="q",
+        parameter_location="QUERY",
+    )
+    assert len(v3_parsed.findings) == 1
+    assert "<" in v3_parsed.findings[0].unencoded_chars
+    assert ">" in v3_parsed.findings[0].unencoded_chars
+    assert "<" in v3_parsed.unencoded_chars
+
+
+@async_test
+async def test_detect_xss_medium_budget_does_not_inject_self_timeout_delay():
+    captured_argv: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>wscprobewscx</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/search?q=test",
+        "q",
+        max_requests=100,
+        timeout_seconds=120.0,
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert not any(arg.startswith("--delay=") for arg in captured_argv)
+
+
+@async_test
+async def test_detect_xss_tight_budget_uses_bounded_delay_independent_of_timeout():
+    captured_argv: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>ok</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/search?q=test",
+        "q",
+        max_requests=10,
+        timeout_seconds=120.0,
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    delay_flags = [arg for arg in captured_argv if arg.startswith("--delay=")]
+    assert delay_flags == ["--delay=200"]
+
+

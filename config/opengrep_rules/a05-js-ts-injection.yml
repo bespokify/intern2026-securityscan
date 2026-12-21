@@ -239,6 +239,12 @@ rules:
           - pattern: pug.compile($TPL, ...)
           - focus-metavariable: $TPL
       - patterns:
+          - pattern: pug.compileClient($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
+          - pattern: ejs.compile($TPL, ...)
+          - focus-metavariable: $TPL
+      - patterns:
           - pattern: nunjucks.renderString($TPL, ...)
           - focus-metavariable: $TPL
       - patterns:
@@ -281,17 +287,36 @@ rules:
           - metavariable-regex:
               metavariable: $FORM
               regex: (?i)^(form|formdata|form_data|fd)$
+    pattern-propagators:
+      - pattern: vm.createContext($SANDBOX)
+        from: $SANDBOX
+        to: $SANDBOX
+      - pattern: "const $SANDBOX = {$K: $VAL, ...}"
+        from: $VAL
+        to: $SANDBOX
+      - pattern: "let $SANDBOX = {$K: $VAL, ...}"
+        from: $VAL
+        to: $SANDBOX
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)
     pattern-sinks:
       - pattern: eval($CODE)
+      - pattern: safeEval($CODE, ...)
       - pattern: $OBJ.eval($CODE)
       - pattern: new Function($CODE)
       - pattern: vm.runInNewContext($CODE, ...)
+      - patterns:
+          - pattern: vm.runInNewContext($CODE, $SANDBOX, ...)
+          - focus-metavariable: $SANDBOX
       - pattern: vm.runInContext($CODE, ...)
+      - patterns:
+          - pattern: vm.runInContext($CODE, $SANDBOX, ...)
+          - focus-metavariable: $SANDBOX
       - pattern: vm.runInThisContext($CODE, ...)
       - pattern: $VM.run($CODE, ...)
+      - pattern: new VM(...).run($CODE, ...)
+      - pattern: vm.run($CODE, ...)
 
   - id: websec.js.a05.xss-html-output
     languages:
@@ -355,6 +380,9 @@ rules:
     pattern-sinks:
       - pattern: $RES.send($HTML)
       - pattern: $RES.write($HTML)
+      - patterns:
+          - pattern: $RES.render($VIEW, $HTML, ...)
+          - focus-metavariable: $HTML
       - pattern: $EL.innerHTML = $HTML
       - pattern: $EL.outerHTML = $HTML
       - pattern: document.write($HTML)

@@ -98,7 +98,9 @@ def test_build_predeploy_report_aggregates_m3_confirmed_canary_and_config(tmp_pa
     assert paths["html"].exists()
     sarif_data = json.loads(paths["sarif"].read_text(encoding="utf-8"))
     assert sarif_data["version"] == "2.1.0"
-    assert len(sarif_data["runs"][0]["results"]) == 1
+    sarif_results = sarif_data["runs"][0]["results"]
+    assert len(sarif_results) == 3
+    assert [r["level"] for r in sarif_results] == ["error", "warning", "note"]
 
 
 def test_predeploy_report_exit_codes_for_clean_and_error_states() -> None:
@@ -164,7 +166,10 @@ def test_deploy_gate_policy_checklist_runner_and_cli_predeploy(tmp_path: Path) -
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.env":
-            return httpx.Response(200, text="APP_SECRET=exposed_val_999\n")
+            return httpx.Response(
+                200,
+                text="APP_SECRET=exposed_val_999\nDATABASE_URL=postgres://localhost/app\n",
+            )
         return httpx.Response(404)
 
     report = asyncio.run(

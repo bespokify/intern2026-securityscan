@@ -7,6 +7,7 @@ from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import playwright_xss as l6_playwright_xss
+from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
@@ -60,6 +61,7 @@ class PlaywrightXssAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("playwright_xss", "verify_xss_browser", "browser"),
+            capability_type=CapabilityType.BROWSER_INTERACTION,
         )
         if policy_err is not None:
             return policy_err

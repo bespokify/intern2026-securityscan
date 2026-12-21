@@ -8,7 +8,7 @@ from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import sqlmap as l6_sqlmap
-from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.enums import CapabilityType, InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
@@ -60,6 +60,7 @@ class SqlmapDetectionAdapter:
         self._policy = policy
         self._materializer = materializer or InMemoryRequestMaterializer()
         self._detect_fn = detect_fn or l6_sqlmap.detect_sqli
+        self.last_pass_count: int = 1
 
     @property
     def materializer(self) -> RequestMaterializerProtocol:
@@ -72,11 +73,15 @@ class SqlmapDetectionAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("sqlmap", "detect_sqli"),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return policy_err
 
-        if request.risk_profile != RiskProfile.LOW:
+        if request.risk_profile == RiskProfile.MEDIUM:
+            if getattr(self._policy, "max_risk_profile", "LOW") != "MEDIUM":
+                return "E_POLICY_BLOCKED"
+        elif request.risk_profile != RiskProfile.LOW:
             return "E_INVALID_ARGUMENT"
 
         if request.parameter_location not in SUPPORTED_SQLI_LOCATIONS:
@@ -122,6 +127,7 @@ class SqlmapDetectionAdapter:
             "raw_request": materialized.raw_request,
         }
 
+        self.last_pass_count = 1
         started = time.monotonic()
         try:
             envelope_res = await self._detect_fn(
@@ -147,7 +153,7 @@ class SqlmapDetectionAdapter:
         pass1_level = int(data.get("level_used", 1))
         pass1_anomalies = (
             not bool(data.get("target_stable", True))
-            or bool(data.get("auth_failure_detected", False))
+            or (bool(request.auth_ref) and bool(data.get("auth_failure_detected", False)))
             or bool(data.get("rate_limited", False))
             or bool(data.get("waf_or_filter_detected", False))
         )
@@ -156,13 +162,18 @@ class SqlmapDetectionAdapter:
         should_escalate = (
             not (data.get("findings") or [])
             and not pass1_anomalies
-            and (pass1_heuristic or pass1_server_error)
+            and (
+                pass1_heuristic
+                or pass1_server_error
+                or request.parameter_location in {InputLocation.FORM, InputLocation.JSON_BODY}
+            )
             and pass1_level < _ESCALATION_BOUNDARY_LEVEL
             and request.parameter_location != InputLocation.HEADER
             and request.max_requests >= _ESCALATION_MIN_BUDGET
             and remaining_timeout >= _ESCALATION_MIN_REMAINING_TIMEOUT
         )
         if should_escalate:
+            self.last_pass_count = 2
             try:
                 pass2_res = await self._detect_fn(
                     request.target_url,
@@ -191,7 +202,7 @@ class SqlmapDetectionAdapter:
             data = pass2_data
 
         target_stable = bool(data.get("target_stable", True))
-        auth_failed = bool(data.get("auth_failure_detected", False))
+        auth_failed = bool(request.auth_ref) and bool(data.get("auth_failure_detected", False))
         rate_limited = bool(data.get("rate_limited", False))
         waf_detected = bool(data.get("waf_or_filter_detected", False))
         anomalies = not target_stable or auth_failed or rate_limited or waf_detected

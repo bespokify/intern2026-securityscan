@@ -369,10 +369,18 @@ async def test_run_subprocess_defaults_to_devnull_stdin(monkeypatch):
     captured_kwargs: dict = {}
 
     class _FakeProc:
+        pid = 12345
         returncode = 0
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            return b"ok", b""
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(b"ok")
+            self.stdout.feed_eof()
+            self.stderr = asyncio.StreamReader()
+            self.stderr.feed_eof()
+
+        async def wait(self) -> int:
+            return 0
 
         def kill(self) -> None:
             pass
@@ -401,13 +409,21 @@ async def test_run_subprocess_use_pty_stdin_opens_and_closes_fds(monkeypatch):
     captured_stdin: list[int] = []
 
     class _FakeProc:
+        pid = 12346
         returncode = 0
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            # slave_fd must already be closed in parent before communicate; master stays open
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(b"pty-ok")
+            self.stdout.feed_eof()
+            self.stderr = asyncio.StreamReader()
+            self.stderr.feed_eof()
+
+        async def wait(self) -> int:
+            # slave_fd must already be closed in parent before wait completes; master stays open
             assert 102 in closed_fds
             assert 101 not in closed_fds
-            return b"pty-ok", b""
+            return 0
 
         def kill(self) -> None:
             pass
@@ -455,3 +471,301 @@ async def test_sqlmap_default_runner_enables_pty_stdin(monkeypatch):
     monkeypatch.setattr(sqlmap, "run_subprocess", fake_run_subprocess)
     await sqlmap._default_runner(["sqlmap", "--batch"], 10.0)
     assert captured == {"tool_label": "SQLMap", "use_pty_stdin": True}
+
+
+@async_test
+async def test_detect_sqli_form_post_preflights_hidden_csrf_and_sibling_inputs_same_origin():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": (
+                    '<form method="POST" action="/injection_sql_lab">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="tok123">'
+                    '<input type="text" name="name">'
+                    '<input type="password" name="pass">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "csrftoken=cookietok; sessionid=sess1"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    raw = captured_req_http[0]
+    assert "X-CSRFToken: cookietok" in raw
+    assert "csrfmiddlewaretoken=tok123" in raw
+    assert "pass=" in raw
+    assert "name=1" in raw
+
+
+@async_test
+async def test_detect_sqli_form_preflight_ignores_cross_origin_action():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": (
+                    '<form method="POST" action="https://evil.example/steal">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="evil_tok">'
+                    '<input type="text" name="name">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    assert "evil_tok" not in captured_req_http[0]
+
+
+@async_test
+async def test_detect_sqli_preflight_prefers_post_form_over_get_and_checks_final_url_origin():
+    captured_req_http: list[str] = []
+    large_prefix = "<!-- " + ("x" * 4096) + " -->"
+
+    async def fake_probe_post_vs_get(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": url,
+                "status": 200,
+                "response_body_text": (
+                    large_prefix
+                    + '<form method="GET" action="/search"><input name="name"></form>'
+                    + '<form method="POST" action="/injection_sql_lab">'
+                    + '<input type="hidden" name="csrfmiddlewaretoken" value="post_tok_4k">'
+                    + '<input type="text" name="name"><input type="password" name="pass">'
+                    + "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe_post_vs_get,
+        executable="/usr/bin/sqlmap",
+    )
+    assert "csrfmiddlewaretoken=post_tok_4k" in captured_req_http[-1]
+
+    async def fake_probe_cross_origin_final_url(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": "https://other.example/login",
+                "status": 200,
+                "response_body_text": (
+                    '<form method="POST">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="xorigin_tok">'
+                    '<input name="name"></form>'
+                ),
+            }
+        }
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        runner=fake_runner,
+        probe_fn=fake_probe_cross_origin_final_url,
+        executable="/usr/bin/sqlmap",
+    )
+    assert "xorigin_tok" not in captured_req_http[-1]
+
+
+def test_parse_sqlmap_output_keeps_verified_finding_repeatable_despite_dynamic_csrf_instability():
+    stdout_with_finding = (
+        "[WARNING] target URL content is not stable (i.e. content differs)\n"
+        "Parameter: name (POST)\n"
+        "    Type: boolean-based blind\n"
+        "    Title: AND boolean-based blind - WHERE or HAVING clause\n"
+        "    Payload: name=admin' AND 1234=1234 AND 'a'='a\n"
+    )
+    parsed_hit = sqlmap.parse_sqlmap_output(
+        stdout_text=stdout_with_finding,
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["BOOLEAN"],
+    )
+    assert len(parsed_hit.findings) == 1
+    assert parsed_hit.target_stable is True
+    assert "SQLMap reported unstable target responses" in parsed_hit.warnings
+
+    # TIME-based block or finding without Payload must NOT override target_stable=False.
+    parsed_time = sqlmap.parse_sqlmap_output(
+        stdout_text=(
+            "[WARNING] target URL content is not stable (i.e. content differs)\n"
+            "Parameter: name (POST)\n"
+            "    Type: time-based blind\n"
+            "    Title: SQLite > 2.0 AND time-based blind\n"
+            "    Payload: name=admin' AND LIKE('ABCDEFG',UPPER(HEX(RANDOMBLOB(500000000/2))))\n"
+        ),
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["TIME"],
+    )
+    assert parsed_time.target_stable is False
+
+    parsed_miss = sqlmap.parse_sqlmap_output(
+        stdout_text="[WARNING] target URL content is not stable (i.e. content differs)\n",
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["BOOLEAN"],
+    )
+    assert parsed_miss.findings == []
+    assert parsed_miss.target_stable is False
+
+
+@async_test
+async def test_detect_sqli_merges_caller_body_with_preflight_csrf_token():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": url,
+                "status": 200,
+                "response_body_text": (
+                    '<form method="POST" action="/injection_sql_lab">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="merged_tok">'
+                    '<input type="text" name="name">'
+                    '<input type="password" name="pass">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        body="name=admin",
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    raw = captured_req_http[0]
+    assert "name=admin" in raw
+    assert "csrfmiddlewaretoken=merged_tok" in raw
+    assert "pass=" in raw
+
+
+@async_test
+async def test_detect_sqli_supports_medium_risk_and_still_blocks_risk3():
+    seen_argvs: list[list[str]] = []
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        seen_argvs.append(list(argv))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://lab.local:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        risk_profile="MEDIUM",
+        runner=fake_runner,
+        executable="/usr/bin/sqlmap",
+    )
+    assert seen_argvs and "--risk=2" in seen_argvs[0]
+    assert "--risk=3" not in seen_argvs[0]
+
+    with pytest.raises(ToolError) as exc_info:
+        await sqlmap.detect_sqli(
+            "http://lab.local:3000/rest/products/search?q=apple",
+            "q",
+            parameter_location="QUERY",
+            method="GET",
+            risk_profile="HIGH",
+            runner=fake_runner,
+            executable="/usr/bin/sqlmap",
+        )
+    assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError):
+        sqlmap._assert_safe_argv(
+            [
+                "/usr/bin/sqlmap",
+                "--batch",
+                "--risk=3",
+                "--flush-session",
+                "--technique=EBU",
+            ],
+            risk_profile="MEDIUM",
+        )
+
+

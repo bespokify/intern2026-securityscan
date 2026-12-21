@@ -2,57 +2,43 @@
 
 from __future__ import annotations
 
-import html
 import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
-from websecuritycheck.policy.redaction import redact_text, redact_url
-
-
-class ConfirmedFinding(StrictModel):
-    """Proof-verified vulnerability confirmed by Module 3."""
-
-    finding_id: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    cwe: str = Field(default="CWE-74")
-    severity: str = Field(default="HIGH")
-    endpoint: str = Field(min_length=1)
-    parameter: str | None = None
-    file_path: str | None = None
-    line: int | None = Field(default=None, ge=1)
-    proof_summary: str = Field(min_length=1)
-    source: str = Field(default="M3_VERIFIED")
-    refinement_applied: bool = False
-
-
-class PotentialFinding(StrictModel):
-    """Unverified static, CVE, or blackbox canary finding for developer review."""
-
-    finding_id: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    source: str = Field(min_length=1)
-    endpoint: str = Field(min_length=1)
-    parameter: str | None = None
-    file_path: str | None = None
-    line: int | None = Field(default=None, ge=1)
-    confidence: str = Field(default="MEDIUM")
-    rationale: str = Field(min_length=1)
-
-
-class ConfigFinding(StrictModel):
-    """Passive web configuration finding (headers, cookies, tls, cors)."""
-
-    check: str = Field(min_length=1)
-    severity: str = Field(default="LOW")
-    title: str = Field(min_length=1)
-    detail: str = Field(default="")
+from websecuritycheck.results.predeploy_inputs import (
+    ConfigFinding as ConfigFinding,
+)
+from websecuritycheck.results.predeploy_inputs import (
+    ConfirmedFinding as ConfirmedFinding,
+)
+from websecuritycheck.results.predeploy_inputs import (
+    PotentialFinding as PotentialFinding,
+)
+from websecuritycheck.results.render_html import render_predeploy_html
+from websecuritycheck.results.render_sarif import render_predeploy_sarif
+from websecuritycheck.results.unified import (
+    UnifiedFinding as UnifiedFinding,
+)
+from websecuritycheck.results.unified import (
+    _safe_redact_url,
+    finalize_unified_findings,
+    map_auth_guard_to_unified,
+    map_config_to_unified,
+    map_confirmed_to_unified,
+    map_misconfig_to_unified,
+    map_potential_to_unified,
+    map_secret_to_unified,
+    redact_endpoint,
+    redact_inline_text,
+    sort_unified_findings,
+)
 
 
 class DeployGatePolicy(StrictModel):
@@ -67,10 +53,11 @@ class DeployGatePolicy(StrictModel):
 class PreDeployScanReport(StrictModel):
     """Unified Pre-Deploy AI Security Scanner output contract."""
 
-    schema_version: str = "1.1.0"
+    schema_version: str = "2.0.0"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     target_url: str = Field(min_length=1)
     mode: str = Field(default="HYBRID")
+    findings: tuple[UnifiedFinding, ...] = ()
     confirmed_vulnerabilities: list[ConfirmedFinding] = Field(default_factory=list)
     potential_findings: list[PotentialFinding] = Field(default_factory=list)
     config_findings: list[ConfigFinding] = Field(default_factory=list)
@@ -80,36 +67,54 @@ class PreDeployScanReport(StrictModel):
     gate_policy: DeployGatePolicy = Field(default_factory=DeployGatePolicy)
     operational_errors: list[str] = Field(default_factory=list)
     requests_budget_used: int = Field(default=0, ge=0)
+    suppressed_count: int = Field(default=0, ge=0)
+    baseline_filtered_count: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _ensure_unified_findings(self) -> PreDeployScanReport:
+        if "findings" not in self.model_fields_set and not self.findings:
+            collected: list[UnifiedFinding] = []
+            collected.extend(map_confirmed_to_unified(c) for c in self.confirmed_vulnerabilities)
+            collected.extend(map_potential_to_unified(p) for p in self.potential_findings)
+            collected.extend(map_secret_to_unified(s) for s in self.secret_findings)
+            collected.extend(map_auth_guard_to_unified(a) for a in self.auth_guard_anomalies)
+            collected.extend(map_misconfig_to_unified(m) for m in self.misconfig_findings)
+            collected.extend(
+                map_config_to_unified(cfg, target_url=self.target_url)
+                for cfg in self.config_findings
+            )
+            object.__setattr__(self, "findings", finalize_unified_findings(collected))
+        elif self.findings:
+            object.__setattr__(self, "findings", sort_unified_findings(self.findings))
+        return self
 
     def _has_blocking_findings(self) -> bool:
         policy = self.gate_policy
-        if policy.fail_on_confirmed and any(
-            item.severity.upper() in {s.upper() for s in policy.fail_on_confirmed_severities}
-            for item in self.confirmed_vulnerabilities
-        ):
-            return True
-        if policy.fail_on_real_secrets and any(
-            not sec.is_test_or_example_path for sec in self.secret_findings
-        ):
-            return True
-        return bool(
-            policy.fail_on_blocker_misconfig
-            and any(m.is_deploy_blocker for m in self.misconfig_findings)
-        )
+        confirmed_sevs = {s.upper() for s in policy.fail_on_confirmed_severities}
+        for item in self.findings:
+            layers = set(item.source_layers)
+            if (
+                policy.fail_on_confirmed
+                and item.confidence == "CONFIRMED"
+                and item.severity.upper() in confirmed_sevs
+            ):
+                return True
+            if policy.fail_on_real_secrets and "SECRETS" in layers and item.is_deploy_blocker:
+                return True
+            if (
+                policy.fail_on_blocker_misconfig
+                and ({"MISCONFIG_STATIC", "MISCONFIG_DYNAMIC"} & layers)
+                and item.is_deploy_blocker
+            ):
+                return True
+        return False
 
     @property
     def gate_decision(self) -> Literal["BLOCK", "WARN", "PASS"]:
-        """High-level deploy gate verdict based on ``gate_policy``."""
+        """Optional summary deploy gate verdict based on ``gate_policy``."""
         if self.operational_errors or self._has_blocking_findings():
             return "BLOCK"
-        if (
-            self.confirmed_vulnerabilities
-            or self.potential_findings
-            or self.config_findings
-            or self.secret_findings
-            or self.auth_guard_anomalies
-            or self.misconfig_findings
-        ):
+        if self.findings:
             return "WARN"
         return "PASS"
 
@@ -122,234 +127,86 @@ class PreDeployScanReport(StrictModel):
             return 2
         return 0
 
+    def _redacted_dump(self) -> dict[str, Any]:
+        payload = self.model_dump(mode="json")
+        payload["target_url"] = _safe_redact_url(self.target_url)
+        payload["operational_errors"] = [
+            redact_inline_text(str(err), max_chars=490) for err in self.operational_errors
+        ]
+        for item in payload.get("findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["location"] = redact_endpoint(str(item.get("location") or ""))
+            if item.get("endpoint") is not None:
+                item["endpoint"] = redact_endpoint(str(item["endpoint"]))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            if item.get("file_path") is not None:
+                item["file_path"] = redact_inline_text(str(item["file_path"]), max_chars=490)
+            item["evidence_excerpt"] = redact_inline_text(
+                str(item.get("evidence_excerpt") or ""), max_chars=490
+            )
+            item["remediation"] = redact_inline_text(
+                str(item.get("remediation") or ""), max_chars=490
+            )
+        for item in payload.get("confirmed_vulnerabilities", []):
+            item["endpoint"] = redact_endpoint(str(item.get("endpoint") or ""))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            item["proof_summary"] = redact_inline_text(
+                str(item.get("proof_summary") or ""), max_chars=490
+            )
+        for item in payload.get("potential_findings", []):
+            item["endpoint"] = redact_endpoint(str(item.get("endpoint") or ""))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            item["rationale"] = redact_inline_text(
+                str(item.get("rationale") or ""), max_chars=490
+            )
+        for item in payload.get("config_findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["detail"] = redact_inline_text(str(item.get("detail") or ""), max_chars=490)
+        for item in payload.get("misconfig_findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["detail"] = redact_inline_text(str(item.get("detail") or ""), max_chars=490)
+            if item.get("source") == "DYNAMIC_PROBE":
+                item["target_or_file"] = _safe_redact_url(str(item.get("target_or_file") or ""))
+            else:
+                item["target_or_file"] = redact_inline_text(
+                    str(item.get("target_or_file") or ""), max_chars=490
+                )
+            item["evidence_excerpt"] = redact_inline_text(
+                str(item.get("evidence_excerpt") or ""), max_chars=490
+            )
+        for item in payload.get("auth_guard_anomalies", []):
+            if item.get("path") is not None:
+                item["path"] = redact_inline_text(str(item["path"]), max_chars=490)
+        for item in payload.get("secret_findings", []):
+            if item.get("file_path") is not None:
+                item["file_path"] = redact_inline_text(str(item["file_path"]), max_chars=490)
+            if item.get("masked_preview") is not None:
+                item["masked_preview"] = redact_inline_text(
+                    str(item["masked_preview"]), max_chars=490
+                )
+            if isinstance(item.get("redacted_context_lines"), list):
+                item["redacted_context_lines"] = [
+                    redact_inline_text(str(line), max_chars=490)
+                    for line in item["redacted_context_lines"]
+                ]
+        return payload
+
     def to_json(self, *, indent: int = 2) -> str:
-        return self.model_dump_json(indent=indent)
+        return json.dumps(self._redacted_dump(), indent=indent)
 
     def to_sarif(self) -> dict[str, Any]:
-        """Export confirmed vulnerabilities in SARIF 2.1.0 format."""
-        rules_by_id: dict[str, dict[str, Any]] = {}
-        results: list[dict[str, Any]] = []
-        for item in self.confirmed_vulnerabilities:
-            rule_id = item.cwe or item.category
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": item.category,
-                    "shortDescription": {"text": f"Confirmed {item.category} ({rule_id})"},
-                }
-            loc: dict[str, Any] = {
-                "physicalLocation": {
-                    "artifactLocation": {
-                        "uri": item.file_path or redact_url(self.target_url),
-                    },
-                    **(
-                        {"region": {"startLine": item.line}}
-                        if item.line is not None
-                        else {}
-                    ),
-                }
-            }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": "error",
-                    "message": {
-                        "text": redact_text(
-                            f"[{item.category}] {item.endpoint}"
-                            + (f" param={item.parameter}" if item.parameter else "")
-                            + f" — {item.proof_summary}",
-                            max_chars=500,
-                        )
-                    },
-                    "locations": [loc],
-                    "properties": {
-                        "finding_id": item.finding_id,
-                        "endpoint": item.endpoint,
-                        "parameter": item.parameter,
-                        "refinement_applied": item.refinement_applied,
-                    },
-                }
-            )
-        for sec in self.secret_findings:
-            if sec.is_test_or_example_path:
-                continue
-            rule_id = f"SECRET:{sec.detector_id}"
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": sec.detector_id,
-                    "shortDescription": {"text": f"Potential leaked secret ({sec.detector_id})"},
-                }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": "error",
-                    "message": {
-                        "text": (
-                            f"[SECRET] {sec.detector_id} preview={sec.masked_preview} "
-                            f"(entropy={sec.entropy})"
-                        )
-                    },
-                    "locations": [
-                        {
-                            "physicalLocation": {
-                                "artifactLocation": {"uri": sec.file_path},
-                                "region": {"startLine": sec.line},
-                            }
-                        }
-                    ],
-                    "properties": {"secret_id": sec.secret_id},
-                }
-            )
-        for mis in self.misconfig_findings:
-            if not mis.is_deploy_blocker:
-                continue
-            rule_id = f"MISCONFIG:{mis.category}"
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": mis.category,
-                    "shortDescription": {"text": mis.title},
-                }
-            phys_loc: dict[str, Any] = {
-                "artifactLocation": {"uri": mis.target_or_file},
-                **({"region": {"startLine": mis.line}} if mis.line is not None else {}),
-            }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": "error",
-                    "message": {
-                        "text": redact_text(f"[{mis.category}] {mis.title}", max_chars=400)
-                    },
-                    "locations": [{"physicalLocation": phys_loc}],
-                    "properties": {"audit_id": mis.audit_id},
-                }
-            )
-        return {
-            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-            "version": "2.1.0",
-            "runs": [
-                {
-                    "tool": {
-                        "driver": {
-                            "name": "WebSecurityCheck Pre-Deploy Scanner",
-                            "version": self.schema_version,
-                            "rules": list(rules_by_id.values()),
-                        }
-                    },
-                    "results": results,
-                }
-            ],
-        }
+        """Export UnifiedFindings in SARIF 2.1.0 format sorted CRITICAL -> INFO."""
+        return render_predeploy_sarif(self)
 
     def to_sarif_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_sarif(), indent=indent)
 
     def to_html(self) -> str:
-        """Render a concise self-contained HTML pre-deploy report for developers."""
-        safe_target = html.escape(redact_url(self.target_url))
-        confirmed_rows = "".join(
-            "<tr>"
-            f"<td><b>CONFIRMED</b></td>"
-            f"<td>{html.escape(item.category)} ({html.escape(item.cwe)})</td>"
-            f"<td><code>{html.escape(item.endpoint)}</code></td>"
-            f"<td><code>{html.escape(item.parameter or '-')}</code></td>"
-            f"<td><code>{html.escape(item.file_path or '-')}"
-            f"{f':{item.line}' if item.line else ''}</code></td>"
-            f"<td>{html.escape(redact_text(item.proof_summary, max_chars=240))}</td>"
-            "</tr>"
-            for item in self.confirmed_vulnerabilities
-        )
-        potential_rows = "".join(
-            "<tr>"
-            f"<td>{html.escape(item.source)}</td>"
-            f"<td>{html.escape(item.category)} ({html.escape(item.confidence)})</td>"
-            f"<td><code>{html.escape(item.endpoint)}</code></td>"
-            f"<td><code>{html.escape(item.parameter or '-')}</code></td>"
-            f"<td>{html.escape(redact_text(item.rationale, max_chars=240))}</td>"
-            "</tr>"
-            for item in self.potential_findings
-        )
-        config_rows = "".join(
-            "<tr>"
-            f"<td>{html.escape(item.check)}</td>"
-            f"<td>{html.escape(item.severity)}</td>"
-            f"<td>{html.escape(item.title)}</td>"
-            f"<td>{html.escape(redact_text(item.detail, max_chars=240))}</td>"
-            "</tr>"
-            for item in self.config_findings
-        )
-        secret_rows = "".join(
-            "<tr>"
-            f"<td>{'Info (Test/Example)' if s.is_test_or_example_path else '<b>Blocker</b>'}</td>"
-            f"<td>{html.escape(s.detector_id)}</td>"
-            f"<td><code>{html.escape(s.file_path)}:{s.line}</code></td>"
-            f"<td><code>{html.escape(s.masked_preview)}</code></td>"
-            f"<td>{s.entropy}</td>"
-            "</tr>"
-            for s in self.secret_findings
-        )
-        auth_rows = "".join(
-            "<tr>"
-            f"<td>Warning</td>"
-            f"<td><code>{html.escape(a.method)} {html.escape(a.path)}</code></td>"
-            f"<td><code>{html.escape(a.file_path)}:{a.start_line}</code></td>"
-            f"<td>{html.escape(a.route_group_prefix)} ({a.route_group_auth_ratio:.0%})</td>"
-            "</tr>"
-            for a in self.auth_guard_anomalies
-        )
-        misconfig_rows = "".join(
-            "<tr>"
-            f"<td>{'<b>Blocker</b>' if m.is_deploy_blocker else 'Warning'}</td>"
-            f"<td>{html.escape(m.category)} ({html.escape(m.severity)})</td>"
-            f"<td><code>{html.escape(m.target_or_file)}"
-            f"{f':{m.line}' if m.line else ''}</code></td>"
-            f"<td>{html.escape(m.title)}</td>"
-            "</tr>"
-            for m in self.misconfig_findings
-        )
-        return (
-            "<!doctype html><html><head><meta charset='utf-8'>"
-            "<title>Pre-Deploy Security Scan Report</title>"
-            "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}"
-            "table{border-collapse:collapse;width:100%;margin-bottom:20px}"
-            "th,td{border:1px solid #ddd;padding:8px;text-align:left;font-size:14px}"
-            "th{background:#f5f5f5}code{background:#f3f4f6;padding:2px 4px}</style>"
-            f"</head><body><h1>Pre-Deploy Security Scan Report</h1>"
-            f"<p><b>Target:</b> <code>{safe_target}</code> | "
-            f"<b>Gate:</b> <b>{self.gate_decision}</b> | "
-            f"<b>Exit Code:</b> {self.exit_code} | "
-            f"<b>Confirmed:</b> {len(self.confirmed_vulnerabilities)} | "
-            f"<b>Secrets:</b> {len(self.secret_findings)} | "
-            f"<b>Missing-Auth Anomalies:</b> {len(self.auth_guard_anomalies)} | "
-            f"<b>Misconfig:</b> {len(self.misconfig_findings)}</p>"
-            "<h2>Blocker — Confirmed Vulnerabilities</h2>"
-            "<table><thead><tr><th>Status</th><th>Category</th><th>Endpoint</th>"
-            "<th>Param</th><th>Source</th><th>Proof</th></tr></thead>"
-            f"<tbody>{confirmed_rows or '<tr><td colspan=6>None</td></tr>'}</tbody></table>"
-            "<h2>Secrets Leakage (Masked)</h2>"
-            "<table><thead><tr><th>Tier</th><th>Detector</th><th>Location</th>"
-            "<th>Masked Preview</th><th>Entropy</th></tr></thead>"
-            f"<tbody>{secret_rows or '<tr><td colspan=5>None</td></tr>'}</tbody></table>"
-            "<h2>App &amp; API Misconfiguration Audit</h2>"
-            "<table><thead><tr><th>Tier</th><th>Category</th><th>Target / File</th>"
-            "<th>Title</th></tr></thead>"
-            f"<tbody>{misconfig_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
-            "<h2>Warning — Missing-Auth Route Anomalies</h2>"
-            "<table><thead><tr><th>Tier</th><th>Route</th><th>Source</th>"
-            "<th>Group Auth Ratio</th></tr></thead>"
-            f"<tbody>{auth_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
-            "<h2>Warning — Potential Findings (Needs Review)</h2>"
-            "<table><thead><tr><th>Source</th><th>Category</th><th>Endpoint</th>"
-            "<th>Param</th><th>Rationale</th></tr></thead>"
-            f"<tbody>{potential_rows or '<tr><td colspan=5>None</td></tr>'}</tbody></table>"
-            "<h2>Info — Web Configuration Findings</h2>"
-            "<table><thead><tr><th>Check</th><th>Severity</th><th>Title</th>"
-            "<th>Detail</th></tr></thead>"
-            f"<tbody>{config_rows or '<tr><td colspan=4>None</td></tr>'}</tbody></table>"
-            "</body></html>"
-        )
+        """Render a self-contained HTML security report from UnifiedFindings."""
+        return render_predeploy_html(self)
 
 
 __all__ = [
@@ -358,4 +215,5 @@ __all__ = [
     "DeployGatePolicy",
     "PotentialFinding",
     "PreDeployScanReport",
+    "UnifiedFinding",
 ]

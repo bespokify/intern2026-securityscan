@@ -419,3 +419,63 @@ def test_safe_http_verify_cmd_echo_canary_and_guardrails() -> None:
         )
     )
     assert substr_fp.detection_status == DetectionStatus.NOT_DETECTED
+
+
+def test_safe_http_verify_form_injects_django_csrf_and_merges_cookies() -> None:
+    from websecuritycheck.validation.resolvers import (
+        InMemoryRequestMaterializer,
+        ResolvedAuthContext,
+    )
+
+    seen: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                request.headers.get("cookie", ""),
+                request.headers.get("x-csrftoken", ""),
+                request.content.decode("utf-8", errors="replace"),
+            )
+        )
+        if request.headers.get("x-csrftoken") != "tok99":
+            return httpx.Response(403, text="CSRF Failed")
+        body = request.content.decode("utf-8", errors="replace")
+        if "137%2A73" in body or "137*73" in body:
+            return httpx.Response(200, text="Result: 10001")
+        return httpx.Response(200, text="Result: ok")
+
+    materializer = InMemoryRequestMaterializer()
+    materializer.register_auth(
+        "AUTH-CSRF",
+        ResolvedAuthContext(
+            headers={"Cookie": "sessionid=abc"},
+            cookies={"csrftoken": "tok99"},
+        ),
+    )
+    adapter = SafeHttpVerifyAdapter(
+        authorized_scope=["https://app.test"],
+        materializer=materializer,
+        transport=httpx.MockTransport(handler),
+    )
+    out = asyncio.run(
+        adapter.execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/cmd_lab",
+                method="POST",
+                parameter_name="domain",
+                parameter_location=InputLocation.FORM,
+                verify_mode=SafeHttpVerifyMode.CMD_ECHO_CANARY,
+                payload_candidates=["127.0.0.1; echo $((137*73))"],
+                expected_marker="10001",
+                auth_ref="AUTH-CSRF",
+            )
+        )
+    )
+    assert out.detection_status == DetectionStatus.CONFIRMED
+    assert seen
+    cookie_hdr, csrf_hdr, form_body = seen[-1]
+    assert "sessionid=abc" in cookie_hdr
+    assert "csrftoken=tok99" in cookie_hdr
+    assert csrf_hdr == "tok99"
+    assert "csrfmiddlewaretoken=tok99" in form_body
+

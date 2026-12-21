@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable
-from typing import Any
 
 from websecuritycheck.domain import (
     ArtifactManifest,
@@ -14,6 +13,7 @@ from websecuritycheck.domain import (
     Id,
     ToolExecutionResult,
 )
+from websecuritycheck.policy.redaction import redact_json
 
 
 class RecordIdAllocator:
@@ -35,32 +35,6 @@ class RecordIdAllocator:
         number = self._next.get(prefix, 1)
         self._next[prefix] = number + 1
         return f"{prefix}-{number:03d}"
-
-
-_SENSITIVE_METADATA = (
-    "authorization",
-    "cookie",
-    "password",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-)
-
-
-def _redact_metadata(value: Any) -> Any:
-    if isinstance(value, dict):
-        output: dict[str, Any] = {}
-        for key, item in value.items():
-            key_text = str(key)
-            if any(part in key_text.casefold() for part in _SENSITIVE_METADATA):
-                output[key_text] = "<redacted>"
-            else:
-                output[key_text] = _redact_metadata(item)
-        return output
-    if isinstance(value, list):
-        return [_redact_metadata(item) for item in value]
-    return value
 
 
 def _content_bytes(manifest: ArtifactManifest) -> bytes:
@@ -106,7 +80,7 @@ def create_evidence_records(
                 },
                 redaction_applied=manifest.redaction_applied,
                 truncated=manifest.truncated or execution.truncated,
-                metadata=_redact_metadata(
+                metadata=redact_json(
                     {**manifest.metadata, "result_type": execution.result_type}
                 ),
             )

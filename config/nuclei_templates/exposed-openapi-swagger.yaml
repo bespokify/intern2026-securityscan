@@ -1,0 +1,30 @@
+id: exposed-openapi-swagger
+
+info:
+  name: Exposed OpenAPI / Swagger Documentation
+  author: websecuritycheck
+  severity: info
+  description: Non-destructive GET check detecting publicly exposed OpenAPI or Swagger documentation endpoints.
+  tags: safe,http,exposure,api,openapi
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/api-docs/"
+      - "{{BaseURL}}/swagger.json"
+      - "{{BaseURL}}/openapi.json"
+
+    stop-at-first-match: true
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        name: openapi-doc
+        part: body
+        condition: or
+        words:
+          - "swagger-ui"
+          - "\"openapi\":"
+          - "\"swagger\":"

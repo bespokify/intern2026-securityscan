@@ -25,14 +25,19 @@ import argparse
 import sys
 from pathlib import Path
 
+from websecuritycheck.policy.redaction import redact_text
+
 
 def _parse_headers(values: list[str] | None) -> dict[str, str]:
     headers: dict[str, str] = {}
     for raw in values or []:
         if ":" not in raw:
-            raise SystemExit(f"--header must be 'Name: value', got {raw!r}")
+            raise SystemExit("--header must be formatted as 'Name: value'")
         name, _, value = raw.partition(":")
-        headers[name.strip()] = value.strip()
+        clean_name = name.strip()
+        if not clean_name:
+            raise SystemExit("--header name must not be empty")
+        headers[clean_name] = value.strip()
     return headers
 
 
@@ -60,7 +65,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             approved_by=args.approved_by,
         )
     except Exception as exc:  # surface a clean message, not a traceback
-        print(f"scan failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            f"scan failed: {type(exc).__name__}: {redact_text(str(exc), max_chars=490)}",
+            file=sys.stderr,
+        )
         return 2
 
     print(f"status: {report.status}")
@@ -102,21 +110,38 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
             source_dir=args.source or None,
             authorized_scope=args.scope or None,
             auth_headers=_parse_headers(args.header) or None,
+            auth_config_path=args.auth_config or None,
+            with_canary=bool(args.with_canary),
+            baseline_path=args.baseline or None,
         )
     )
     print(
-        f"gate={report.gate_decision} exit_code={report.exit_code} "
-        f"secrets={len(report.secret_findings)} "
-        f"auth_anomalies={len(report.auth_guard_anomalies)} "
-        f"misconfig={len(report.misconfig_findings)}"
+        f"findings={len(report.findings)} suppressed={report.suppressed_count} "
+        f"baseline_filtered={report.baseline_filtered_count} "
+        f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
     for err in report.operational_errors:
-        print(f"error: {err}", file=sys.stderr)
+        print(f"error: {redact_text(err, max_chars=490)}", file=sys.stderr)
     if args.output_dir:
         paths = write_predeploy_artifacts(report, output_dir=args.output_dir)
         for kind, path in paths.items():
             print(f"{kind}: {path}")
     return report.exit_code
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    import json
+
+    from websecuritycheck.doctor import run_doctor
+
+    report = run_doctor()
+    if args.as_json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.format_table())
+    if args.strict:
+        return 0 if report.all_ok else 1
+    return 0 if report.all_required_ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -206,11 +231,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="authorized scope entry; repeatable (default: --target)",
     )
     predeploy.add_argument(
+        "--auth-config",
+        dest="auth_config",
+        help="path to auth.yaml for automated login (json_api, html_form, storage_state)",
+    )
+    predeploy.add_argument(
+        "--with-canary",
+        action="store_true",
+        dest="with_canary",
+        help="also run M1 recon + A05 Canary triage and merge into UnifiedFinding report",
+    )
+    predeploy.add_argument(
+        "--baseline",
+        help="path to previous JSON report to filter out already-known finding_ids",
+    )
+    predeploy.add_argument(
         "--output-dir",
         dest="output_dir",
         help="write JSON, SARIF 2.1.0, and HTML reports into this directory",
     )
     predeploy.set_defaults(func=_cmd_predeploy)
+
+    doctor = sub.add_parser(
+        "doctor",
+        help="check Python, packages, external security binaries, and Playwright Chromium",
+    )
+    doctor.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="emit machine-readable JSON output",
+    )
+    doctor.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit non-zero if any check (including optional LLM dependencies) is not OK",
+    )
+    doctor.set_defaults(func=_cmd_doctor)
     return parser
 
 

@@ -347,7 +347,7 @@ async def test_zap_proxy_capture_is_bounded_scoped_redacted_and_spider_free(monk
         "collection-secret",
     ):
         assert secret not in serialized
-    assert result["data"]["target"] == "https://example.com:443"
+    assert result["data"]["target"] == "https://example.com"
     assert [item["url"] for item in result["data"]["messages"]] == [
         "https://example.com/login",
         "https://example.com/profile",

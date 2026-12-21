@@ -26,6 +26,7 @@ from ..ast_taint import (
     extract_handler_code_slice,
     trace_intraprocedural_sink_taint,
 )
+from ..ast_taint.template_safety import SAFE_ESCAPED_TEMPLATE_REASON
 from ..inputs import normalize_parameter_name
 from ..opengrep_adapter import validate_source_analysis_scope
 from ..sinks import (
@@ -83,6 +84,47 @@ def _apply_source_code_seed_guard(
         else (*applied_caps, _SOURCE_CODE_SEEDED_CAP)
     )
     return caps_out, f"{rationale}{_SOURCE_CODE_SEEDED_RATIONALE_SUFFIX}"
+
+
+def _resolve_handler_bindings(
+    matching_bindings: list[RouteHandlerBinding],
+    *,
+    accessor_locations: Sequence[InputLocation] = (),
+) -> list[RouteHandlerBinding]:
+    """Resolve matching route bindings, allowing single multi-method handlers.
+
+    A single handler span serving multiple HTTP methods on the same path (e.g. a
+    Django view or Flask ``methods=["GET", "POST"]`` route) is NOT ambiguous.
+    When ``accessor_locations`` implies a specific HTTP method family (e.g.
+    ``FORM``/``JSON_BODY`` -> ``POST``/``PUT``/``PATCH``, ``QUERY`` -> ``GET``),
+    narrow to those method binding(s). Bindings spanning distinct paths or
+    handler line ranges remain ambiguous and return ``[]``.
+    """
+    if len(matching_bindings) <= 1:
+        return list(matching_bindings)
+
+    spans_and_paths = {
+        (b.file_path, b.start_line, b.end_line, b.path.rstrip("/") or "/")
+        for b in matching_bindings
+    }
+    if len(spans_and_paths) > 1:
+        return []
+
+    if accessor_locations:
+        loc_set = set(accessor_locations)
+        body_locs = {InputLocation.FORM, InputLocation.JSON_BODY, InputLocation.XML_BODY}
+        if loc_set & body_locs and InputLocation.QUERY not in loc_set:
+            body_bindings = [
+                b for b in matching_bindings if b.method.upper() in {"POST", "PUT", "PATCH"}
+            ]
+            if body_bindings:
+                return body_bindings
+        elif InputLocation.QUERY in loc_set and not (loc_set & body_locs):
+            get_bindings = [b for b in matching_bindings if b.method.upper() == "GET"]
+            if get_bindings:
+                return get_bindings
+
+    return list(matching_bindings)
 
 
 def _endpoint_handler_context(
@@ -193,6 +235,17 @@ def _stage3_correlate_sinks(
 
     for snk, man, evd, scope_res in allowed_sinks:
         meta = sink_metadata_map.get(snk.sink_id)
+        if meta and meta.ast_sanitization_reason == SAFE_ESCAPED_TEMPLATE_REASON:
+            diagnostics.append(
+                CorrelationDiagnostic(
+                    subject_ref=snk.sink_id,
+                    stage="input_sink",
+                    outcome="EXCLUDED",
+                    code="AST_PARAMETERIZED_OR_SANITIZED",
+                    reason=SAFE_ESCAPED_TEMPLATE_REASON,
+                )
+            )
+            continue
         taint_sources = list(meta.all_taint_sources) if meta and meta.all_taint_sources else []
         if (
             not taint_sources
@@ -226,7 +279,11 @@ def _stage3_correlate_sinks(
             ]
             if not matching_bindings:
                 continue
-            if len(matching_bindings) > 1:
+            accessor = parse_taint_source_accessor(ts_snippet)
+            resolved_bindings = _resolve_handler_bindings(
+                matching_bindings, accessor_locations=accessor.locations
+            )
+            if not resolved_bindings:
                 diagnostics.append(
                     CorrelationDiagnostic(
                         subject_ref=snk.sink_id,
@@ -238,216 +295,219 @@ def _stage3_correlate_sinks(
                 )
                 continue
 
-            matched_b = matching_bindings[0]
-            if not _check_revision_alignment(scope_res, matched_b, require_non_empty=True):
-                diagnostics.append(
-                    CorrelationDiagnostic(
-                        subject_ref=snk.sink_id,
-                        stage="input_sink",
-                        outcome="UNRESOLVED",
-                        code="REVISION_UNLINKED",
-                        reason=(
-                            f"Revision mismatch between sink ({scope_res.source_revision}) "
-                            f"and binding ({matched_b.source_revision})"
-                        ),
-                    )
-                )
-                continue
-
-            accessor = parse_taint_source_accessor(ts_snippet)
-            resolved_ts_entries: list[tuple[int, Any]] = []
-            if (
-                accessor.resolution == AccessorResolution.DYNAMIC_KEY
-                and repo_root is not None
-                and scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
-            ):
-                ast_refined = trace_intraprocedural_sink_taint(
-                    repo_root,
-                    file_path=snk.file_path,
-                    sink_line=snk.start_line,
-                    sink_kind=snk.sink_kind,
-                    handler_span=(matched_b.start_line, matched_b.end_line),
-                    route_path=matched_b.path,
-                )
-                if ast_refined.has_taint_flow and ast_refined.resolved_sources:
-                    for src_item in ast_refined.resolved_sources:
-                        resolved_ts_entries.append(
-                            (
-                                src_item.source_line,
-                                parse_taint_source_accessor(src_item.accessor_snippet),
-                            )
-                        )
-
-            if not resolved_ts_entries:
-                resolved_ts_entries.append((ts_line, accessor))
-
-            rel_evd, ind_assess, caps = _compute_caps_and_independence(
-                evd, man, matched_b, all_request_evd, endpoint_map
-            )
-            assert scope_res.subtype is not None
-
-            for eff_line, eff_accessor in resolved_ts_entries:
-                if (
-                    scope_res.rule_provenance == RuleProvenanceStatus.VERIFIED
-                    and scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
-                    and eff_accessor.resolution == AccessorResolution.RESOLVED
-                    and eff_accessor.parameter_name
-                ):
-                    candidate_inputs: list[InputCandidate] = []
-                    for loc in eff_accessor.locations:
-                        norm_p = normalize_parameter_name(eff_accessor.parameter_name, loc)
-                        candidate_inputs.extend(
-                            inputs_by_key.get((matched_b.endpoint_id, loc, norm_p), [])
-                        )
-
-                    if len(candidate_inputs) == 1:
-                        matched_inp = candidate_inputs[0]
-                        matched_ep = endpoint_map.get(matched_b.endpoint_id)
-                        is_src_seeded = _is_source_code_only_endpoint(
-                            matched_ep
-                        ) or _is_source_code_only_input(matched_inp)
-                        eff_caps = [(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps]
-                        if is_src_seeded and not any(
-                            label == _SOURCE_CODE_SEEDED_CAP for _, label in eff_caps
-                        ):
-                            eff_caps.append((ConfidenceLevel.MEDIUM, _SOURCE_CODE_SEEDED_CAP))
-                        conf, applied_caps = evaluate_correlation_confidence(
-                            CorrelationKind.INPUT_SINK,
-                            CorrelationStatus.VERIFIED,
-                            base_confidence=ConfidenceLevel.HIGH,
-                            caps=eff_caps,
-                        )
-                        base_rationale = (
-                            "Verified static taint flow from "
-                            f"{matched_b.endpoint_id} parameter "
-                            f"'{matched_inp.parameter_name}' to sink {snk.sink_id} "
-                            f"({snk.file_path}:{snk.start_line})"
-                        )
-                        applied_caps, rationale = _apply_source_code_seed_guard(
-                            applied_caps, base_rationale, is_source_seeded=is_src_seeded
-                        )
-                        key = correlation_identity_key(
-                            CorrelationKind.INPUT_SINK,
-                            matched_b.endpoint_id,
-                            matched_inp.location,
-                            normalize_parameter_name(
-                                matched_inp.parameter_name, matched_inp.location
+            for matched_b in resolved_bindings:
+                if not _check_revision_alignment(scope_res, matched_b, require_non_empty=True):
+                    diagnostics.append(
+                        CorrelationDiagnostic(
+                            subject_ref=snk.sink_id,
+                            stage="input_sink",
+                            outcome="UNRESOLVED",
+                            code="REVISION_UNLINKED",
+                            reason=(
+                                f"Revision mismatch between sink ({scope_res.source_revision}) "
+                                f"and binding ({matched_b.source_revision})"
                             ),
-                            snk.file_path,
-                            snk.start_line,
-                            snk.sink_kind,
-                            ts_file,
-                            eff_line,
-                            None,
-                            None,
                         )
-                        cor_id = CorrelationId(
-                            f"COR-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
-                        )
-                        sink_records.append(
-                            CorrelationRecord(
-                                correlation_id=cor_id,
-                                kind=CorrelationKind.INPUT_SINK,
-                                status=CorrelationStatus.VERIFIED,
-                                confidence=conf,
-                                injection_subtype=scope_res.subtype,
-                                vulnerability_category=SUBTYPE_TO_CATEGORY.get(scope_res.subtype),
-                                endpoint_id=matched_b.endpoint_id,
-                                input_ref=matched_inp.input_id,
-                                sink_ref=snk.sink_id,
-                                sink_relationship=SinkRelationship.STATIC_TAINT_FLOW_FOUND,
-                                existence_evidence_refs=tuple(
-                                    sorted(set(snk.evidence_refs) | set(matched_inp.evidence_refs))
-                                ),
-                                existence_observation_refs=tuple(
-                                    sorted(set(matched_inp.observation_refs))
-                                ),
-                                relation_evidence_refs=tuple(
-                                    sorted({EvidenceId(str(e.evidence_id)) for e in rel_evd})
-                                ),
-                                relation_observation_refs=(),
-                                independent_relation_source_count=ind_assess.distinct_execution_count,
-                                independence=ind_assess,
-                                confidence_caps_applied=applied_caps,
-                                rationale=rationale,
-                            )
-                        )
-                        correlated_any = True
-                        continue
-
-                matched_ep = endpoint_map.get(matched_b.endpoint_id)
-                is_src_seeded_ep = _is_source_code_only_endpoint(matched_ep)
-                conf, applied_caps = evaluate_correlation_confidence(
-                    CorrelationKind.ENDPOINT_SINK,
-                    CorrelationStatus.PARTIAL,
-                    base_confidence=(
-                        ConfidenceLevel.MEDIUM
-                        if scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
-                        else ConfidenceLevel.LOW
-                    ),
-                    caps=[(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps],
-                )
-                base_partial_rationale = (
-                    f"Partial endpoint correlation between {matched_b.endpoint_id} "
-                    f"and sink {snk.sink_id}; input parameter unresolved "
-                    f"({eff_accessor.resolution.value})"
-                )
-                applied_caps, partial_rationale = _apply_source_code_seed_guard(
-                    applied_caps, base_partial_rationale, is_source_seeded=is_src_seeded_ep
-                )
-                key = correlation_identity_key(
-                    CorrelationKind.ENDPOINT_SINK,
-                    matched_b.endpoint_id,
-                    None,
-                    None,
-                    snk.file_path,
-                    snk.start_line,
-                    snk.sink_kind,
-                    ts_file,
-                    eff_line,
-                    None,
-                    None,
-                )
-                cor_id = CorrelationId(
-                    f"COR-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
-                )
-                missing_links = (
-                    (f"ACCESSOR_{eff_accessor.resolution.value}",)
-                    if eff_accessor.resolution != AccessorResolution.RESOLVED
-                    else ("AMBIGUOUS_INPUT_MAPPING",)
-                )
-                cand_names, code_slice, _, _ = _endpoint_handler_context(
-                    repo_root, snk, matched_b, meta, grounded_inputs
-                )
-                sink_records.append(
-                    CorrelationRecord(
-                        correlation_id=cor_id,
-                        kind=CorrelationKind.ENDPOINT_SINK,
-                        status=CorrelationStatus.PARTIAL,
-                        confidence=conf,
-                        injection_subtype=scope_res.subtype,
-                        vulnerability_category=SUBTYPE_TO_CATEGORY.get(scope_res.subtype),
-                        endpoint_id=matched_b.endpoint_id,
-                        sink_ref=snk.sink_id,
-                        sink_relationship=(
-                            SinkRelationship.STATIC_TAINT_FLOW_FOUND
-                            if snk.has_static_taint_flow
-                            else SinkRelationship.UNVERIFIED_STATIC_SINK
-                        ),
-                        existence_evidence_refs=tuple(sorted(set(snk.evidence_refs))),
-                        relation_evidence_refs=tuple(
-                            sorted({EvidenceId(str(e.evidence_id)) for e in rel_evd})
-                        ),
-                        independent_relation_source_count=ind_assess.distinct_execution_count,
-                        independence=ind_assess,
-                        missing_links=missing_links,
-                        confidence_caps_applied=applied_caps,
-                        candidate_input_names_in_handler=cand_names,
-                        handler_code_slice=code_slice,
-                        rationale=partial_rationale,
                     )
+                    continue
+
+                resolved_ts_entries: list[tuple[int, Any]] = []
+                if (
+                    accessor.resolution == AccessorResolution.DYNAMIC_KEY
+                    and repo_root is not None
+                    and scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
+                ):
+                    ast_refined = trace_intraprocedural_sink_taint(
+                        repo_root,
+                        file_path=snk.file_path,
+                        sink_line=snk.start_line,
+                        sink_kind=snk.sink_kind,
+                        handler_span=(matched_b.start_line, matched_b.end_line),
+                        route_path=matched_b.path,
+                    )
+                    if ast_refined.has_taint_flow and ast_refined.resolved_sources:
+                        for src_item in ast_refined.resolved_sources:
+                            resolved_ts_entries.append(
+                                (
+                                    src_item.source_line,
+                                    parse_taint_source_accessor(src_item.accessor_snippet),
+                                )
+                            )
+
+                if not resolved_ts_entries:
+                    resolved_ts_entries.append((ts_line, accessor))
+
+                rel_evd, ind_assess, caps = _compute_caps_and_independence(
+                    evd, man, matched_b, all_request_evd, endpoint_map
                 )
-                correlated_any = True
+                assert scope_res.subtype is not None
+
+                for eff_line, eff_accessor in resolved_ts_entries:
+                    if (
+                        scope_res.rule_provenance == RuleProvenanceStatus.VERIFIED
+                        and scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
+                        and eff_accessor.resolution == AccessorResolution.RESOLVED
+                        and eff_accessor.parameter_name
+                    ):
+                        candidate_inputs: list[InputCandidate] = []
+                        for loc in eff_accessor.locations:
+                            norm_p = normalize_parameter_name(eff_accessor.parameter_name, loc)
+                            candidate_inputs.extend(
+                                inputs_by_key.get((matched_b.endpoint_id, loc, norm_p), [])
+                            )
+
+                        if len(candidate_inputs) == 1:
+                            matched_inp = candidate_inputs[0]
+                            matched_ep = endpoint_map.get(matched_b.endpoint_id)
+                            is_src_seeded = _is_source_code_only_endpoint(
+                                matched_ep
+                            ) or _is_source_code_only_input(matched_inp)
+                            eff_caps = [(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps]
+                            if is_src_seeded and not any(
+                                label == _SOURCE_CODE_SEEDED_CAP for _, label in eff_caps
+                            ):
+                                eff_caps.append((ConfidenceLevel.MEDIUM, _SOURCE_CODE_SEEDED_CAP))
+                            conf, applied_caps = evaluate_correlation_confidence(
+                                CorrelationKind.INPUT_SINK,
+                                CorrelationStatus.VERIFIED,
+                                base_confidence=ConfidenceLevel.HIGH,
+                                caps=eff_caps,
+                            )
+                            base_rationale = (
+                                "Verified static taint flow from "
+                                f"{matched_b.endpoint_id} parameter "
+                                f"'{matched_inp.parameter_name}' to sink {snk.sink_id} "
+                                f"({snk.file_path}:{snk.start_line})"
+                            )
+                            applied_caps, rationale = _apply_source_code_seed_guard(
+                                applied_caps, base_rationale, is_source_seeded=is_src_seeded
+                            )
+                            key = correlation_identity_key(
+                                CorrelationKind.INPUT_SINK,
+                                matched_b.endpoint_id,
+                                matched_inp.location,
+                                normalize_parameter_name(
+                                    matched_inp.parameter_name, matched_inp.location
+                                ),
+                                snk.file_path,
+                                snk.start_line,
+                                snk.sink_kind,
+                                ts_file,
+                                eff_line,
+                                None,
+                                None,
+                            )
+                            cor_id = CorrelationId(
+                                f"COR-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
+                            )
+                            sink_records.append(
+                                CorrelationRecord(
+                                    correlation_id=cor_id,
+                                    kind=CorrelationKind.INPUT_SINK,
+                                    status=CorrelationStatus.VERIFIED,
+                                    confidence=conf,
+                                    injection_subtype=scope_res.subtype,
+                                    vulnerability_category=SUBTYPE_TO_CATEGORY.get(
+                                        scope_res.subtype
+                                    ),
+                                    endpoint_id=matched_b.endpoint_id,
+                                    input_ref=matched_inp.input_id,
+                                    sink_ref=snk.sink_id,
+                                    sink_relationship=SinkRelationship.STATIC_TAINT_FLOW_FOUND,
+                                    existence_evidence_refs=tuple(
+                                        sorted(
+                                            set(snk.evidence_refs) | set(matched_inp.evidence_refs)
+                                        )
+                                    ),
+                                    existence_observation_refs=tuple(
+                                        sorted(set(matched_inp.observation_refs))
+                                    ),
+                                    relation_evidence_refs=tuple(
+                                        sorted({EvidenceId(str(e.evidence_id)) for e in rel_evd})
+                                    ),
+                                    relation_observation_refs=(),
+                                    independent_relation_source_count=ind_assess.distinct_execution_count,
+                                    independence=ind_assess,
+                                    confidence_caps_applied=applied_caps,
+                                    rationale=rationale,
+                                )
+                            )
+                            correlated_any = True
+                            continue
+
+                    matched_ep = endpoint_map.get(matched_b.endpoint_id)
+                    is_src_seeded_ep = _is_source_code_only_endpoint(matched_ep)
+                    conf, applied_caps = evaluate_correlation_confidence(
+                        CorrelationKind.ENDPOINT_SINK,
+                        CorrelationStatus.PARTIAL,
+                        base_confidence=(
+                            ConfidenceLevel.MEDIUM
+                            if scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
+                            else ConfidenceLevel.LOW
+                        ),
+                        caps=[(snk.confidence, "SINK_CONFIDENCE_CAP"), *caps],
+                    )
+                    base_partial_rationale = (
+                        f"Partial endpoint correlation between {matched_b.endpoint_id} "
+                        f"and sink {snk.sink_id}; input parameter unresolved "
+                        f"({eff_accessor.resolution.value})"
+                    )
+                    applied_caps, partial_rationale = _apply_source_code_seed_guard(
+                        applied_caps, base_partial_rationale, is_source_seeded=is_src_seeded_ep
+                    )
+                    key = correlation_identity_key(
+                        CorrelationKind.ENDPOINT_SINK,
+                        matched_b.endpoint_id,
+                        None,
+                        None,
+                        snk.file_path,
+                        snk.start_line,
+                        snk.sink_kind,
+                        ts_file,
+                        eff_line,
+                        None,
+                        None,
+                    )
+                    cor_id = CorrelationId(
+                        f"COR-{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
+                    )
+                    missing_links = (
+                        (f"ACCESSOR_{eff_accessor.resolution.value}",)
+                        if eff_accessor.resolution != AccessorResolution.RESOLVED
+                        else ("AMBIGUOUS_INPUT_MAPPING",)
+                    )
+                    cand_names, code_slice, _, _ = _endpoint_handler_context(
+                        repo_root, snk, matched_b, meta, grounded_inputs
+                    )
+                    sink_records.append(
+                        CorrelationRecord(
+                            correlation_id=cor_id,
+                            kind=CorrelationKind.ENDPOINT_SINK,
+                            status=CorrelationStatus.PARTIAL,
+                            confidence=conf,
+                            injection_subtype=scope_res.subtype,
+                            vulnerability_category=SUBTYPE_TO_CATEGORY.get(scope_res.subtype),
+                            endpoint_id=matched_b.endpoint_id,
+                            sink_ref=snk.sink_id,
+                            sink_relationship=(
+                                SinkRelationship.STATIC_TAINT_FLOW_FOUND
+                                if snk.has_static_taint_flow
+                                else SinkRelationship.UNVERIFIED_STATIC_SINK
+                            ),
+                            existence_evidence_refs=tuple(sorted(set(snk.evidence_refs))),
+                            relation_evidence_refs=tuple(
+                                sorted({EvidenceId(str(e.evidence_id)) for e in rel_evd})
+                            ),
+                            independent_relation_source_count=ind_assess.distinct_execution_count,
+                            independence=ind_assess,
+                            missing_links=missing_links,
+                            confidence_caps_applied=applied_caps,
+                            candidate_input_names_in_handler=cand_names,
+                            handler_code_slice=code_slice,
+                            rationale=partial_rationale,
+                        )
+                    )
+                    correlated_any = True
 
         if any(r.kind == CorrelationKind.INPUT_SINK for r in sink_records):
             sink_records = [r for r in sink_records if r.kind == CorrelationKind.INPUT_SINK]
@@ -459,7 +519,8 @@ def _stage3_correlate_sinks(
                 for b in bindings_by_file.get(snk_file, [])
                 if b.start_line <= snk.start_line <= b.end_line
             ]
-            if len(matching_bindings) > 1:
+            resolved_fallback = _resolve_handler_bindings(matching_bindings)
+            if matching_bindings and not resolved_fallback:
                 diagnostics.append(
                     CorrelationDiagnostic(
                         subject_ref=snk.sink_id,
@@ -471,8 +532,8 @@ def _stage3_correlate_sinks(
                         ),
                     )
                 )
-            elif len(matching_bindings) == 1:
-                matched_b = matching_bindings[0]
+            elif resolved_fallback:
+                matched_b = resolved_fallback[0]
                 if not _check_revision_alignment(scope_res, matched_b, require_non_empty=False):
                     diagnostics.append(
                         CorrelationDiagnostic(
