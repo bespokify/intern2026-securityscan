@@ -15,7 +15,97 @@ from websecuritycheck.domain.models import (
 from .models import CVEProviderError, VersionApplicability, VersionScheme
 
 NUMERIC_DOT_RE = re.compile(r"^[vV]?(\d+)\.(\d+)(?:\.(\d+))?$")
+_BOUNDED_SEMVER_RE = re.compile(r"^(~=|~|\^)(\d+)\.(\d+)(?:\.(\d+))?$")
 ComparisonOp = Literal["==", ">=", ">", "<=", "<"]
+
+
+def parse_bounded_semver_interval(
+    raw_version: str | None,
+) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+    """Parse ``^X.Y.Z``, ``~X.Y.Z``, or ``~=X.Y.Z`` into half-open ``[low, upper_exclusive)``."""
+    if not raw_version:
+        return None
+    m = _BOUNDED_SEMVER_RE.fullmatch(raw_version.strip())
+    if not m:
+        return None
+    op, maj_s, min_s, patch_s = m.groups()
+    maj, min_v = int(maj_s), int(min_s)
+    patch = int(patch_s) if patch_s is not None else 0
+    low = (maj, min_v, patch)
+    if op == "^":
+        if maj > 0:
+            upper = (maj + 1, 0, 0)
+        elif min_v > 0:
+            upper = (0, min_v + 1, 0)
+        else:
+            upper = (0, 0, patch + 1)
+    elif op == "~":
+        upper = (maj, min_v + 1, 0)
+    else:  # ~= PEP 440 compatible release
+        upper = (maj + 1, 0, 0) if patch_s is None else (maj, min_v + 1, 0)
+    return low, upper
+
+
+def evaluate_interval_subset_applicability(
+    lower: tuple[int, int, int],
+    upper_exclusive: tuple[int, int, int],
+    affected_range: str,
+) -> tuple[VersionApplicability, str]:
+    """Return AFFECTED only when the entire ``[lower, upper_exclusive)`` interval is vulnerable."""
+    if lower >= upper_exclusive:
+        return VersionApplicability.UNKNOWN, "Empty bounded version interval"
+    or_groups: list[list[tuple[ComparisonOp, tuple[int, int, int]]]] = []
+    raw_or_groups = [g.strip() for g in affected_range.split(";") if g.strip()]
+    if not raw_or_groups:
+        raise CVEProviderError("affected_range is empty")
+    for g_str in raw_or_groups:
+        and_conds = [c.strip() for c in g_str.split(",") if c.strip()]
+        if not and_conds:
+            raise CVEProviderError(f"Empty clause in affected_range: {g_str}")
+        or_groups.append([_parse_condition(cond) for cond in and_conds])
+
+    def _clause_covers_all(clause: Sequence[tuple[ComparisonOp, tuple[int, int, int]]]) -> bool:
+        for op, target in clause:
+            if op == "==":
+                return False
+            if op == ">=" and not (lower >= target):
+                return False
+            if op == ">" and not (lower > target):
+                return False
+            if op == "<=" and not (upper_exclusive <= (target[0], target[1], target[2] + 1)):
+                return False
+            if op == "<" and not (upper_exclusive <= target):
+                return False
+        return True
+
+    def _clause_disjoint(clause: Sequence[tuple[ComparisonOp, tuple[int, int, int]]]) -> bool:
+        for op, target in clause:
+            if op == "==" and not (lower <= target < upper_exclusive):
+                return True
+            if op == ">=" and upper_exclusive <= target:
+                return True
+            if op == ">" and upper_exclusive <= (target[0], target[1], target[2] + 1):
+                return True
+            if op == "<=" and lower > target:
+                return True
+            if op == "<" and lower >= target:
+                return True
+        return False
+
+    if any(_clause_covers_all(group) for group in or_groups):
+        return (
+            VersionApplicability.AFFECTED,
+            f"Entire interval [{lower}, {upper_exclusive}) lies within affected range",
+        )
+    if all(_clause_disjoint(group) for group in or_groups):
+        return (
+            VersionApplicability.NOT_AFFECTED,
+            f"Interval [{lower}, {upper_exclusive}) is disjoint from affected range",
+        )
+    return (
+        VersionApplicability.UNKNOWN,
+        f"Interval [{lower}, {upper_exclusive}) partially overlaps affected range",
+    )
 
 
 def normalize_technology_fingerprint(name: str, version: str | None) -> tuple[str, str | None]:
@@ -268,7 +358,9 @@ def _calculate_provenance_independence(
 __all__ = [
     "_calculate_provenance_independence",
     "_parse_numeric_dot_tuple",
+    "evaluate_interval_subset_applicability",
     "evaluate_version_applicability",
     "normalize_technology_fingerprint",
+    "parse_bounded_semver_interval",
 ]
 

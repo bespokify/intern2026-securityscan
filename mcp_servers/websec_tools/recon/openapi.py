@@ -9,12 +9,12 @@ from typing import Any, Literal
 from urllib.parse import unquote
 
 import httpx
-import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from .._headers import validate_http_headers
+from .._http import safe_yaml_load_no_aliases
 from ..errors import ToolError, envelope
-from ..probes import _client_or_default, _fetch, _validate_target
+from ..probes import _client_or_default, _fetch_bounded, _validate_target
 
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 MAX_REF_DEPTH = 20
@@ -325,22 +325,20 @@ def parse_api_document(document: Any, *, source_url: str) -> ApiSpecResult:
         if len(document) > MAX_DOCUMENT_BYTES:
             raise ToolError("E_PARSE", "OpenAPI document exceeded the size limit")
         try:
-            document = json.loads(bytes(document).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            try:
-                document = yaml.safe_load(bytes(document).decode("utf-8"))
-            except (UnicodeDecodeError, yaml.YAMLError) as exc:
-                raise ToolError("E_PARSE", "OpenAPI document could not be parsed") from exc
+            text = bytes(document).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ToolError("E_PARSE", "OpenAPI document could not be parsed") from exc
+        try:
+            document = json.loads(text)
+        except json.JSONDecodeError:
+            document = safe_yaml_load_no_aliases(text)
     elif isinstance(document, str):
         if len(document.encode("utf-8")) > MAX_DOCUMENT_BYTES:
             raise ToolError("E_PARSE", "OpenAPI document exceeded the size limit")
         try:
             document = json.loads(document)
         except json.JSONDecodeError:
-            try:
-                document = yaml.safe_load(document)
-            except yaml.YAMLError as exc:
-                raise ToolError("E_PARSE", "OpenAPI document could not be parsed") from exc
+            document = safe_yaml_load_no_aliases(document)
     if not isinstance(document, Mapping):
         raise ToolError("E_PARSE", "OpenAPI root must be an object")
     _reject_external_refs(document)
@@ -451,25 +449,34 @@ async def parse_api_spec(
     validated_headers = validate_http_headers(headers, label="request headers")
     http, owned = _client_or_default(client)
     try:
-        response, _redirects = await _fetch(http, target, headers=validated_headers)
-        if response.status_code < 200 or response.status_code >= 300:
+        status_code, _http_ver, final_url, resp_headers, content, body_truncated, _redirects = (
+            await _fetch_bounded(
+                http,
+                target,
+                headers=validated_headers,
+                max_bytes=MAX_DOCUMENT_BYTES,
+            )
+        )
+        if status_code < 200 or status_code >= 300:
             # A 4xx is definitive - there is no spec at this URL, and fetching
             # it again returns the same 404. Only a 5xx is worth a retry, so
             # the client error is a non-retryable E_INVALID_TARGET rather than
             # the retryable E_HTTP: without this the agent's spec guesses were
             # each tried three times over.
-            if 400 <= response.status_code < 500:
+            if 400 <= status_code < 500:
                 raise ToolError(
                     "E_INVALID_TARGET",
-                    f"no OpenAPI document at this URL (HTTP {response.status_code})",
+                    f"no OpenAPI document at this URL (HTTP {status_code})",
                 )
-            raise ToolError("E_HTTP", f"OpenAPI fetch returned HTTP {response.status_code}")
-        result = parse_api_document(response.content, source_url=str(response.url))
+            raise ToolError("E_HTTP", f"OpenAPI fetch returned HTTP {status_code}")
+        if body_truncated:
+            raise ToolError("E_PARSE", "OpenAPI document exceeded the size limit")
+        result = parse_api_document(content, source_url=final_url)
         result.artifact_manifests = [{
-            "artifact_ref": f"openapi-document-{hashlib.sha256(response.content).hexdigest()[:16]}",
+            "artifact_ref": f"openapi-document-{hashlib.sha256(content).hexdigest()[:16]}",
             "artifact_type": "TOOL_RAW_OUTPUT",
-            "content": response.content.decode("utf-8", errors="replace"),
-            "media_type": response.headers.get("content-type", "application/octet-stream"),
+            "content": content.decode("utf-8", errors="replace"),
+            "media_type": resp_headers.get("content-type", "application/octet-stream"),
             "redaction_applied": False,
         }]
     finally:

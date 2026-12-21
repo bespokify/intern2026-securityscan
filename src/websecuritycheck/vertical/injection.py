@@ -43,6 +43,7 @@ from ..pipeline import (
     collect_m1_with_diagnostics,
     run_module2,
 )
+from ..results.render_injection_html import render_injection_pdf, write_injection_report
 from ..tactic_planning.stage_a import FileTacticRegistry, RecordedWstgAdapter
 from ..tactic_planning.stage_b import (
     FakePlanner,
@@ -142,8 +143,7 @@ class InjectionReport:
         return [f for f in self.findings if f.verdict == "CONFIRMED"]
 
     def render_html(self, path: str | Path, *, title: str | None = None) -> str:
-        """Render the HTML report (reuses ``examples/lab_report.py``)."""
-        write_report = _load_renderer()
+        """Render a self-contained, CSP-protected HTML report."""
         now = datetime.now()
         generated = (
             now.strftime("%b ")
@@ -151,7 +151,7 @@ class InjectionReport:
             + now.strftime(", %Y · ")
             + now.strftime("%I:%M %p").lstrip("0")
         )
-        self._html = write_report(
+        self._html = write_injection_report(
             Path(path),
             self._raw_findings,
             pending=self._raw_pending,
@@ -163,31 +163,11 @@ class InjectionReport:
         return self._html
 
     def render_pdf(self, path: str | Path) -> bool:
-        """Render a PDF via headless Chromium (reuses ``examples``)."""
-        _, render_pdf = _load_renderer(with_pdf=True)
+        """Render a PDF via headless Chromium with JavaScript disabled."""
         if self._html is None:
-            # Need HTML first; render to a sibling temp path.
             with tempfile.TemporaryDirectory() as tmp:
                 self.render_html(Path(tmp) / "report.html")
-        return asyncio.run(render_pdf(self._html, Path(path)))
-
-
-def _load_renderer(*, with_pdf: bool = False):
-    """Lazy import of the (transitional) examples renderer."""
-    import sys
-
-    repo_root = Path(__file__).resolve().parents[3]
-    ex = str(repo_root / "examples")
-    if ex not in sys.path:
-        sys.path.insert(0, ex)
-    try:
-        from lab_report import render_pdf, write_report  # type: ignore
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError(
-            "HTML/PDF rendering needs examples/lab_report.py (source checkout). "
-            "Milestone 3 moves it into websecuritycheck.results."
-        ) from exc
-    return (write_report, render_pdf) if with_pdf else write_report
+        return asyncio.run(render_injection_pdf(self._html or "", Path(path)))
 
 
 # --------------------------------------------------------------------------- #

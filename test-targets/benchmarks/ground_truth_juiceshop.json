@@ -2,12 +2,15 @@
   "schema": "websecuritycheck.a05_benchmark_ground_truth.v1",
   "target": "juiceshop",
   "display_name": "OWASP Juice Shop",
+  "pinned_image_tag": "bkimminich/juice-shop:v17.1.1",
+  "pinned_source_ref": "v17.1.1",
   "default_port": 3000,
   "stack": "js-ts",
   "health_path": "/rest/admin/application-version",
   "whitebox_expected": [
     {
       "id": "JS-WB-01",
+      "source_ref": "routes/search.ts:GET /rest/products/search; models/product.ts raw Sequelize search query",
       "method": "GET",
       "path_contains": "/rest/products/search",
       "injection_subtype": "SQL_INJECTION",
@@ -15,6 +18,7 @@
     },
     {
       "id": "JS-WB-02",
+      "source_ref": "routes/login.ts:POST /rest/user/login; models/user.ts raw authentication query",
       "method": "POST",
       "path_contains": "/rest/user/login",
       "injection_subtype": "SQL_INJECTION",
@@ -22,6 +26,7 @@
     },
     {
       "id": "JS-WB-03",
+      "source_ref": "routes/product.ts:PATCH /rest/products/reviews; MarsDB review update handler",
       "method": "PATCH",
       "path_contains": "/rest/products/reviews",
       "injection_subtype": "NOSQL_INJECTION",
@@ -29,13 +34,15 @@
     },
     {
       "id": "JS-WB-04",
-      "method": "POST",
+      "source_ref": "routes/order.ts:GET /rest/track-order; MarsDB $where handler",
+      "method": "GET",
       "path_contains": "/rest/track-order",
       "injection_subtype": "NOSQL_INJECTION",
       "notes": "MarsDB $where JavaScript expression injection"
     },
     {
       "id": "JS-WB-05",
+      "source_ref": "routes/profile.ts:POST /profile; Pug compilation of username",
       "method": "POST",
       "path_contains": "/profile",
       "injection_subtype": "SSTI",
@@ -43,15 +50,49 @@
     },
     {
       "id": "JS-WB-06",
+      "source_ref": "routes/b2bOrder.ts:POST /b2b/v2/orders; vm2 execution of orderLinesData",
       "method": "POST",
       "path_contains": "/b2b/v2/orders",
       "injection_subtype": "CODE_INJECTION",
       "notes": "vm2/eval execution on orderLinesData"
+    },
+    {
+      "id": "JS-WB-07",
+      "source_ref": "routes/product.ts:GET /rest/products/{id}/reviews; MarsDB review lookup",
+      "method": "GET",
+      "path_contains": "/rest/products/{id}/reviews",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB review lookup using unvalidated product id"
+    },
+    {
+      "id": "JS-WB-08",
+      "source_ref": "routes/order.ts:PUT /rest/order-history/{id}/delivery-status; MarsDB update",
+      "method": "PUT",
+      "path_contains": "/rest/order-history/{id}/delivery-status",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB update query on delivery-status route id"
+    },
+    {
+      "id": "JS-WB-09",
+      "source_ref": "routes/profile.ts:POST /profile/image/url; imageUrl update handler",
+      "method": "POST",
+      "path_contains": "/profile/image/url",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB update with untrusted imageUrl field"
+    },
+    {
+      "id": "JS-WB-10",
+      "source_ref": "routes/membership.ts:POST /rest/deluxe-membership; membership query handler",
+      "method": "POST",
+      "path_contains": "/rest/deluxe-membership",
+      "injection_subtype": "NOSQL_INJECTION",
+      "notes": "MarsDB query on deluxe membership upgrade flow"
     }
   ],
   "blackbox_expected": [
     {
       "id": "JS-BB-01",
+      "source_ref": "routes/search.ts:GET /rest/products/search; q parameter",
       "method": "GET",
       "path_contains": "/rest/products/search",
       "vulnerability_category": "SQL_INJECTION",
@@ -59,6 +100,7 @@
     },
     {
       "id": "JS-BB-02",
+      "source_ref": "routes/login.ts:POST /rest/user/login; email parameter",
       "method": "POST",
       "path_contains": "/rest/user/login",
       "vulnerability_category": "SQL_INJECTION",
@@ -74,15 +116,23 @@
   "negative_controls": [
     {
       "method": "GET",
-      "path": "/rest/admin/application-version"
+      "path": "/rest/admin/application-version",
+      "tier": "trivial"
     },
     {
       "method": "GET",
-      "path": "/assets/public/favicon_js.ico"
+      "path": "/assets/public/favicon_js.ico",
+      "tier": "trivial"
     },
     {
       "method": "GET",
-      "path": "/rest/languages"
+      "path": "/rest/languages",
+      "tier": "hard"
+    },
+    {
+      "method": "GET",
+      "path": "/api/Quantitys",
+      "tier": "hard"
     }
   ]
 }

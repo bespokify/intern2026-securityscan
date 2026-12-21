@@ -18,6 +18,8 @@ MAX_READ_LINES = 400
 MAX_READ_CHARS = 64 * 1024
 MAX_QUERY_LENGTH = 256
 MAX_SEARCH_MATCHES = 200
+MAX_SEARCH_FILES = 500
+MAX_SEARCH_TOTAL_BYTES = 16 * 1024 * 1024
 MAX_SNIPPET_CHARS = 500
 
 IGNORED_DIRS = frozenset(
@@ -109,6 +111,16 @@ def _validate_root(target: str) -> Path:
     return root
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(callable(is_junction) and is_junction())
+    except OSError:
+        return True
+
+
 def _resolve_relative(root: Path, value: str, *, reject_symlink: bool = False) -> Path:
     if (
         not isinstance(value, str)
@@ -123,10 +135,14 @@ def _resolve_relative(root: Path, value: str, *, reject_symlink: bool = False) -
     raw_path = root / candidate
     if reject_symlink:
         try:
-            if raw_path.is_symlink() or any(
-                parent.is_symlink() for parent in raw_path.parents if parent != root
-            ):
+            if _is_symlink_or_junction(raw_path):
                 raise _invalid("E_UNSUPPORTED_INPUT", "symlinked source is not supported")
+            if candidate.parts:
+                for parent in raw_path.parents:
+                    if parent == root:
+                        break
+                    if _is_symlink_or_junction(parent):
+                        raise _invalid("E_UNSUPPORTED_INPUT", "symlinked source is not supported")
         except OSError:
             raise _invalid("E_INVALID_ARGUMENT", "path is invalid") from None
     try:
@@ -155,34 +171,38 @@ def is_exposure_safe(path: Path) -> bool:
 
 
 def is_analyzer_safe(path: Path) -> bool:
-    return path.is_file() and not path.is_symlink()
+    return path.is_file() and not _is_symlink_or_junction(path)
 
 
 def _iter_files(root: Path, start: Path, *, exposure: bool, max_files: int | None = None):
     count = 0
-
-    def walk(directory: Path):
-        nonlocal count
-        try:
-            entries = sorted(directory.iterdir(), key=lambda item: item.name.casefold())
-        except OSError:
-            return
-        for item in entries:
-            if item.is_symlink():
+    for dirpath, dirnames, filenames in os.walk(start, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames, key=str.casefold):
+            if dname in IGNORED_DIRS:
                 continue
-            if item.is_dir():
-                if item.name in IGNORED_DIRS:
-                    continue
-                yield from walk(item)
-            elif item.is_file():
-                if exposure and not is_exposure_safe(item):
-                    continue
-                if max_files is not None and count >= max_files:
-                    return
-                count += 1
-                yield item
+            dir_candidate = current_dir / dname
+            if _is_symlink_or_junction(dir_candidate):
+                continue
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
 
-    yield from walk(start)
+        for fname in sorted(filenames, key=str.casefold):
+            item = current_dir / fname
+            if _is_symlink_or_junction(item):
+                continue
+            try:
+                if not item.is_file():
+                    continue
+            except OSError:
+                continue
+            if exposure and not is_exposure_safe(item):
+                continue
+            if max_files is not None and count >= max_files:
+                return
+            count += 1
+            yield item
 
 
 def _read_text(path: Path) -> str:
@@ -218,18 +238,52 @@ def _tree(root: Path, path: str, max_depth: int) -> tuple[dict[str, Any], bool]:
     manifests: list[str] = []
     truncated = False
     candidates: list[Path] = []
-    for item in _iter_files(root, start, exposure=True):
-        if _depth(root, item) - _depth(root, start) > max_depth:
-            truncated = True
-            continue
-        if len(candidates) >= MAX_TREE_FILES:
-            truncated = True
+    for dirpath, dirnames, filenames in os.walk(start, topdown=True, followlinks=False):
+        current_dir = Path(dirpath)
+        rel_dir = current_dir.relative_to(start)
+        rel_depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
+
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames, key=str.casefold):
+            if dname in IGNORED_DIRS:
+                continue
+            dir_candidate = current_dir / dname
+            if _is_symlink_or_junction(dir_candidate):
+                continue
+            kept_dirs.append(dname)
+        if rel_depth >= max_depth - 1:
+            if kept_dirs:
+                truncated = True
+            dirnames[:] = []
+        else:
+            dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames, key=str.casefold):
+            item = current_dir / fname
+            if _is_symlink_or_junction(item):
+                continue
+            try:
+                if not item.is_file():
+                    continue
+            except OSError:
+                continue
+            if not is_exposure_safe(item):
+                continue
+            if len(candidates) >= MAX_TREE_FILES:
+                truncated = True
+                dirnames[:] = []
+                break
+            candidates.append(item)
+        if truncated and len(candidates) >= MAX_TREE_FILES:
             break
-        candidates.append(item)
     for item in candidates:
+        try:
+            size_bytes = item.stat().st_size
+        except OSError:
+            continue
         rel = relative_path(root, item)
         language = LANGUAGES.get(item.suffix.lower())
-        files.append(SourceFileEntry(path=rel, size_bytes=item.stat().st_size, language=language))
+        files.append(SourceFileEntry(path=rel, size_bytes=size_bytes, language=language))
         if language:
             languages[language] = languages.get(language, 0) + 1
         if item.name in MANIFEST_NAMES:
@@ -297,13 +351,25 @@ def _search(root: Path, query: str, path: str, case_sensitive: bool) -> tuple[di
     needle = query if case_sensitive else query.casefold()
     matches: list[SourceMatch] = []
     files_searched = 0
+    total_bytes_read = 0
     truncated = False
     for item in _iter_files(root, start, exposure=True):
+        if files_searched >= MAX_SEARCH_FILES or total_bytes_read >= MAX_SEARCH_TOTAL_BYTES:
+            truncated = True
+            break
+        try:
+            file_size = item.stat().st_size
+        except OSError:
+            continue
+        if total_bytes_read + file_size > MAX_SEARCH_TOTAL_BYTES:
+            truncated = True
+            break
         try:
             text = _read_text(item)
         except ToolError:
             continue
         files_searched += 1
+        total_bytes_read += file_size
         for line_no, line in enumerate(text.splitlines(), 1):
             haystack = line if case_sensitive else line.casefold()
             offset = haystack.find(needle)

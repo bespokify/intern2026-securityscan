@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from websecuritycheck.domain.analysis_models import SinkKind
@@ -24,15 +26,31 @@ class _JsDefEntry:
     is_param: bool = False
 
 
+@lru_cache(maxsize=2)
+def get_ts_parser(is_ts: bool) -> Any:
+    """Return a cached Tree-sitter `Parser` for JavaScript (`False`) or TypeScript (`True`)."""
+    import tree_sitter_javascript as tsjs
+    import tree_sitter_typescript as tsts
+    from tree_sitter import Language, Parser
+
+    lang_fn = tsts.language_typescript() if is_ts else tsjs.language()
+    return Parser(Language(lang_fn))
+
+
+def iter_ts_nodes(root: Any) -> Iterator[Any]:
+    """Yield all named Tree-sitter nodes in iterative pre-order."""
+    stack = [root]
+    while stack:
+        curr = stack.pop()
+        yield curr
+        stack.extend(reversed(curr.named_children))
+
+
 def _js_parse(content_bytes: bytes, is_ts: bool) -> Any | None:
     try:
-        import tree_sitter_javascript as tsjs
-        import tree_sitter_typescript as tsts
-        from tree_sitter import Language, Parser
+        parser = get_ts_parser(is_ts)
     except ImportError:
         return None
-    lang_fn = tsts.language_typescript() if is_ts else tsjs.language()
-    parser = Parser(Language(lang_fn))
     return parser.parse(content_bytes)
 
 
@@ -68,20 +86,28 @@ def _js_unwrap_parens_only(node: Any) -> Any:
     return curr
 
 
-def _js_string_literal(node: Any, content_bytes: bytes) -> str | None:
-    if node is None:
+def ts_string_literal(node: Any, source_bytes: bytes) -> str | None:
+    """Return string value for a static JS/TS string or template literal (no `${...}`)."""
+    unwrapped = _js_unwrap_parens(node)
+    if unwrapped is None:
         return None
-    if node.type == "string":
-        raw = _js_text(node, content_bytes)
+    if unwrapped.type == "string":
+        raw = _js_text(unwrapped, source_bytes)
         if len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]:
             return raw[1:-1]
-        return raw.strip("\"'")
-    if node.type == "template_string":
-        has_sub = any(c.type == "template_substitution" for c in node.named_children)
-        if has_sub:
+        return None
+    if unwrapped.type == "template_string":
+        if any(c.type == "template_substitution" for c in unwrapped.named_children):
             return None
-        return _js_text(node, content_bytes)[1:-1]
+        raw = _js_text(unwrapped, source_bytes)
+        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
+            return raw[1:-1]
+        return None
     return None
+
+
+def _js_string_literal(node: Any, content_bytes: bytes) -> str | None:
+    return ts_string_literal(node, content_bytes)
 
 
 def _js_is_static_expr(node: Any) -> bool:
@@ -595,5 +621,8 @@ __all__ = [
     "_js_string_literal",
     "_js_text",
     "_js_unwrap_parens",
+    "get_ts_parser",
+    "iter_ts_nodes",
+    "ts_string_literal",
 ]
 

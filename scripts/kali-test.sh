@@ -114,9 +114,58 @@ case "$cmd" in
     RUN_LIVE_M3=1 "$PYTHON_BIN" -m pytest tests/test_validation/test_live_m3_sqli.py -v -s "$@"
     ;;
 
+  m3-compare-risk)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    pg_auth="${PYGOAT_AUTH_CONFIG:-.websec/auth/pygoat-auth.yaml}"
+    dv_auth="${DVNA_AUTH_CONFIG:-.websec/auth/dvna-auth.yaml}"
+    m3_args=(--host "$host" --targets juiceshop,pygoat,dvna --compare-risk)
+    [ -f "$pg_auth" ] && m3_args+=(--auth-config "pygoat=$pg_auth")
+    [ -f "$dv_auth" ] && m3_args+=(--auth-config "dvna=$dv_auth")
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_m3_benchmarks.py" "${m3_args[@]}" "$@"
+    "$0" milestone-report
+    ;;
+
+  cve-bench)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    cb_args=(--host "$host" --live-nuclei)
+    [ "${WEBSEC_LIVE_OSV:-0}" = "1" ] && cb_args+=(--live-osv)
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_cve_nuclei_benchmarks.py" "${cb_args[@]}" "$@"
+    "$0" milestone-report
+    ;;
+
   milestone-report)
     cd "$REPO_ROOT"
     "$PYTHON_BIN" "$REPO_ROOT/scripts/generate_a05_milestone_report.py" "$@"
+    ;;
+
+  benchmark-all)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    src_root="${BENCHMARK_SOURCES_DIR:-$REPO_ROOT/../benchmark-sources}"
+    pg_auth="${PYGOAT_AUTH_CONFIG:-/tmp/pygoat-auth.yaml}"
+    dv_auth="${DVNA_AUTH_CONFIG:-/tmp/dvna-auth.yaml}"
+
+    "$0" benchmark juiceshop --mode both --host "$host" --source-dir "$src_root/juice-shop"
+    pg_args=(--mode both --host "$host" --source-dir "$src_root/pygoat")
+    [ -f "$pg_auth" ] && pg_args+=(--auth-config "$pg_auth")
+    "$0" benchmark pygoat "${pg_args[@]}"
+
+    dv_args=(--mode both --host "$host" --source-dir "$src_root/dvna")
+    [ -f "$dv_auth" ] && dv_args+=(--auth-config "$dv_auth")
+    "$0" benchmark dvna "${dv_args[@]}"
+
+    m3_args=(--host "$host" --targets juiceshop,pygoat,dvna)
+    [ -f "$pg_auth" ] && m3_args+=(--auth-config "pygoat=$pg_auth")
+    [ -f "$dv_auth" ] && m3_args+=(--auth-config "dvna=$dv_auth")
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_m3_benchmarks.py" "${m3_args[@]}"
+
+    if [ -n "${TIER3_REPOS:-}" ]; then
+      # shellcheck disable=SC2086
+      "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_tier3_clean_repos.py" --repos $TIER3_REPOS
+    fi
+    "$0" milestone-report
     ;;
 
   all)

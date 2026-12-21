@@ -83,6 +83,7 @@ class RiskProfile(StrEnum):
     """Permitted execution risk profile."""
 
     LOW = "LOW"
+    MEDIUM = "MEDIUM"
 
 
 class HttpRequestCapabilityInput(StrictModel):

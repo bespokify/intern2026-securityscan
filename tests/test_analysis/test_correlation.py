@@ -1292,3 +1292,63 @@ def test_source_code_seeded_endpoint_and_input_apply_medium_cap_and_rationale() 
     assert "SOURCE_CODE_SEEDED_CAP" not in rec_m.rationale
 
 
+def test_resolve_handler_bindings_allows_multi_method_django_view_and_rejects_distinct_paths():
+    """Single multi-method handler (e.g. Django GET+POST view) must not be dropped as ambiguous."""
+    from websecuritycheck.analysis.correlation.models import RouteHandlerBinding
+    from websecuritycheck.analysis.correlation.stage_sinks import _resolve_handler_bindings
+
+    b_get = RouteHandlerBinding(
+        endpoint_id="EP-001",
+        method="GET",
+        path="/sql_lab",
+        file_path="introduction/views.py",
+        start_line=10,
+        end_line=40,
+        evidence_ref=EvidenceId("EVD-001"),
+        execution_ref="EXEC-001",
+        source_revision="rev-1",
+    )
+    b_post = RouteHandlerBinding(
+        endpoint_id="EP-002",
+        method="POST",
+        path="/sql_lab/",
+        file_path="introduction/views.py",
+        start_line=10,
+        end_line=40,
+        evidence_ref=EvidenceId("EVD-002"),
+        execution_ref="EXEC-001",
+        source_revision="rev-1",
+    )
+    b_other_path = RouteHandlerBinding(
+        endpoint_id="EP-003",
+        method="POST",
+        path="/other_lab",
+        file_path="introduction/views.py",
+        start_line=10,
+        end_line=40,
+        evidence_ref=EvidenceId("EVD-003"),
+        execution_ref="EXEC-001",
+        source_revision="rev-1",
+    )
+
+    # FORM accessor narrows multi-method handler directly to POST.
+    resolved_post = _resolve_handler_bindings(
+        [b_get, b_post], accessor_locations=(InputLocation.FORM,)
+    )
+    assert [b.endpoint_id for b in resolved_post] == ["EP-002"]
+
+    # QUERY accessor narrows multi-method handler directly to GET.
+    resolved_get = _resolve_handler_bindings(
+        [b_get, b_post], accessor_locations=(InputLocation.QUERY,)
+    )
+    assert [b.endpoint_id for b in resolved_get] == ["EP-001"]
+
+    # Without accessor hint, both bindings of the same handler are preserved.
+    resolved_both = _resolve_handler_bindings([b_get, b_post])
+    assert [b.endpoint_id for b in resolved_both] == ["EP-001", "EP-002"]
+
+    # Distinct paths sharing a span remain genuinely ambiguous.
+    assert _resolve_handler_bindings([b_post, b_other_path]) == []
+
+
+

@@ -1,6 +1,8 @@
+# Pinned real-world benchmark containers (no :latest tags for 100% reproducibility).
+# Override tags only via environment variables if testing a specific release.
 services:
   juiceshop:
-    image: bkimminich/juice-shop:latest
+    image: bkimminich/juice-shop:${JUICESHOP_IMAGE_TAG:-v17.1.1}
     container_name: a05-bench-juiceshop
     profiles: ["juiceshop"]
     ports:
@@ -8,7 +10,7 @@ services:
     restart: unless-stopped
 
   pygoat:
-    image: pygoat/pygoat:latest
+    image: pygoat/pygoat:${PYGOAT_IMAGE_TAG:-v2.0.1}
     container_name: a05-bench-pygoat
     profiles: ["pygoat"]
     ports:
@@ -16,7 +18,7 @@ services:
     restart: unless-stopped
 
   dvna-mysql:
-    image: mysql:5.7
+    image: mysql:5.7.44
     container_name: a05-bench-dvna-mysql
     profiles: ["dvna"]
     environment:
@@ -27,7 +29,7 @@ services:
     restart: unless-stopped
 
   dvna:
-    image: appsecco/dvna:latest
+    image: appsecco/dvna:${DVNA_IMAGE_TAG:-sqlite}
     container_name: a05-bench-dvna
     profiles: ["dvna"]
     depends_on:
@@ -40,4 +42,12 @@ services:
       MYSQL_DATABASE: dvna
     ports:
       - "0.0.0.0:9090:9090"
+    restart: unless-stopped
+
+  cve-geoserver:
+    image: vulhub/geoserver:${GEOSERVER_IMAGE_TAG:-2.23.2}
+    container_name: a05-bench-cve-geoserver
+    profiles: ["cve-bench"]
+    ports:
+      - "0.0.0.0:8085:8080"
     restart: unless-stopped

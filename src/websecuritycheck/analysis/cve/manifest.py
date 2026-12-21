@@ -4,14 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-import tomllib
-from collections.abc import Mapping, Set
+from collections.abc import Set
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
-
-from pydantic import Field
 
 from websecuritycheck.domain import (
     ArtifactType,
@@ -26,15 +21,41 @@ from websecuritycheck.identity import stable_hash
 from websecuritycheck.recon.evidence import RecordIdAllocator
 
 from ..opengrep_adapter import resolve_source_snapshot, validate_source_analysis_scope
+from ..repo_fs import (
+    has_symlink_or_junction_component,
+    is_symlink_or_junction,
+    read_repo_bytes_safe,
+)
+from .manifest_parsers import (
+    ManifestDependency as ManifestDependency,
+)
+from .manifest_parsers import (
+    _parse_package_json as _parse_package_json,
+)
+from .manifest_parsers import (
+    _parse_package_lock as _parse_package_lock,
+)
+from .manifest_parsers import (
+    _parse_pipfile_lock as _parse_pipfile_lock,
+)
+from .manifest_parsers import (
+    _parse_poetry_lock as _parse_poetry_lock,
+)
+from .manifest_parsers import (
+    _parse_pyproject_toml as _parse_pyproject_toml,
+)
+from .manifest_parsers import (
+    _parse_python_requirement_spec as _parse_python_requirement_spec,
+)
+from .manifest_parsers import (
+    _parse_requirements_txt as _parse_requirements_txt,
+)
+from .manifest_parsers import (
+    _parse_yarn_lock as _parse_yarn_lock,
+)
+from .version_matcher import parse_bounded_semver_interval
 
 _DEFAULT_MAX_MANIFEST_BYTES = 5_000_000
-_MAX_LOCKFILE_DEPTH = 32
-_MAX_LOCKFILE_ENTRIES = 50_000
-_EXACT_NPM_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
-_EXACT_PYPI_VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
-_PY_REQ_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]*\])?\s*(.*)$")
-_PY_EXACT_PIN_RE = re.compile(r"^={2,3}\s*([^\s,;#]+)$")
-
 _MANIFEST_PRODUCER_ID = "dependency_manifest_extractor"
 
 _KNOWN_FRAMEWORK_PACKAGES: frozenset[str] = frozenset(
@@ -65,16 +86,6 @@ _KNOWN_FRAMEWORK_PACKAGES: frozenset[str] = frozenset(
 )
 
 
-class ManifestDependency(StrictModel):
-    """Normalized dependency entry extracted from a repository manifest."""
-
-    ecosystem: Literal["npm", "PyPI"]
-    package_name: str = Field(min_length=1)
-    version: str | None = None
-    is_exact_version: bool
-    manifest_file: str = Field(min_length=1)
-
-
 class ManifestExtractionResult(StrictModel):
     """Fail-closed extraction output for repository dependency manifests."""
 
@@ -99,21 +110,20 @@ def _read_safe_manifest(
     *,
     max_bytes: int,
 ) -> tuple[str | None, str | None]:
-    """Read a manifest file inside root with symlink, containment, and size guards.
+    """Read a manifest file inside root with symlink, junction, containment, and size guards.
 
     Returns (text, warning). If the file does not exist, returns (None, None).
     """
     candidate = root / filename
     try:
-        if candidate.is_symlink():
+        if is_symlink_or_junction(candidate):
             return None, f"Skipped symlinked manifest file: {filename}"
+        if candidate.parent != root and has_symlink_or_junction_component(
+            candidate.parent, stop_at=root
+        ):
+            return None, f"Skipped manifest file with symlinked parent: {filename}"
         if not candidate.exists():
             return None, None
-        for parent in candidate.parents:
-            if parent.is_symlink():
-                return None, f"Skipped manifest file with symlinked parent: {filename}"
-            if parent == root:
-                break
         resolved = candidate.resolve(strict=True)
         resolved.relative_to(root)
         if not resolved.is_file():
@@ -124,204 +134,12 @@ def _read_safe_manifest(
                 None,
                 f"Skipped oversized manifest file {filename} ({size} bytes > {max_bytes} bytes)",
             )
-        return resolved.read_text(encoding="utf-8"), None
+        raw = read_repo_bytes_safe(root, filename, max_bytes=max_bytes, check_exposure=True)
+        if raw is None:
+            return None, f"Failed to read manifest file {filename}"
+        return raw.decode("utf-8"), None
     except (OSError, RuntimeError, UnicodeDecodeError, ValueError) as exc:
         return None, f"Failed to read manifest file {filename}: {exc}"
-
-
-def _parse_package_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
-    deps: list[ManifestDependency] = []
-    warnings: list[str] = []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"Corrupt JSON in package-lock.json: {exc}")
-        return deps, warnings
-
-    if not isinstance(data, dict):
-        warnings.append("Invalid package-lock.json: top-level JSON value must be an object")
-        return deps, warnings
-
-    packages = data.get("packages")
-    if isinstance(packages, Mapping):
-        count = 0
-        for pkg_path, meta in packages.items():
-            if count >= _MAX_LOCKFILE_ENTRIES:
-                warnings.append("package-lock.json packages truncated at safety limit")
-                break
-            if not isinstance(pkg_path, str) or not pkg_path or not isinstance(meta, Mapping):
-                continue
-            if "node_modules/" not in pkg_path:
-                continue
-            pkg_name = pkg_path.rsplit("node_modules/", 1)[-1].strip()
-            raw_ver = meta.get("version")
-            if not pkg_name or not isinstance(raw_ver, str):
-                continue
-            ver = raw_ver.strip()
-            is_exact = bool(_EXACT_NPM_VERSION_RE.fullmatch(ver))
-            deps.append(
-                ManifestDependency(
-                    ecosystem="npm",
-                    package_name=pkg_name,
-                    version=ver if ver else None,
-                    is_exact_version=is_exact,
-                    manifest_file="package-lock.json",
-                )
-            )
-            count += 1
-
-    # Also support lockfile v1 nested "dependencies" when "packages" is absent or empty
-    if not deps and isinstance(data.get("dependencies"), Mapping):
-        stack: list[tuple[Mapping[str, Any], int]] = [(data["dependencies"], 0)]
-        count = 0
-        while stack:
-            current_map, depth = stack.pop()
-            if depth > _MAX_LOCKFILE_DEPTH:
-                warnings.append("package-lock.json dependency nesting exceeded depth limit")
-                continue
-            for pkg_name, meta in current_map.items():
-                if count >= _MAX_LOCKFILE_ENTRIES:
-                    warnings.append("package-lock.json dependencies truncated at safety limit")
-                    stack.clear()
-                    break
-                if not isinstance(pkg_name, str) or not pkg_name.strip():
-                    continue
-                if not isinstance(meta, Mapping):
-                    continue
-                raw_ver = meta.get("version")
-                if isinstance(raw_ver, str) and raw_ver.strip():
-                    ver = raw_ver.strip()
-                    is_exact = bool(_EXACT_NPM_VERSION_RE.fullmatch(ver))
-                    deps.append(
-                        ManifestDependency(
-                            ecosystem="npm",
-                            package_name=pkg_name.strip(),
-                            version=ver,
-                            is_exact_version=is_exact,
-                            manifest_file="package-lock.json",
-                        )
-                    )
-                    count += 1
-                nested = meta.get("dependencies")
-                if isinstance(nested, Mapping):
-                    stack.append((nested, depth + 1))
-
-    return deps, warnings
-
-
-def _parse_package_json(text: str) -> tuple[list[ManifestDependency], list[str]]:
-    deps: list[ManifestDependency] = []
-    warnings: list[str] = []
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        warnings.append(f"Corrupt JSON in package.json: {exc}")
-        return deps, warnings
-
-    if not isinstance(data, dict):
-        warnings.append("Invalid package.json: top-level JSON value must be an object")
-        return deps, warnings
-
-    for section in ("dependencies", "optionalDependencies"):
-        sec_map = data.get(section)
-        if not isinstance(sec_map, Mapping):
-            continue
-        for pkg_name, raw_spec in sec_map.items():
-            if not isinstance(pkg_name, str) or not pkg_name.strip():
-                continue
-            spec = raw_spec.strip() if isinstance(raw_spec, str) else ""
-            is_exact = bool(_EXACT_NPM_VERSION_RE.fullmatch(spec))
-            deps.append(
-                ManifestDependency(
-                    ecosystem="npm",
-                    package_name=pkg_name.strip(),
-                    version=spec if spec else None,
-                    is_exact_version=is_exact,
-                    manifest_file="package.json",
-                )
-            )
-    return deps, warnings
-
-
-def _parse_python_requirement_spec(
-    raw_spec: str,
-    *,
-    manifest_file: str,
-) -> ManifestDependency | None:
-    line = raw_spec.split("#", 1)[0].strip()
-    if not line:
-        return None
-    if line.startswith(("-", "http://", "https://", "git+", "file:")):
-        return None
-    # Strip PEP 508 environment markers (e.g. "; python_version >= '3.8'")
-    req_part = line.split(";", 1)[0].strip()
-    if not req_part or "@" in req_part:
-        return None
-
-    m = _PY_REQ_RE.fullmatch(req_part)
-    if not m:
-        return None
-    pkg_name = m.group(1).strip()
-    version_spec = m.group(2).strip()
-    if not version_spec:
-        return ManifestDependency(
-            ecosystem="PyPI",
-            package_name=pkg_name,
-            version=None,
-            is_exact_version=False,
-            manifest_file=manifest_file,
-        )
-
-    m_exact = _PY_EXACT_PIN_RE.fullmatch(version_spec)
-    if m_exact:
-        ver = m_exact.group(1).strip()
-        if _EXACT_PYPI_VERSION_RE.fullmatch(ver):
-            return ManifestDependency(
-                ecosystem="PyPI",
-                package_name=pkg_name,
-                version=ver,
-                is_exact_version=True,
-                manifest_file=manifest_file,
-            )
-
-    return ManifestDependency(
-        ecosystem="PyPI",
-        package_name=pkg_name,
-        version=version_spec,
-        is_exact_version=False,
-        manifest_file=manifest_file,
-    )
-
-
-def _parse_requirements_txt(text: str) -> tuple[list[ManifestDependency], list[str]]:
-    deps: list[ManifestDependency] = []
-    for raw_line in text.splitlines():
-        dep = _parse_python_requirement_spec(raw_line, manifest_file="requirements.txt")
-        if dep is not None:
-            deps.append(dep)
-    return deps, []
-
-
-def _parse_pyproject_toml(text: str) -> tuple[list[ManifestDependency], list[str]]:
-    deps: list[ManifestDependency] = []
-    warnings: list[str] = []
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        warnings.append(f"Corrupt TOML in pyproject.toml: {exc}")
-        return deps, warnings
-
-    project = data.get("project")
-    if isinstance(project, Mapping):
-        raw_deps = project.get("dependencies")
-        if isinstance(raw_deps, list):
-            for entry in raw_deps:
-                if not isinstance(entry, str):
-                    continue
-                dep = _parse_python_requirement_spec(entry, manifest_file="pyproject.toml")
-                if dep is not None:
-                    deps.append(dep)
-    return deps, warnings
 
 
 def extract_dependency_manifests(
@@ -332,6 +150,10 @@ def extract_dependency_manifests(
     """Parse npm and Python dependency manifests in repo_root fail-closed."""
     try:
         root_candidate = Path(repo_root)
+        if is_symlink_or_junction(root_candidate):
+            return ManifestExtractionResult(
+                limitations=(f"Repository root must not be a symlink or junction: {repo_root}",)
+            )
         if not root_candidate.exists() or not root_candidate.is_dir():
             return ManifestExtractionResult(
                 limitations=(f"Repository root does not exist or is not a directory: {repo_root}",)
@@ -348,7 +170,10 @@ def extract_dependency_manifests(
 
     parsers = (
         ("package-lock.json", _parse_package_lock),
+        ("yarn.lock", _parse_yarn_lock),
         ("package.json", _parse_package_json),
+        ("poetry.lock", _parse_poetry_lock),
+        ("Pipfile.lock", _parse_pipfile_lock),
         ("requirements.txt", _parse_requirements_txt),
         ("pyproject.toml", _parse_pyproject_toml),
     )
@@ -409,11 +234,17 @@ def seed_manifest_technologies(
     captured_at: datetime | None = None,
     existing_evidence_ids: Set[str] | None = None,
     max_bytes: int = _DEFAULT_MAX_MANIFEST_BYTES,
+    include_bounded_ranges: bool = False,
 ) -> ManifestTechSeedingResult:
     """Ground exact-version manifest dependencies as TechnologyRecords without mutating request."""
-    _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=True)
-    if refusal is not None:
-        return ManifestTechSeedingResult(seeded_request=request, limitations=(refusal,))
+    authorized_path, refusal = validate_source_analysis_scope(
+        request, require_existing_filesystem=True
+    )
+    if refusal is not None or not authorized_path:
+        return ManifestTechSeedingResult(
+            seeded_request=request,
+            limitations=(refusal or "MISSING_AUTHORIZED_PATH",),
+        )
 
     rules = request.target_model.scope_rules
     if rules is None or rules.testing_mode == TestingMode.BLACKBOX or not request.source_repo_path:
@@ -422,7 +253,7 @@ def seed_manifest_technologies(
             limitations=("BLACKBOX_OR_MISSING_SOURCE_REPO",),
         )
 
-    repo_root = Path(request.source_repo_path).resolve()
+    repo_root = Path(authorized_path)
     snapshot = resolve_source_snapshot(repo_root)
     if snapshot.error:
         return ManifestTechSeedingResult(
@@ -452,7 +283,11 @@ def seed_manifest_technologies(
     evidence_records: list[EvidenceArtifactRecord] = []
 
     for dep in extracted.dependencies:
-        if not dep.is_exact_version or not dep.version:
+        if not dep.version:
+            continue
+        if not dep.is_exact_version and not (
+            include_bounded_ranges and parse_bounded_semver_interval(dep.version) is not None
+        ):
             continue
         dedup_key = (dep.package_name.casefold().strip(), dep.version.casefold().strip())
         if dedup_key in existing_tech_keys:

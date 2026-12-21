@@ -9,10 +9,19 @@ from typing import Any
 
 import httpx
 
+from mcp_servers.websec_tools.errors import ToolError
+from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
 from websecuritycheck.policy.redaction import redact_text
 
-from ._policy import check_scope_and_policy
+from ._policy import (
+    check_scope_and_policy,
+    effective_http_timeout_seconds,
+    effective_max_capture_bytes,
+    merge_materialized_headers,
+    record_http_exchange_artifact,
+    stream_bounded_http_request,
+)
 from .models import (
     CapabilityExecutionStatus,
     DetectionStatus,
@@ -23,6 +32,7 @@ from .models import (
     UnauthAccessProof,
 )
 from .resolvers import InMemoryRequestMaterializer, RequestMaterializerProtocol
+from .verifier import verify_unauth_access_proofs
 
 _ALLOWED_METHODS = frozenset({"GET", "HEAD"})
 _LOGIN_OR_DENIED_RE = re.compile(
@@ -119,6 +129,10 @@ class UnauthAccessAdapter:
         self._materializer = materializer or InMemoryRequestMaterializer()
         self._transport = transport
 
+    @property
+    def materializer(self) -> RequestMaterializerProtocol:
+        return self._materializer
+
     async def execute(self, request: UnauthAccessCapabilityInput) -> UnauthAccessCapabilityOutput:
         method = request.method.upper().strip()
         if method not in _ALLOWED_METHODS:
@@ -133,6 +147,7 @@ class UnauthAccessAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("unauth_access_check",),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return UnauthAccessCapabilityOutput(
@@ -147,8 +162,11 @@ class UnauthAccessAdapter:
                 error_code="E_INVALID_ARGUMENT",
             )
 
+        effective_timeout = effective_http_timeout_seconds(request.timeout_seconds, self._policy)
+        max_capture_bytes = effective_max_capture_bytes(self._policy)
+
         client_kwargs: dict[str, Any] = {
-            "timeout": float(request.timeout_seconds),
+            "timeout": effective_timeout,
             "follow_redirects": False,
         }
         if self._transport is not None:
@@ -157,6 +175,26 @@ class UnauthAccessAdapter:
         requests_sent = 0
         last_status: int | None = None
         last_excerpt = ""
+        artifact_refs: list[str] = []
+
+        def _record(
+            req_headers: dict[str, str],
+            resp: httpx.Response,
+            truncated: bool,
+            stage: str,
+        ) -> None:
+            ref = record_http_exchange_artifact(
+                self._materializer,
+                prefix="unauth-exchange",
+                method=method,
+                url=request.target_url,
+                request_headers=req_headers,
+                response=resp,
+                truncated=truncated,
+                metadata={"stage": stage},
+            )
+            if ref not in artifact_refs:
+                artifact_refs.append(ref)
 
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:
@@ -175,22 +213,31 @@ class UnauthAccessAdapter:
                             detection_status=DetectionStatus.INCONCLUSIVE,
                             requests_sent=0,
                         )
-                    auth_headers = dict(mat_req.headers)
-                    if mat_req.cookies:
-                        auth_headers["Cookie"] = "; ".join(
-                            f"{k}={v}" for k, v in mat_req.cookies.items()
+                    try:
+                        auth_headers = merge_materialized_headers(mat_req)
+                    except ToolError as exc:
+                        return UnauthAccessCapabilityOutput(
+                            execution_status=CapabilityExecutionStatus.FAILED,
+                            detection_status=DetectionStatus.INCONCLUSIVE,
+                            error_code=exc.code,
                         )
-                    baseline = await client.request(
-                        method, request.target_url, headers=auth_headers
+                    baseline, base_trunc = await stream_bounded_http_request(
+                        client,
+                        method,
+                        request.target_url,
+                        max_bytes=max_capture_bytes,
+                        headers=auth_headers,
                     )
                     requests_sent += 1
                     last_status = baseline.status_code
                     last_excerpt = redact_text(baseline.text or "", max_chars=240)
+                    _record(auth_headers, baseline, base_trunc, "auth-baseline")
                     if baseline.status_code != 200:
                         return UnauthAccessCapabilityOutput(
                             execution_status=CapabilityExecutionStatus.COMPLETED,
                             detection_status=DetectionStatus.INCONCLUSIVE,
                             requests_sent=requests_sent,
+                            artifact_refs=artifact_refs,
                             last_http_status=last_status,
                             last_response_excerpt=last_excerpt,
                         )
@@ -203,17 +250,25 @@ class UnauthAccessAdapter:
                     probe_headers: dict[str, str] = {}
                     if mode == UnauthAccessMode.INVALID_BEARER_TOKEN:
                         probe_headers["Authorization"] = "Bearer invalid-websec-probe-token-0000"
-                    probe = await client.request(method, request.target_url, headers=probe_headers)
+                    probe, probe_trunc = await stream_bounded_http_request(
+                        client,
+                        method,
+                        request.target_url,
+                        max_bytes=max_capture_bytes,
+                        headers=probe_headers,
+                    )
                     requests_sent += 1
                     probes_sent += 1
                     last_status = probe.status_code
                     last_excerpt = redact_text(probe.text or "", max_chars=240)
+                    _record(probe_headers, probe, probe_trunc, f"probe-{mode.value}")
 
                     if probe.status_code == 429:
                         return UnauthAccessCapabilityOutput(
                             execution_status=CapabilityExecutionStatus.FAILED,
                             detection_status=DetectionStatus.INCONCLUSIVE,
                             requests_sent=requests_sent,
+                            artifact_refs=artifact_refs,
                             last_http_status=last_status,
                             last_response_excerpt=last_excerpt,
                             error_code="E_RATE_LIMITED",
@@ -226,21 +281,28 @@ class UnauthAccessAdapter:
                             http_status=probe.status_code,
                             similarity_score=score,
                             evidence_excerpt=redact_text(probe.text or "", max_chars=480),
-                            verified=True,
+                            verified=False,
                         )
-                        return UnauthAccessCapabilityOutput(
+                        raw_output = UnauthAccessCapabilityOutput(
                             execution_status=CapabilityExecutionStatus.COMPLETED,
-                            detection_status=DetectionStatus.CONFIRMED,
+                            detection_status=DetectionStatus.INCONCLUSIVE,
                             requests_sent=requests_sent,
                             proofs=[proof],
+                            artifact_refs=artifact_refs,
                             last_http_status=last_status,
                             last_response_excerpt=last_excerpt,
+                        )
+                        return verify_unauth_access_proofs(
+                            raw_output,
+                            candidate_proofs=[proof],
+                            artifact_refs=artifact_refs,
                         )
         except httpx.TimeoutException:
             return UnauthAccessCapabilityOutput(
                 execution_status=CapabilityExecutionStatus.TIMEOUT,
                 detection_status=DetectionStatus.INCONCLUSIVE,
                 requests_sent=requests_sent,
+                artifact_refs=artifact_refs,
                 last_http_status=last_status,
                 last_response_excerpt=last_excerpt,
                 error_code="E_TIMEOUT",
@@ -250,19 +312,27 @@ class UnauthAccessAdapter:
                 execution_status=CapabilityExecutionStatus.FAILED,
                 detection_status=DetectionStatus.INCONCLUSIVE,
                 requests_sent=requests_sent,
+                artifact_refs=artifact_refs,
                 last_http_status=last_status,
                 last_response_excerpt=last_excerpt,
                 error_code="E_TOOL_FAILED",
             )
 
-        return UnauthAccessCapabilityOutput(
-            execution_status=CapabilityExecutionStatus.COMPLETED,
-            detection_status=(
-                DetectionStatus.NOT_DETECTED if probes_sent > 0 else DetectionStatus.INCONCLUSIVE
+        return verify_unauth_access_proofs(
+            UnauthAccessCapabilityOutput(
+                execution_status=CapabilityExecutionStatus.COMPLETED,
+                detection_status=(
+                    DetectionStatus.NOT_DETECTED
+                    if probes_sent > 0
+                    else DetectionStatus.INCONCLUSIVE
+                ),
+                requests_sent=requests_sent,
+                artifact_refs=artifact_refs,
+                last_http_status=last_status,
+                last_response_excerpt=last_excerpt,
             ),
-            requests_sent=requests_sent,
-            last_http_status=last_status,
-            last_response_excerpt=last_excerpt,
+            candidate_proofs=[],
+            artifact_refs=artifact_refs,
         )
 
 

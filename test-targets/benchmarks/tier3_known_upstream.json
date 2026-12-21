@@ -1,0 +1,12 @@
+{
+  "schema": "websecuritycheck.tier3_known_upstream.v1",
+  "repos": {
+    "realworld-express": [
+      {
+        "rule_id": "JWT_WEAK_CONFIG",
+        "location_prefix": "src/app/routes/auth/token.utils.ts:",
+        "reason": "Verified upstream defect: hardcoded 'superSecret' JWT fallback in gothinkster/node-express-realworld-example-app"
+      }
+    ]
+  }
+}

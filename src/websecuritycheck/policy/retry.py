@@ -9,6 +9,7 @@ from strands.hooks import AfterToolCallEvent, HookRegistry
 
 from ..results.models import ErrorInfo
 from .errors import code_of, is_retryable, message_of
+from .injection_guard import text_of
 
 DEFAULT_MAX_ATTEMPTS = 3
 
@@ -49,7 +50,7 @@ class RetryGuard:
         if not _is_error(event.result):
             return  # success - a recovered retry lands here and records nothing
 
-        text = _text_of(event.result)
+        text = text_of(event.result)
         code = code_of(text)
         key = event.tool_use.get("toolUseId") or name
         self._attempts[key] = self._attempts.get(key, 0) + 1
@@ -78,13 +79,3 @@ def _is_error(result: Any) -> bool:
     if not isinstance(result, dict):
         return False
     return result.get("status") == "error" or bool(result.get("isError") or result.get("is_error"))
-
-
-def _text_of(result: Any) -> str:
-    if not isinstance(result, dict):
-        return ""
-    return "\n".join(
-        str(block["text"])
-        for block in result.get("content") or []
-        if isinstance(block, dict) and "text" in block
-    )

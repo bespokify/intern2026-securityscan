@@ -112,7 +112,7 @@
         "--file-read",
         "--file-write",
         "--tamper",
-        "--risk=2",
+        "--risk=2 (unless ExecutionPolicy.max_risk_profile=MEDIUM)",
         "--risk=3",
         "technique=S"
       ]

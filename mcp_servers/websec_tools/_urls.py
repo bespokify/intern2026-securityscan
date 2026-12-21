@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 
 def origin_identity(url: str) -> tuple[str, str, int] | None:
@@ -18,6 +18,18 @@ def origin_identity(url: str) -> tuple[str, str, int] | None:
         return None
     effective_port = port if port is not None else (443 if scheme == "https" else 80)
     return scheme, hostname.rstrip(".").lower(), effective_port
+
+
+def canonical_origin(url: str) -> str:
+    """Return canonical `scheme://host[:port]` (omitting default ports), or `""`."""
+    identity = origin_identity(url)
+    if identity is None:
+        return ""
+    scheme, host, port = identity
+    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = formatted_host if is_default else f"{formatted_host}:{port}"
+    return urlunsplit((scheme, netloc, "", "", ""))
 
 
 def same_origin(left: str, right: str) -> bool:

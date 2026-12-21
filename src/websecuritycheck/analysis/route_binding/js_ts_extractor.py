@@ -6,6 +6,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+from websecuritycheck.analysis.ast_taint.js_ts_ast_utils import (
+    get_ts_parser,
+    iter_ts_nodes,
+    ts_string_literal,
+)
+
 from .models import (
     METHOD_CLOUDFLARE_WORKER,
     METHOD_DIGEST_CLOUDFLARE_WORKER,
@@ -37,40 +43,22 @@ _IGNORE_OBJS = frozenset(
 )
 
 
-def _strip_js_string(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="replace").strip()
-    if len(text) >= 2 and text[0] in {"'", '"', "`"} and text[-1] == text[0]:
-        return text[1:-1]
-    return text.strip("\"'`")
-
-
 def _extract_js_ts_module(
     file_path: Path, rel_path_str: str, content_bytes: bytes, is_ts: bool = False
 ) -> FileRouteExtraction:
     """Parse JavaScript/TypeScript with Tree-sitter and extract routes, mounts, and functions."""
     try:
-        import tree_sitter_javascript as tsjs
-        import tree_sitter_typescript as tsts
-        from tree_sitter import Language, Parser
+        parser = get_ts_parser(is_ts)
     except ImportError:
         return FileRouteExtraction(limitations=("Tree-sitter dependencies unavailable",))
 
-    lang_func = tsts.language_typescript() if is_ts else tsjs.language()
-    lang = Language(lang_func)
-    parser = Parser(lang)
     tree = parser.parse(content_bytes)
 
     if tree.root_node.has_error:
         return FileRouteExtraction(warnings=(f"AST_SYNTAX_WARNING:{rel_path_str}",))
 
     # Collect all named AST nodes iteratively to prevent deep recursion issues.
-    stack = [tree.root_node]
-    all_nodes: list[Any] = []
-    while stack:
-        curr = stack.pop()
-        all_nodes.append(curr)
-        for child in reversed(curr.named_children):
-            stack.append(child)
+    all_nodes: list[Any] = list(iter_ts_nodes(tree.root_node))
 
     def _node_bytes(n: Any) -> bytes:
         return content_bytes[n.start_byte : n.end_byte]
@@ -171,19 +159,20 @@ def _extract_js_ts_module(
                         and _node_bytes(vfn) == b"require"
                         and vargs.named_children[0].type == "string"
                     ):
-                        spec = _strip_js_string(_node_bytes(vargs.named_children[0]))
-                        if name_node.type == "identifier":
-                            imports[_node_text(name_node)] = (spec, None)
-                        elif name_node.type == "object_pattern":
-                            for child in name_node.named_children:
-                                if child.type == "shorthand_property_identifier_pattern":
-                                    sym = _node_text(child)
-                                    imports[sym] = (spec, sym)
-                                elif child.type == "pair_pattern":
-                                    k_n = child.child_by_field_name("key")
-                                    v_n = child.child_by_field_name("value")
-                                    if k_n is not None and v_n is not None:
-                                        imports[_node_text(v_n)] = (spec, _node_text(k_n))
+                        spec = ts_string_literal(vargs.named_children[0], content_bytes)
+                        if spec is not None:
+                            if name_node.type == "identifier":
+                                imports[_node_text(name_node)] = (spec, None)
+                            elif name_node.type == "object_pattern":
+                                for child in name_node.named_children:
+                                    if child.type == "shorthand_property_identifier_pattern":
+                                        sym = _node_text(child)
+                                        imports[sym] = (spec, sym)
+                                    elif child.type == "pair_pattern":
+                                        k_n = child.child_by_field_name("key")
+                                        v_n = child.child_by_field_name("value")
+                                        if k_n is not None and v_n is not None:
+                                            imports[_node_text(v_n)] = (spec, _node_text(k_n))
                     # Hono: const api = app.basePath("/api/v1")
                     elif (
                         name_node.type == "identifier"
@@ -192,14 +181,16 @@ def _extract_js_ts_module(
                     ):
                         vprop = vfn.child_by_field_name("property")
                         if vprop is not None and _node_bytes(vprop) == b"basePath":
-                            p_val = _strip_js_string(_node_bytes(vargs.named_children[0]))
+                            p_val = ts_string_literal(vargs.named_children[0], content_bytes) or ""
                             if p_val.startswith("/"):
                                 local_prefixes[_node_text(name_node)] = p_val
         elif node.type == "import_statement":
             src_node = node.child_by_field_name("source")
             if src_node is None or src_node.type != "string":
                 continue
-            spec = _strip_js_string(_node_bytes(src_node))
+            spec = ts_string_literal(src_node, content_bytes)
+            if spec is None:
+                continue
             for child in node.named_children:
                 if child.type != "import_clause":
                     continue
@@ -289,28 +280,32 @@ def _extract_js_ts_module(
                     right_b = _node_bytes(right) if right else b""
                     if left and left_b in (b"path", b"url.pathname", b"pathname"):
                         if right and right.type == "string":
-                            path_literal = _strip_js_string(right_b)
+                            path_literal = ts_string_literal(right, content_bytes)
                     elif (
                         right
                         and right_b in (b"path", b"url.pathname", b"pathname")
                         and left
                         and left.type == "string"
                     ):
-                        path_literal = _strip_js_string(left_b)
+                        path_literal = ts_string_literal(left, content_bytes)
                     elif (
                         left
                         and left_b in (b"method", b"request.method")
                         and right
                         and right.type == "string"
                     ):
-                        extracted_methods.add(_strip_js_string(right_b).upper())
+                        m_lit = ts_string_literal(right, content_bytes)
+                        if m_lit:
+                            extracted_methods.add(m_lit.upper())
                     elif (
                         right
                         and right_b in (b"method", b"request.method")
                         and left
                         and left.type == "string"
                     ):
-                        extracted_methods.add(_strip_js_string(left_b).upper())
+                        m_lit = ts_string_literal(left, content_bytes)
+                        if m_lit:
+                            extracted_methods.add(m_lit.upper())
 
         if not path_literal and cond.type == "identifier":
             var_name = _node_text(cond)
@@ -347,7 +342,9 @@ def _extract_js_ts_module(
                         is_method_op = m_op_b in (b"!==", b"!=", b"===", b"==")
                         is_method_left = m_left_b in (b"method", b"request.method")
                         if is_method_op and is_method_left and m_right and m_right.type == "string":
-                            extracted_methods.add(_strip_js_string(_node_bytes(m_right)).upper())
+                            m_lit = ts_string_literal(m_right, content_bytes)
+                            if m_lit:
+                                extracted_methods.add(m_lit.upper())
 
             routes.append(
                 ExtractedRawRoute(
@@ -376,7 +373,7 @@ def _extract_js_ts_module(
             c_prop_b = _node_bytes(c_prop).lower() if c_prop is not None else b""
             if c_prop_b == b"route":
                 if c_args.named_children and c_args.named_children[0].type == "string":
-                    p_lit = _strip_js_string(_node_bytes(c_args.named_children[0]))
+                    p_lit = ts_string_literal(c_args.named_children[0], content_bytes) or ""
                     if p_lit.startswith("/"):
                         r_var = (
                             _node_text(c_obj)
@@ -480,7 +477,7 @@ def _extract_js_ts_module(
                 and len(args.named_children) >= 2
                 and args.named_children[0].type == "string"
             ):
-                prefix = _strip_js_string(_node_bytes(args.named_children[0]))
+                prefix = ts_string_literal(args.named_children[0], content_bytes) or ""
                 if not prefix.startswith("/"):
                     continue
                 for arg_node in args.named_children[1:]:
@@ -506,7 +503,10 @@ def _extract_js_ts_module(
                             and req_args.named_children
                             and req_args.named_children[0].type == "string"
                         ):
-                            spec = _strip_js_string(_node_bytes(req_args.named_children[0]))
+                            spec = (
+                                ts_string_literal(req_args.named_children[0], content_bytes)
+                                or ""
+                            )
                             if spec:
                                 mounts.append(
                                     RouterMount(
@@ -581,7 +581,7 @@ def _extract_js_ts_module(
         if any(ig in obj_text for ig in _IGNORE_OBJS):
             continue
         if args.named_children and args.named_children[0].type == "string":
-            p_lit = _strip_js_string(_node_bytes(args.named_children[0]))
+            p_lit = ts_string_literal(args.named_children[0], content_bytes) or ""
             if not p_lit.startswith("/"):
                 continue
             r_var = _node_text(obj) if obj is not None and obj.type == "identifier" else None

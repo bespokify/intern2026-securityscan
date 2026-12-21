@@ -717,3 +717,79 @@ async def test_executor_forwards_injection_context_hints_from_cap_args():
     assert captured_inputs[0].injection_suffix == "-- -"
     assert captured_inputs[0].union_columns == 9
     assert captured_inputs[0].dbms_hint == "sqlite"
+
+
+@async_test
+async def test_sqlmap_adapter_blocks_medium_risk_under_default_low_policy():
+    from websecuritycheck.validation.models import RiskProfile
+
+    called = False
+
+    async def unexpected_detect(*args, **kwargs):
+        nonlocal called
+        called = True
+        return envelope("unexpected", {}, False)
+
+    adapter = SqlmapDetectionAdapter(
+        authorized_scope=["http://lab.local:3000"],
+        policy=ExecutionPolicy(),
+        materializer=InMemoryRequestMaterializer(),
+        detect_fn=unexpected_detect,
+    )
+    req = SqliDetectionCapabilityInput(
+        target_url="http://lab.local:3000/rest/user/login",
+        method="POST",
+        parameter_name="email",
+        parameter_location=InputLocation.JSON_BODY,
+        baseline_artifact_refs=["http-exchange-base-1"],
+        risk_profile=RiskProfile.MEDIUM,
+    )
+    out = await adapter.execute(req)
+    assert called is False
+    assert out.execution_status == CapabilityExecutionStatus.FAILED
+    assert out.detection_status == DetectionStatus.INCONCLUSIVE
+    assert out.error_code == "E_POLICY_BLOCKED"
+
+
+@async_test
+async def test_sqlmap_adapter_allows_medium_risk_when_policy_opts_in():
+    from websecuritycheck.validation.models import RiskProfile
+
+    seen_risk: list[str] = []
+
+    async def fake_detect(target, parameter_name, **kwargs):
+        seen_risk.append(kwargs["risk_profile"])
+        return envelope(
+            "ok",
+            {
+                "tool": "sqlmap",
+                "target": target,
+                "method": kwargs["method"],
+                "parameter_name": parameter_name,
+                "parameter_location": kwargs["parameter_location"],
+                "requested_techniques": kwargs["techniques"],
+                "level_used": 2,
+                "findings": [],
+                "warnings": [],
+                "artifact_manifests": [],
+            },
+            False,
+        )
+
+    adapter = SqlmapDetectionAdapter(
+        authorized_scope=["http://lab.local:3000"],
+        policy=ExecutionPolicy(max_risk_profile="MEDIUM"),
+        materializer=InMemoryRequestMaterializer(),
+        detect_fn=fake_detect,
+    )
+    req = SqliDetectionCapabilityInput(
+        target_url="http://lab.local:3000/rest/user/login",
+        method="POST",
+        parameter_name="email",
+        parameter_location=InputLocation.JSON_BODY,
+        baseline_artifact_refs=["http-exchange-base-1"],
+        risk_profile=RiskProfile.MEDIUM,
+    )
+    out = await adapter.execute(req)
+    assert out.execution_status == CapabilityExecutionStatus.COMPLETED
+    assert seen_risk and all(r == "MEDIUM" for r in seen_risk)

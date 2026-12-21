@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
 
+from ._case_runner import (
+    _PlanRunContext as _PlanRunContext,
+)
+from ._case_runner import (
+    append_unique as _append_unique,
+)
+from ._case_runner import (
+    clamp_case_budget,
+    evaluate_simple_stops,
+    extract_case_meta,
+    finalize_case_execution,
+)
 from ._outcomes import (
     build_refinement_feedback as _build_refinement_feedback,
 )
@@ -43,22 +54,16 @@ from .models import (
     CveSafeCheckCapabilityInput,
     DetectionStatus,
     HttpRequestCapabilityInput,
-    HttpRequestCapabilityOutput,
     PlanExecutionResult,
     RiskProfile,
-    SafeHttpProof,
     SafeHttpVerifyCapabilityInput,
     SafeHttpVerifyCapabilityOutput,
     SafeHttpVerifyMode,
     SqliDetectionCapabilityInput,
-    SQLiProof,
     SQLiTechnique,
-    TemplateProof,
-    TestCaseExecutionRecord,
     UnauthAccessCapabilityInput,
     UnauthAccessCapabilityOutput,
     UnauthAccessMode,
-    UnauthAccessProof,
     ValidationOutcome,
     XssDetectionCapabilityInput,
     XSSProof,
@@ -74,70 +79,6 @@ from .resolvers import (
 from .safe_http_verify_adapter import SUPPORTED_SAFE_HTTP_LOCATIONS, SafeHttpVerifyAdapter
 from .sqlmap_adapter import SqlmapDetectionAdapter
 from .unauth_access_adapter import UnauthAccessAdapter
-
-
-def _append_unique(target: list[Any], items: Sequence[Any]) -> None:
-    for item in items:
-        if item not in target:
-            target.append(item)
-
-
-@dataclass
-class _PlanRunContext:
-    """Mutable execution state for a single handoff plan run."""
-
-    plan_id: str
-    hypothesis_ref: str
-    target_url: str
-    method: str
-    param_name: str
-    param_location: InputLocation | None
-    request_template_ref: str | None
-    auth_ref: str | None
-    resolved_cve: dict[str, Any]
-    plan_caps: set[str]
-    aggregate_budget: int
-    baseline_output: HttpRequestCapabilityOutput | None = None
-    baseline_refs: list[str] = field(default_factory=list)
-    executed_ok: set[str] = field(default_factory=set)
-    case_results: list[TestCaseExecutionRecord] = field(default_factory=list)
-    all_proofs: list[
-        SQLiProof | XSSProof | TemplateProof | SafeHttpProof | UnauthAccessProof
-    ] = field(default_factory=list)
-    all_artifacts: list[str] = field(default_factory=list)
-    tested_techniques: list[SQLiTechnique] = field(default_factory=list)
-    confirmed_techniques: list[SQLiTechnique] = field(default_factory=list)
-    matched_template_ids: list[str] = field(default_factory=list)
-    dbms_identified: str | None = None
-    heuristic_seen: bool = False
-    xss_tested: bool = False
-    xss_needs_browser: bool = False
-    xss_last_status: DetectionStatus | None = None
-    xss_heuristic_unresolved: bool = False
-    capabilities_executed: int = 0
-    error_codes: list[str] = field(default_factory=list)
-    stop_reason: str | None = None
-    budget_used: int = 0
-
-    def record_skip(
-        self,
-        tc_id: str,
-        step_ref: str,
-        cap_id: str,
-        reason: str,
-        *,
-        triggered: list[str] | None = None,
-    ) -> None:
-        self.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id=cap_id,
-                status="SKIPPED",
-                skip_reason=reason,
-                triggered_stop_conditions=list(triggered or ()),
-            )
-        )
 
 
 def _validate_plan_location(
@@ -338,7 +279,7 @@ class ValidationPlanExecutor:
             step_ref = str(case.get("tactic_step_ref") or "")
             cap_id = str(case["capability_id"])
             deps = [str(dep) for dep in (case.get("dependencies") or [])]
-            case_max_req = int(case.get("max_requests") or 1)
+            case_max_req = max(1, int(case.get("max_requests") or 1))
 
             if any(dep not in ctx.executed_ok for dep in deps):
                 ctx.record_skip(tc_id, step_ref, cap_id, "UNSATISFIED_DEPENDENCY")
@@ -390,74 +331,67 @@ class ValidationPlanExecutor:
         )
 
     async def _execute_http_request(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        cap_args = dict(case.get("capability_arguments") or {})
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
+        sample_count = clamp_case_budget(
+            case,
+            {"max_requests": cap_args.get("sample_count", 2)},
+            default_max=1,
+            min_case_req=1,
+            min_arg_req=1,
+            max_allowed=3,
+        )
+        assert sample_count is not None
 
         http_in = HttpRequestCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
             method=ctx.method,  # type: ignore[arg-type]
             auth_ref=ctx.auth_ref,
-            sample_count=min(3, max(1, int(cap_args.get("sample_count", 2)))),
+            sample_count=sample_count,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
         )
         http_out = await self._http_adapter.execute(http_in)
         ctx.budget_used += http_in.sample_count
         _append_unique(ctx.all_artifacts, http_out.artifact_refs)
-
         if http_out.error_code:
             ctx.error_codes.append(http_out.error_code)
 
-        triggered = _evaluate_http_stops(http_out, stop_conds)
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="HTTP_REQUEST",
-                status="EXECUTED",
-                http_output=http_out,
-                triggered_stop_conditions=triggered,
-            )
+        is_cve_only = "CVE_SAFE_CHECK" in ctx.plan_caps and not (
+            ctx.plan_caps & {"SQLI_DETECTION", "XSS_DETECTION", "BROWSER_INTERACTION"}
         )
-        if http_out.execution_status == CapabilityExecutionStatus.COMPLETED:
+        cve_reachability_ok = (
+            is_cve_only
+            and "BASELINE_NOT_READY" not in stop_conds
+            and http_out.reachable is True
+            and not http_out.auth_failure_detected
+            and not http_out.rate_limited
+            and not http_out.waf_or_filter_detected
+        )
+
+        def _record_baseline() -> None:
             ctx.baseline_output = http_out
             _append_unique(ctx.baseline_refs, http_out.artifact_refs)
-            is_cve_only = "CVE_SAFE_CHECK" in ctx.plan_caps and not (
-                ctx.plan_caps & {"SQLI_DETECTION", "XSS_DETECTION", "BROWSER_INTERACTION"}
-            )
-            cve_reachability_ok = (
-                is_cve_only
-                and "BASELINE_NOT_READY" not in stop_conds
-                and http_out.reachable is True
-                and not http_out.auth_failure_detected
-                and not http_out.rate_limited
-                and not http_out.waf_or_filter_detected
-            )
-            if http_out.baseline_ready or cve_reachability_ok:
-                ctx.executed_ok.add(tc_id)
 
-        if http_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if http_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = http_out.error_code or "HTTP_REQUEST_FAILED"
-            return True
-        return False
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="HTTP_REQUEST",
+            output=http_out,
+            output_field="http_output",
+            triggered=_evaluate_http_stops(http_out, stop_conds),
+            failure_reason="HTTP_REQUEST_FAILED",
+            increment_executed=False,
+            mark_executed_ok=(
+                http_out.execution_status == CapabilityExecutionStatus.COMPLETED
+                and (http_out.baseline_ready or cve_reachability_ok)
+            ),
+            on_completed=_record_baseline,
+        )
 
     async def _execute_sqli_detection(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        is_optional = bool(case.get("optional", False))
-        case_max_req = int(case.get("max_requests") or 1)
-        cap_args = dict(case.get("capability_arguments") or {})
-
-        if is_optional and (
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
+        if bool(case.get("optional", False)) and (
             ctx.confirmed_techniques
             or ctx.baseline_output is None
             or ctx.baseline_output.target_stable is not True
@@ -476,10 +410,33 @@ class ValidationPlanExecutor:
             )
             return True
 
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "SQLI_DETECTION", "MISSING_RESOLVED_TARGET")
+            return True
+
+        clamped_sqli_max = clamp_case_budget(
+            case,
+            cap_args,
+            default_max=1,
+            min_case_req=10,
+            min_arg_req=10,
+            max_allowed=500,
+        )
+        if clamped_sqli_max is None:
+            ctx.stop_reason = "BUDGET_EXHAUSTED"
+            ctx.record_skip(
+                tc_id,
+                step_ref,
+                "SQLI_DETECTION",
+                "BUDGET_EXHAUSTED",
+                triggered=["BUDGET_EXHAUSTED"],
+            )
+            return True
+
         raw_techniques = cap_args.get("techniques") or (
             [case["technique"]] if case.get("technique") else ["ERROR", "BOOLEAN", "UNION"]
         )
-        assert ctx.param_location is not None
         sqli_in = SqliDetectionCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
@@ -493,12 +450,13 @@ class ValidationPlanExecutor:
             injection_prefix=cap_args.get("injection_prefix"),
             injection_suffix=cap_args.get("injection_suffix"),
             union_columns=cap_args.get("union_columns"),
-            max_requests=min(500, max(10, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_sqli_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 120)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
         sqli_out = await self._sqli_adapter.execute(sqli_in, baseline=ctx.baseline_output)
-        ctx.budget_used += sqli_in.max_requests
+        pass_count = max(1, int(getattr(self._sqli_adapter, "last_pass_count", 1) or 1))
+        ctx.budget_used += sqli_in.max_requests * pass_count
         _append_unique(ctx.all_artifacts, sqli_out.artifact_refs)
         _append_unique(ctx.tested_techniques, sqli_out.tested_techniques)
         _append_unique(ctx.confirmed_techniques, sqli_out.confirmed_techniques)
@@ -510,41 +468,21 @@ class ValidationPlanExecutor:
         if sqli_out.error_code:
             ctx.error_codes.append(sqli_out.error_code)
 
-        triggered = _evaluate_sqli_stops(sqli_out, stop_conds)
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="SQLI_DETECTION",
-                status="EXECUTED",
-                sqli_output=sqli_out,
-                triggered_stop_conditions=triggered,
-            )
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="SQLI_DETECTION",
+            output=sqli_out,
+            output_field="sqli_output",
+            triggered=_evaluate_sqli_stops(sqli_out, stop_conds),
+            failure_reason="SQLI_DETECTION_FAILED",
         )
-        if sqli_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
-        if sqli_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if sqli_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = sqli_out.error_code or "SQLI_DETECTION_FAILED"
-            return True
-        return False
 
     async def _execute_xss_detection(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        is_optional = bool(case.get("optional", False))
-        case_max_req = int(case.get("max_requests") or 1)
-        cap_args = dict(case.get("capability_arguments") or {})
-
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
         already_verified_xss = any(isinstance(p, XSSProof) and p.verified for p in ctx.all_proofs)
-        if is_optional and (
+        if bool(case.get("optional", False)) and (
             ctx.param_location == InputLocation.DOM
             or already_verified_xss
             or ctx.baseline_output is None
@@ -564,7 +502,30 @@ class ValidationPlanExecutor:
             )
             return True
 
-        assert ctx.param_location is not None
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "XSS_DETECTION", "MISSING_RESOLVED_TARGET")
+            return True
+
+        clamped_xss_max = clamp_case_budget(
+            case,
+            cap_args,
+            default_max=1,
+            min_case_req=10,
+            min_arg_req=10,
+            max_allowed=500,
+        )
+        if clamped_xss_max is None:
+            ctx.stop_reason = "BUDGET_EXHAUSTED"
+            ctx.record_skip(
+                tc_id,
+                step_ref,
+                "XSS_DETECTION",
+                "BUDGET_EXHAUSTED",
+                triggered=["BUDGET_EXHAUSTED"],
+            )
+            return True
+
         xss_in = XssDetectionCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
@@ -573,7 +534,7 @@ class ValidationPlanExecutor:
             parameter_location=ctx.param_location,
             auth_ref=ctx.auth_ref,
             baseline_artifact_refs=list(ctx.baseline_refs),
-            max_requests=min(500, max(10, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_xss_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 120)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -589,47 +550,28 @@ class ValidationPlanExecutor:
         if xss_out.error_code:
             ctx.error_codes.append(xss_out.error_code)
 
-        triggered = _evaluate_xss_stops(xss_out, stop_conds)
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="XSS_DETECTION",
-                status="EXECUTED",
-                xss_output=xss_out,
-                triggered_stop_conditions=triggered,
-            )
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="XSS_DETECTION",
+            output=xss_out,
+            output_field="xss_output",
+            triggered=_evaluate_xss_stops(xss_out, stop_conds),
+            failure_reason="XSS_DETECTION_FAILED",
         )
-        if xss_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
-        if xss_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if xss_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = xss_out.error_code or "XSS_DETECTION_FAILED"
-            return True
-        return False
 
     async def _execute_browser_interaction(
         self, ctx: _PlanRunContext, case: dict[str, Any]
     ) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        is_optional = bool(case.get("optional", False))
-        cap_args = dict(case.get("capability_arguments") or {})
-
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
         already_verified_xss = any(isinstance(p, XSSProof) and p.verified for p in ctx.all_proofs)
         xss_clean_no_browser = (
             ctx.xss_tested
             and not ctx.xss_needs_browser
             and (already_verified_xss or ctx.xss_last_status == DetectionStatus.NOT_DETECTED)
         )
-        if is_optional and (
+        if bool(case.get("optional", False)) and (
             already_verified_xss
             or xss_clean_no_browser
             or ctx.baseline_output is None
@@ -646,7 +588,11 @@ class ValidationPlanExecutor:
             ctx.record_skip(tc_id, step_ref, "BROWSER_INTERACTION", "E_UNSUPPORTED_INPUT")
             return True
 
-        assert ctx.param_location is not None
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "BROWSER_INTERACTION", "MISSING_RESOLVED_TARGET")
+            return True
+
         canary_token = str(cap_args.get("canary_token") or f"wsc-{secrets.token_hex(8)}")
         candidate_payload_ref = cap_args.get(
             "candidate_payload_ref"
@@ -670,39 +616,23 @@ class ValidationPlanExecutor:
         if browser_out.error_code:
             ctx.error_codes.append(browser_out.error_code)
 
-        triggered = _evaluate_browser_stops(browser_out, stop_conds)
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="BROWSER_INTERACTION",
-                status="EXECUTED",
-                browser_output=browser_out,
-                triggered_stop_conditions=triggered,
-            )
-        )
-        if browser_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
+        def _clear_heuristic() -> None:
             ctx.xss_heuristic_unresolved = False
-        if browser_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if browser_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = browser_out.error_code or "BROWSER_INTERACTION_FAILED"
-            return True
-        return False
+
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="BROWSER_INTERACTION",
+            output=browser_out,
+            output_field="browser_output",
+            triggered=_evaluate_browser_stops(browser_out, stop_conds),
+            failure_reason="BROWSER_INTERACTION_FAILED",
+            on_completed=_clear_heuristic,
+        )
 
     async def _execute_cve_safe_check(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        case_max_req = int(case.get("max_requests") or 50)
-        cap_args = dict(case.get("capability_arguments") or {})
-
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
         raw_refs = cap_args.get("template_allowlist_refs") or ctx.resolved_cve.get(
             "template_allowlist_refs"
         )
@@ -712,6 +642,10 @@ class ValidationPlanExecutor:
             ctx.record_skip(tc_id, step_ref, "CVE_SAFE_CHECK", "NO_APPROVED_TEMPLATE")
             return True
 
+        clamped_cve_max = clamp_case_budget(
+            case, cap_args, default_max=50, min_case_req=1, min_arg_req=1, max_allowed=200
+        )
+        assert clamped_cve_max is not None
         cve_in = CveSafeCheckCapabilityInput(
             target_url=ctx.target_url,
             cve_id=cap_args.get("cve_id") or ctx.resolved_cve.get("cve_id"),
@@ -721,7 +655,7 @@ class ValidationPlanExecutor:
             or ctx.resolved_cve.get("technology_version"),
             template_allowlist_refs=[str(ref) for ref in raw_refs],
             auth_ref=ctx.auth_ref,
-            max_requests=min(200, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_cve_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 60)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -733,38 +667,23 @@ class ValidationPlanExecutor:
         if cve_out.error_code:
             ctx.error_codes.append(cve_out.error_code)
 
-        triggered = _evaluate_cve_stops(cve_out, stop_conds)
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="CVE_SAFE_CHECK",
-                status="EXECUTED",
-                cve_output=cve_out,
-                triggered_stop_conditions=triggered,
-            )
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="CVE_SAFE_CHECK",
+            output=cve_out,
+            output_field="cve_output",
+            triggered=_evaluate_cve_stops(cve_out, stop_conds),
+            failure_reason="CVE_SAFE_CHECK_FAILED",
         )
-        if cve_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
-        if cve_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if cve_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = cve_out.error_code or "CVE_SAFE_CHECK_FAILED"
-            return True
-        return False
 
     async def _execute_safe_http_verify(self, ctx: _PlanRunContext, case: dict[str, Any]) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        case_max_req = int(case.get("max_requests") or 6)
-        cap_args = dict(case.get("capability_arguments") or {})
-
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
+        clamped_safe_max = clamp_case_budget(
+            case, cap_args, default_max=6, min_case_req=1, min_arg_req=1, max_allowed=10
+        )
+        assert clamped_safe_max is not None
         safe_in = SafeHttpVerifyCapabilityInput(
             target_url=ctx.target_url,
             method="POST" if ctx.method == "POST" else "GET",
@@ -774,7 +693,7 @@ class ValidationPlanExecutor:
             payload_candidates=[str(p) for p in (cap_args.get("payload_candidates") or [])],
             expected_marker=cap_args.get("expected_marker"),
             auth_ref=ctx.auth_ref,
-            max_requests=min(10, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_safe_max,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -785,61 +704,38 @@ class ValidationPlanExecutor:
         if safe_out.error_code:
             ctx.error_codes.append(safe_out.error_code)
 
-        triggered: list[str] = []
-        if "VERIFIED_PROOF_FOUND" in stop_conds and any(p.verified for p in safe_out.proofs):
-            triggered.append("VERIFIED_PROOF_FOUND")
-        if safe_out.error_code == "E_RATE_LIMITED" and "RATE_LIMITED" in stop_conds:
-            triggered.append("RATE_LIMITED")
-        if safe_out.error_code == "E_AUTH_EXPIRED" and "AUTH_FAILURE" in stop_conds:
-            triggered.append("AUTH_FAILURE")
-
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="SAFE_HTTP_VERIFY",
-                status="EXECUTED",
-                safe_http_output=safe_out,
-                triggered_stop_conditions=triggered,
-            )
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="SAFE_HTTP_VERIFY",
+            output=safe_out,
+            output_field="safe_http_output",
+            triggered=evaluate_simple_stops(safe_out, stop_conds, check_auth_failure=True),
+            failure_reason="SAFE_HTTP_VERIFY_FAILED",
         )
-        if safe_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
-        if safe_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if safe_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = safe_out.error_code or "SAFE_HTTP_VERIFY_FAILED"
-            return True
-        return False
 
     async def _execute_unauth_access_check(
         self, ctx: _PlanRunContext, case: dict[str, Any]
     ) -> bool:
-        tc_id = str(case["test_case_id"])
-        step_ref = str(case.get("tactic_step_ref") or "")
-        stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
-        case_max_req = int(case.get("max_requests") or 4)
-        cap_args = dict(case.get("capability_arguments") or {})
-
+        tc_id, step_ref, stop_conds, cap_args = extract_case_meta(case)
         raw_modes = cap_args.get("check_modes") or [
             UnauthAccessMode.NO_AUTH_HEADER.value,
             UnauthAccessMode.INVALID_BEARER_TOKEN.value,
         ]
-        modes = [UnauthAccessMode(str(m)) for m in raw_modes]
+        clamped_unauth_max = clamp_case_budget(
+            case, cap_args, default_max=4, min_case_req=1, min_arg_req=1, max_allowed=4
+        )
+        assert clamped_unauth_max is not None
         unauth_in = UnauthAccessCapabilityInput(
             target_url=ctx.target_url,
             method=ctx.method,
             auth_ref=ctx.auth_ref,
-            check_modes=modes,
+            check_modes=[UnauthAccessMode(str(m)) for m in raw_modes],
             compare_with_authenticated_baseline=bool(
                 cap_args.get("compare_with_authenticated_baseline", True)
             ),
-            max_requests=min(4, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_unauth_max,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -852,32 +748,13 @@ class ValidationPlanExecutor:
         if unauth_out.error_code:
             ctx.error_codes.append(unauth_out.error_code)
 
-        triggered: list[str] = []
-        if "VERIFIED_PROOF_FOUND" in stop_conds and any(p.verified for p in unauth_out.proofs):
-            triggered.append("VERIFIED_PROOF_FOUND")
-        if unauth_out.error_code == "E_RATE_LIMITED" and "RATE_LIMITED" in stop_conds:
-            triggered.append("RATE_LIMITED")
-
-        ctx.case_results.append(
-            TestCaseExecutionRecord(
-                test_case_id=tc_id,
-                tactic_step_ref=step_ref,
-                capability_id="UNAUTH_ACCESS_CHECK",
-                status="EXECUTED",
-                unauth_access_output=unauth_out,
-                triggered_stop_conditions=triggered,
-            )
+        return finalize_case_execution(
+            ctx,
+            tc_id=tc_id,
+            step_ref=step_ref,
+            cap_id="UNAUTH_ACCESS_CHECK",
+            output=unauth_out,
+            output_field="unauth_access_output",
+            triggered=evaluate_simple_stops(unauth_out, stop_conds, check_auth_failure=False),
+            failure_reason="UNAUTH_ACCESS_CHECK_FAILED",
         )
-        if unauth_out.execution_status == CapabilityExecutionStatus.COMPLETED:
-            ctx.executed_ok.add(tc_id)
-            ctx.capabilities_executed += 1
-        if unauth_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
-            return True
-        if triggered:
-            ctx.stop_reason = triggered[0]
-            return True
-        if unauth_out.execution_status != CapabilityExecutionStatus.COMPLETED:
-            ctx.stop_reason = unauth_out.error_code or "UNAUTH_ACCESS_CHECK_FAILED"
-            return True
-        return False

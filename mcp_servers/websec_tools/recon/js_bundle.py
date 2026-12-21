@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
@@ -13,6 +14,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 import httpx
 
 from .._headers import validate_http_headers
+from .._http import read_bounded_stream
 from .._urls import normalize_path, origin_identity, same_origin
 from ..errors import ToolError, envelope, safe_message
 from ..probes import _validate_target
@@ -54,14 +56,151 @@ _LEADING_HOST_TEMPLATE_RE = re.compile(r"^\$\{[^}]{1,80}\}(?=/)")
 _IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$")
 _PARAM_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
-# Explicit HTTP client call starters (allow optional host prefix like `this.host + '/rest/...'`)
+# Explicit HTTP client call starters (allow minified receiver e.g. `e.http.post(r+"/rest/...", n)`)
 _CLIENT_METHOD_RE = re.compile(
-    r"\b(?:axios|(?:this\.)?(?:http|httpClient|api|client))\."
+    r"\b(?:axios|(?:[A-Za-z_$][A-Za-z0-9_$]{0,31}\.)?(?:http|httpClient|api|client))\."
     r"(get|post|put|patch|delete|head|options)\s*(?:<[^>]{1,120}>)?\s*\(\s*"
     r"(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
     r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
     re.IGNORECASE,
 )
+_FORMGROUP_RE = re.compile(r"\bFormGroup\s*\(\s*\{")
+_NEARBY_FORMGROUP_WINDOW = 1500
+_MAX_FORMGROUP_KEYS = 10
+_JS_NON_PAYLOAD_KEYWORDS = frozenset(
+    {"null", "undefined", "true", "false", "void", "this", "new", "typeof"}
+)
+_LEADING_IDENT_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)")
+_GENERIC_JS_METHOD_NAMES = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "request",
+        "fetch",
+        "send",
+        "call",
+        "apply",
+        "bind",
+        "map",
+        "filter",
+        "reduce",
+        "find",
+        "push",
+        "then",
+        "catch",
+        "next",
+        "emit",
+        "init",
+        "load",
+        "save",
+        "test",
+        "exec",
+        "function",
+        "with",
+        "switch",
+        "while",
+        "foreach",
+    }
+)
+_ENCLOSING_METHOD_RE = re.compile(
+    r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]{0,31})\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*$"
+)
+_MAX_WRAPPER_CALL_SITES = 20
+_MAX_WRAPPER_LOOKUPS = 50
+
+
+@lru_cache(maxsize=128)
+def _wrapper_call_regex(method_name: str) -> re.Pattern[str]:
+    return re.compile(rf"\.{re.escape(method_name)}\s*\(\s*")
+
+
+@lru_cache(maxsize=128)
+def _wrapper_assign_regex(ref_expr: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(ref_expr)}\s*=\s*\{{")
+
+
+def _find_enclosing_brace_open(text: str, pos: int, max_lookback: int = 240) -> int | None:
+    """Walk backward from *pos* tracking brace balance to find the immediately enclosing '{'."""
+    depth = 0
+    floor = max(0, pos - max_lookback)
+    for idx in range(pos - 1, floor - 1, -1):
+        ch = text[idx]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                return idx
+            depth -= 1
+    return None
+
+
+def _infer_service_wrapper_body_keys(
+    js_text: str,
+    call_start: int,
+    arg_ident: str,
+    *,
+    cache: dict[tuple[str, str], list[str]] | None = None,
+) -> list[str]:
+    """Infer JSON body keys from callers of a 1-hop JS service wrapper method."""
+    brace_idx = _find_enclosing_brace_open(js_text, call_start, max_lookback=240)
+    if brace_idx is None:
+        return []
+    header_slice = js_text[max(0, brace_idx - 120) : brace_idx]
+    method_match = _ENCLOSING_METHOD_RE.search(header_slice)
+    if method_match is None:
+        return []
+    method_name, param_name = method_match.group(1), method_match.group(2)
+    if (
+        len(method_name) < 4
+        or param_name != arg_ident
+        or method_name.casefold() in _GENERIC_JS_METHOD_NAMES
+        or method_name in _JS_NON_PAYLOAD_KEYWORDS
+    ):
+        return []
+
+    cache_key = (method_name, arg_ident)
+    if cache is not None and cache_key in cache:
+        return list(cache[cache_key])
+
+    keys: list[str] = []
+    call_re = _wrapper_call_regex(method_name)
+    for idx, c_match in enumerate(call_re.finditer(js_text)):
+        if idx >= _MAX_WRAPPER_CALL_SITES or len(keys) >= _MAX_FORMGROUP_KEYS:
+            break
+        arg_pos = c_match.end()
+        if arg_pos >= len(js_text):
+            continue
+        if js_text[arg_pos] == "{":
+            extracted = _extract_balanced(js_text, arg_pos, "{", "}")
+            if extracted is not None:
+                for k in _extract_object_keys(extracted[0]):
+                    if k not in keys:
+                        keys.append(k)
+        else:
+            ref_m = re.match(r"((?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)", js_text[arg_pos:])
+            if ref_m is None:
+                continue
+            ref_expr = ref_m.group(1)
+            if ref_expr in _JS_NON_PAYLOAD_KEYWORDS:
+                continue
+            assign_win = js_text[max(0, c_match.start() - 800) : c_match.start()]
+            assign_matches = list(_wrapper_assign_regex(ref_expr).finditer(assign_win))
+            if assign_matches:
+                last_assign = assign_matches[-1]
+                extracted = _extract_balanced(assign_win, last_assign.end() - 1, "{", "}")
+                if extracted is not None:
+                    for k in _extract_object_keys(extracted[0]):
+                        if k not in keys:
+                            keys.append(k)
+    result = keys[:_MAX_FORMGROUP_KEYS]
+    if cache is not None:
+        cache[cache_key] = result
+    return list(result)
 _FETCH_CALL_RE = re.compile(
     r"\bfetch\s*\(\s*(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
     r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
@@ -280,6 +419,8 @@ def extract_endpoints_from_js(js_text: str, *, base_origin: str) -> list[dict[st
 
     merged: dict[tuple[str, str], dict[str, set[str]]] = {}
     consumed_spans: list[tuple[int, int]] = []
+    wrapper_cache: dict[tuple[str, str], list[str]] = {}
+    wrapper_lookups = 0
 
     def _record(
         method: str, path: str, query_params: Sequence[str], body_params: Sequence[str]
@@ -323,6 +464,32 @@ def extract_endpoints_from_js(js_text: str, *, base_origin: str) -> list[dict[st
                             query_params = sorted(
                                 set(query_params) | set(_extract_object_keys(nested[0]))
                             )
+        elif (
+            next_arg is not None
+            and next_arg < len(js_text)
+            and method in {"POST", "PUT", "PATCH"}
+            and (js_text[next_arg].isalpha() or js_text[next_arg] in {"_", "$"})
+        ):
+            ident_m = _LEADING_IDENT_RE.match(js_text, next_arg)
+            ident_tok = ident_m.group(1) if ident_m else ""
+            if ident_tok and ident_tok not in _JS_NON_PAYLOAD_KEYWORDS:
+                win_start = max(0, match.start() - _NEARBY_FORMGROUP_WINDOW)
+                win_end = min(len(js_text), match.end() + _NEARBY_FORMGROUP_WINDOW)
+                window = js_text[win_start:win_end]
+                fg_matches = list(_FORMGROUP_RE.finditer(window))
+                if fg_matches:
+                    call_rel = match.start() - win_start
+                    nearest = min(fg_matches, key=lambda m: abs(m.start() - call_rel))
+                    extracted = _extract_balanced(window, nearest.end() - 1, "{", "}")
+                    if extracted is not None:
+                        body_params.extend(_extract_object_keys(extracted[0])[:_MAX_FORMGROUP_KEYS])
+            if not body_params and wrapper_lookups < _MAX_WRAPPER_LOOKUPS:
+                wrapper_lookups += 1
+                body_params.extend(
+                    _infer_service_wrapper_body_keys(
+                        js_text, match.start(), ident_tok, cache=wrapper_cache
+                    )
+                )
         _record(method, path, query_params, body_params)
 
     # 2. fetch(url[, options]) calls
@@ -391,25 +558,11 @@ async def _read_bounded_stream(
     max_bytes: int,
 ) -> tuple[int, str, bytes, bool]:
     """Stream-download a single HTTP GET response up to `max_bytes`."""
-    chunks: list[bytes] = []
-    received = 0
-    was_truncated = False
     async with client.stream("GET", url, headers=headers) as response:
         status = response.status_code
         final_url = str(response.url)
-        async for chunk in response.aiter_bytes():
-            if not chunk:
-                continue
-            remaining = max_bytes - received
-            if len(chunk) > remaining:
-                if remaining > 0:
-                    chunks.append(chunk[:remaining])
-                    received += remaining
-                was_truncated = True
-                break
-            chunks.append(chunk)
-            received += len(chunk)
-    return status, final_url, b"".join(chunks), was_truncated
+        body_bytes, was_truncated = await read_bounded_stream(response, max_bytes)
+    return status, final_url, body_bytes, was_truncated
 
 
 async def extract_js_bundle_surface(

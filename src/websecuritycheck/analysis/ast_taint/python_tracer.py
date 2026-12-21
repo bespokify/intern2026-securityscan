@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import posixpath
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -80,6 +81,45 @@ def _py_chain(node: ast.AST) -> tuple[ast.AST, list[str]]:
     return curr, parts
 
 
+_SAFE_PY_RE_FLAGS = frozenset(
+    {"I", "IGNORECASE", "A", "ASCII", "S", "DOTALL", "X", "VERBOSE", "U", "UNICODE"}
+)
+
+
+def _is_safe_py_regex_flag_expr(node: ast.AST) -> bool:
+    """Return True only for statically known non-multiline Python ``re`` flag expressions."""
+    if isinstance(node, ast.Attribute):
+        return (
+            isinstance(node.value, ast.Name)
+            and node.value.id == "re"
+            and node.attr in _SAFE_PY_RE_FLAGS
+        )
+    if isinstance(node, ast.Name):
+        return node.id in _SAFE_PY_RE_FLAGS
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(
+        node.value, bool
+    ):
+        return (node.value & re.MULTILINE) == 0
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_safe_py_regex_flag_expr(node.left) and _is_safe_py_regex_flag_expr(node.right)
+    return False
+
+
+def _py_regex_call_flags_safe(call: ast.Call) -> bool:
+    """Reject multiline or unknown/dynamic flags on Python ``re`` guard calls."""
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        return False
+    if any(kw.arg is None for kw in call.keywords):
+        return False
+    flag_nodes: list[ast.AST] = []
+    if len(call.args) >= 3:
+        flag_nodes.append(call.args[2])
+    for kw in call.keywords:
+        if kw.arg == "flags":
+            flag_nodes.append(kw.value)
+    return all(_is_safe_py_regex_flag_expr(node) for node in flag_nodes)
+
+
 def _py_check_guard_vars(if_node: ast.If) -> set[str]:
     """Detect pre-sink early-return/raise numeric regex guard on variables."""
     if not any(isinstance(s, (ast.Return, ast.Raise)) for s in if_node.body):
@@ -98,6 +138,7 @@ def _py_check_guard_vars(if_node: ast.If) -> set[str]:
                 isinstance(pat, ast.Constant)
                 and isinstance(pat.value, str)
                 and _regex_guard_is_strict(pat.value)
+                and _py_regex_call_flags_safe(inner)
                 and isinstance(inner.args[1], ast.Name)
             ):
                 return {inner.args[1].id}

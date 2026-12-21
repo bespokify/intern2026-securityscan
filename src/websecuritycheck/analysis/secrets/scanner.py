@@ -8,7 +8,12 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal
 
-from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
+from websecuritycheck.analysis.repo_fs import (
+    IGNORED_DIRS,
+    is_symlink_or_junction,
+    iter_repo_files,
+    read_repo_bytes_safe,
+)
 from websecuritycheck.policy.redaction import redact_text
 
 from .models import SecretFindingRecord, SecretScanResult
@@ -29,6 +34,11 @@ _TEST_OR_EXAMPLE_TOKENS = (
 
 _PLACEHOLDER_MARKERS = (
     "changeme",
+    "change_me",
+    "change-me",
+    "changethis",
+    "change_this",
+    "change-this",
     "your_api_key",
     "your-api-key",
     "replace_me",
@@ -132,11 +142,19 @@ def _shannon_entropy(value: str) -> float:
     )
 
 
+_ENV_INTERPOLATION_RE = re.compile(
+    r"^(?:\$\{[A-Za-z_][A-Za-z0-9_:-]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\})$"
+)
+
+
 def _is_placeholder(value: str) -> bool:
-    low = value.casefold()
+    stripped = value.strip()
+    if _ENV_INTERPOLATION_RE.match(stripped):
+        return True
+    low = stripped.casefold()
     if any(marker in low for marker in _PLACEHOLDER_MARKERS):
         return True
-    return len(set(value)) <= 2
+    return len(set(stripped)) <= 2
 
 
 def _is_test_or_example_path(rel_posix: str) -> bool:
@@ -152,15 +170,17 @@ def _is_test_or_example_path(rel_posix: str) -> bool:
 def _mask_secret(raw: str, detector_id: str) -> str:
     if detector_id == "pem_private_key":
         return f"{raw}****"
-    if len(raw) <= 12:
-        return f"{raw[:2]}****" if len(raw) >= 6 else "****"
-    prefix_len = 8 if raw.startswith(("sk_live_", "rk_live_", "github_")) else 4
-    prefix_len = min(prefix_len, max(2, len(raw) - 6))
-    return f"{raw[:prefix_len]}****{raw[-4:]}"
+    if len(raw) < 20:
+        return "****"
+    return f"{raw[:2]}****{raw[-2:]}"
 
 
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
+_PEM_INLINE_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 _-]+ KEY-----[\s\S]*?(?:-----END [A-Z0-9 _-]+ KEY-----|$)",
+    re.IGNORECASE,
+)
 
 
 def _collect_pem_body_line_indices(lines: list[str]) -> frozenset[int]:
@@ -192,6 +212,8 @@ def _build_redacted_context(
             out.append(f"{idx + 1}: [REDACTED_PEM_BODY]")
             continue
         text = lines[idx]
+        if _PEM_INLINE_RE.search(text):
+            text = _PEM_INLINE_RE.sub("[REDACTED_PEM_BODY]", text)
         if _PEM_BEGIN_RE.search(text) and "\\n" in text:
             text = _PEM_BEGIN_RE.sub("[REDACTED_PEM_BODY]", text)
             text = text.split("\\n", 1)[0] + "\\n[REDACTED_PEM_BODY]"
@@ -208,7 +230,10 @@ def scan_repository_secrets(
     max_file_bytes: int = 512_000,
 ) -> SecretScanResult:
     """Scan a local repository for leaked secrets with hard masking (Contract A)."""
-    root = Path(repo_root).resolve()
+    raw_root = Path(repo_root)
+    if is_symlink_or_junction(raw_root):
+        return SecretScanResult()
+    root = raw_root.resolve()
     if not root.is_dir():
         return SecretScanResult()
 
@@ -217,25 +242,19 @@ def scan_repository_secrets(
     skipped_files = 0
     seq = 0
 
-    for file_path in sorted(root.rglob("*")):
-        if not file_path.is_file():
-            continue
+    for file_path in iter_repo_files(root, skip_dirs=IGNORED_DIRS):
         try:
             rel = file_path.relative_to(root)
         except ValueError:
             continue
-        if any(part in _IGNORED_DIRS for part in rel.parts):
-            continue
         if file_path.suffix.lower() in _SKIP_EXTENSIONS:
             skipped_files += 1
             continue
-        try:
-            size = file_path.stat().st_size
-            if size == 0 or size > max_file_bytes:
-                skipped_files += 1
-                continue
-            raw_bytes = file_path.read_bytes()
-        except OSError:
+        # Secrets scanner must inspect .env/.env.* and key files inside the repo.
+        raw_bytes = read_repo_bytes_safe(
+            root, rel, max_bytes=max_file_bytes, check_exposure=False
+        )
+        if raw_bytes is None or len(raw_bytes) == 0:
             skipped_files += 1
             continue
         if b"\x00" in raw_bytes[:4096]:

@@ -231,6 +231,9 @@ rules:
       - patterns:
           - pattern: $ENV.from_string($TPL, ...)
           - focus-metavariable: $TPL
+      - patterns:
+          - pattern: Engine.get_default().from_string($TPL, ...)
+          - focus-metavariable: $TPL
 
   - id: websec.py.a05.ldap-injection
     languages:
@@ -383,6 +386,10 @@ rules:
       - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: request.query_params[...]
+    pattern-propagators:
+      - pattern: $DICT[$KEY] = $VAL
+        from: $VAL
+        to: $DICT
     pattern-sanitizers:
       - pattern: html.escape(...)
       - pattern: escape(...)
@@ -395,6 +402,15 @@ rules:
       - pattern: HTMLResponse($HTML, ...)
       - pattern: HttpResponse($HTML, ...)
       - pattern: make_response($HTML, ...)
+      - patterns:
+          - pattern: render($REQ, $TPL, $HTML, ...)
+          - focus-metavariable: $HTML
+      - patterns:
+          - pattern: "render($REQ, $TPL, {$K: $HTML, ...}, ...)"
+          - focus-metavariable: $HTML
+      - patterns:
+          - pattern: render($REQ, $TPL, context=$HTML, ...)
+          - focus-metavariable: $HTML
       - patterns:
           - pattern: format_html($FMT, ...)
           - focus-metavariable: $FMT

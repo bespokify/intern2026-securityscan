@@ -24,20 +24,6 @@ from .models import (
 )
 from .runner import CanaryBudgetExhaustedError, CanaryHttpResponse, CanaryProbeClient
 
-DBMS_ERROR_SIGNATURES: tuple[str, ...] = (
-    "SQLITE_ERROR",
-    "PG::SyntaxError",
-    "You have an error in your SQL syntax",
-    "ORA-00",
-    "ODBC",
-    "SequelizeDatabaseError",
-    "OperationalError",
-    "syntax error at or near",
-    "unclosed quotation mark",
-    "MySQLSyntaxErrorException",
-    "SQLSTATE",
-)
-
 _SQLI_UNAMBIGUOUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SQLITE_ERROR", re.compile(r"SQLITE_ERROR", re.IGNORECASE)),
     ("PG::SyntaxError", re.compile(r"PG::SyntaxError", re.IGNORECASE)),
@@ -61,6 +47,9 @@ _SQLI_ERROR_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ODBC", re.compile(r"\bODBC\b", re.IGNORECASE)),
     ("OperationalError", re.compile(r"\bOperationalError\b", re.IGNORECASE)),
     ("SQLSTATE", re.compile(r"\bSQLSTATE\b", re.IGNORECASE)),
+)
+DBMS_ERROR_SIGNATURES: tuple[str, ...] = tuple(
+    label for label, _ in (*_SQLI_UNAMBIGUOUS_PATTERNS, *_SQLI_ERROR_STATUS_PATTERNS)
 )
 
 XSS_CANARY_PAYLOAD = "wsc9x4k<'\">"
@@ -202,6 +191,103 @@ async def _send_input_probe(
         return None
 
 
+def _baseline_match_text(baseline: CanaryBaseline, client: CanaryProbeClient) -> str:
+    getter = getattr(client, "get_baseline_body", None)
+    if callable(getter):
+        return getter(baseline)
+    return baseline.body_excerpt
+
+
+async def _run_dual_eval_probe(
+    *,
+    detector_id: str,
+    category: VulnerabilityCategory,
+    endpoint: EndpointDefinition,
+    candidate: InputCandidate,
+    baseline: CanaryBaseline,
+    client: CanaryProbeClient,
+    probe_pairs: Sequence[tuple[str, str, str, str]],
+    summary_prefix: str,
+    rationale_prefix: str,
+    reject_server_error: bool = False,
+) -> Sequence[CanarySignalRecord]:
+    """Run paired independent arithmetic/expression probes without echo or baseline collision."""
+    baseline_text = _baseline_match_text(baseline, client)
+    compiled_pairs = [
+        (
+            expr1,
+            expected1,
+            re.compile(rf"(?<!\d){re.escape(expected1)}(?!\d)"),
+            expr2,
+            expected2,
+            re.compile(rf"(?<!\d){re.escape(expected2)}(?!\d)"),
+        )
+        for expr1, expected1, expr2, expected2 in probe_pairs
+    ]
+    if any(
+        pat1.search(baseline_text) or pat2.search(baseline_text)
+        for _e1, _x1, pat1, _e2, _x2, pat2 in compiled_pairs
+    ):
+        return ()
+
+    for expr1, expected1, pat1, expr2, expected2, pat2 in compiled_pairs:
+        if client.remaining_input_budget < 2 or client.remaining_total_budget < 2:
+            break
+
+        resp1 = await _send_input_probe(
+            endpoint,
+            candidate,
+            client,
+            value=expr1,
+            payload_summary=f"{summary_prefix}_1:{expr1}",
+        )
+        if resp1 is None:
+            break
+
+        if (
+            (reject_server_error and resp1.status_code >= 500)
+            or not pat1.search(resp1.body_text)
+            or pat2.search(resp1.body_text)
+            or pat1.search(baseline_text)
+            or expr1 in resp1.body_text
+        ):
+            continue
+
+        resp2 = await _send_input_probe(
+            endpoint,
+            candidate,
+            client,
+            value=expr2,
+            payload_summary=f"{summary_prefix}_2:{expr2}",
+        )
+        if resp2 is None:
+            break
+
+        if (
+            (not reject_server_error or resp2.status_code < 500)
+            and resp2.body_sha256 != resp1.body_sha256
+            and pat2.search(resp2.body_text)
+            and not pat1.search(resp2.body_text)
+            and not pat2.search(baseline_text)
+            and expr2 not in resp2.body_text
+        ):
+            return (
+                _make_signal_record(
+                    detector_id=detector_id,
+                    category=category,
+                    endpoint=endpoint,
+                    candidate=candidate,
+                    confidence=ConfidenceLevel.MEDIUM,
+                    rationale=(
+                        f"{rationale_prefix} ({expr1}->{expected1} and {expr2}->{expected2})"
+                    ),
+                    evidences=(resp1.evidence, resp2.evidence),
+                ),
+            )
+
+    return ()
+
+
 class SQLiCanaryDetector:
     """Lightweight SQL injection canary using DBMS error signatures and quote differential."""
 
@@ -215,6 +301,7 @@ class SQLiCanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
+        baseline_text = _baseline_match_text(baseline, client)
         for payload, summary, label_desc in (
             ("'", "sqli_single_quote", "single quote"),
             ("'))", "sqli_parenthesized_quote", "parenthesized closing quote ('))"),
@@ -243,8 +330,7 @@ class SQLiCanaryDetector:
                 (
                     label
                     for label, pattern in patterns
-                    if pattern.search(resp.body_text)
-                    and not pattern.search(baseline.body_excerpt)
+                    if pattern.search(resp.body_text) and not pattern.search(baseline_text)
                 ),
                 None,
             )
@@ -323,11 +409,12 @@ class XSSCanaryDetector:
         if not _is_html_content_type(resp.headers.get("content-type")):
             return ()
 
+        baseline_text = _baseline_match_text(baseline, client)
         matched_marker = next(
             (
                 marker
                 for marker in _XSS_UNENCODED_MARKERS
-                if marker in resp.body_text and marker not in baseline.body_excerpt
+                if marker in resp.body_text and marker not in baseline_text
             ),
             None,
         )
@@ -369,68 +456,17 @@ class SSTICanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
-        if re.search(r"(?<!\d)49(?!\d)", baseline.body_excerpt) or re.search(
-            r"(?<!\d)56(?!\d)", baseline.body_excerpt
-        ):
-            return ()
-
-        for expr1, expected1, expr2, expected2 in _SSTI_PROBE_PAIRS:
-            if client.remaining_input_budget < 2 or client.remaining_total_budget < 2:
-                break
-
-            resp1 = await _send_input_probe(
-                endpoint,
-                candidate,
-                client,
-                value=expr1,
-                payload_summary=f"ssti_probe_1:{expr1}",
-            )
-            if resp1 is None:
-                break
-
-            pat1 = re.compile(rf"(?<!\d){re.escape(expected1)}(?!\d)")
-            pat2 = re.compile(rf"(?<!\d){re.escape(expected2)}(?!\d)")
-            if (
-                not pat1.search(resp1.body_text)
-                or pat2.search(resp1.body_text)
-                or pat1.search(baseline.body_excerpt)
-                or expr1 in resp1.body_text
-            ):
-                continue
-
-            resp2 = await _send_input_probe(
-                endpoint,
-                candidate,
-                client,
-                value=expr2,
-                payload_summary=f"ssti_probe_2:{expr2}",
-            )
-            if resp2 is None:
-                break
-
-            if (
-                resp2.body_sha256 != resp1.body_sha256
-                and pat2.search(resp2.body_text)
-                and not pat1.search(resp2.body_text)
-                and not pat2.search(baseline.body_excerpt)
-                and expr2 not in resp2.body_text
-            ):
-                return (
-                    _make_signal_record(
-                        detector_id=self.detector_id,
-                        category=VulnerabilityCategory.SSTI,
-                        endpoint=endpoint,
-                        candidate=candidate,
-                        confidence=ConfidenceLevel.MEDIUM,
-                        rationale=(
-                            f"Dual template expression evaluation confirmed ({expr1}->{expected1} "
-                            f"and {expr2}->{expected2})"
-                        ),
-                        evidences=(resp1.evidence, resp2.evidence),
-                    ),
-                )
-
-        return ()
+        return await _run_dual_eval_probe(
+            detector_id=self.detector_id,
+            category=VulnerabilityCategory.SSTI,
+            endpoint=endpoint,
+            candidate=candidate,
+            baseline=baseline,
+            client=client,
+            probe_pairs=_SSTI_PROBE_PAIRS,
+            summary_prefix="ssti_probe",
+            rationale_prefix="Dual template expression evaluation confirmed",
+        )
 
 
 class CRLFCanaryDetector:
@@ -611,70 +647,18 @@ class CMDiCanaryDetector:
         baseline: CanaryBaseline,
         client: CanaryProbeClient,
     ) -> Sequence[CanarySignalRecord]:
-        if re.search(r"(?<!\d)10001(?!\d)", baseline.body_excerpt) or re.search(
-            r"(?<!\d)9869(?!\d)", baseline.body_excerpt
-        ):
-            return ()
-
-        for expr1, expected1, expr2, expected2 in _CMDI_PROBE_PAIRS:
-            if client.remaining_input_budget < 2 or client.remaining_total_budget < 2:
-                break
-
-            resp1 = await _send_input_probe(
-                endpoint,
-                candidate,
-                client,
-                value=expr1,
-                payload_summary=f"cmdi_probe_1:{expr1}",
-            )
-            if resp1 is None:
-                break
-
-            pat1 = re.compile(rf"(?<!\d){re.escape(expected1)}(?!\d)")
-            pat2 = re.compile(rf"(?<!\d){re.escape(expected2)}(?!\d)")
-            if (
-                resp1.status_code >= 500
-                or not pat1.search(resp1.body_text)
-                or pat2.search(resp1.body_text)
-                or pat1.search(baseline.body_excerpt)
-                or expr1 in resp1.body_text
-            ):
-                continue
-
-            resp2 = await _send_input_probe(
-                endpoint,
-                candidate,
-                client,
-                value=expr2,
-                payload_summary=f"cmdi_probe_2:{expr2}",
-            )
-            if resp2 is None:
-                break
-
-            if (
-                resp2.status_code < 500
-                and resp2.body_sha256 != resp1.body_sha256
-                and pat2.search(resp2.body_text)
-                and not pat1.search(resp2.body_text)
-                and not pat2.search(baseline.body_excerpt)
-                and expr2 not in resp2.body_text
-            ):
-                return (
-                    _make_signal_record(
-                        detector_id=self.detector_id,
-                        category=VulnerabilityCategory.OS_COMMAND_INJECTION,
-                        endpoint=endpoint,
-                        candidate=candidate,
-                        confidence=ConfidenceLevel.MEDIUM,
-                        rationale=(
-                            f"Dual shell arithmetic evaluation confirmed ({expr1}->{expected1} "
-                            f"and {expr2}->{expected2})"
-                        ),
-                        evidences=(resp1.evidence, resp2.evidence),
-                    ),
-                )
-
-        return ()
+        return await _run_dual_eval_probe(
+            detector_id=self.detector_id,
+            category=VulnerabilityCategory.OS_COMMAND_INJECTION,
+            endpoint=endpoint,
+            candidate=candidate,
+            baseline=baseline,
+            client=client,
+            probe_pairs=_CMDI_PROBE_PAIRS,
+            summary_prefix="cmdi_probe",
+            rationale_prefix="Dual shell arithmetic evaluation confirmed",
+            reject_server_error=True,
+        )
 
 
 def build_default_a05_canary_detectors() -> tuple[CanaryDetector, ...]:

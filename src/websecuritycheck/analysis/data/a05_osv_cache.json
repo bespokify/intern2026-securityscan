@@ -110,6 +110,15 @@
       "exact_names": ["mako"],
       "aliases": ["python-mako"],
       "allowed_categories": ["FRAMEWORK"]
+    },
+    {
+      "ecosystem": "PyPI",
+      "vendor": "pyyaml",
+      "product": "pyyaml",
+      "cpe_prefix": "cpe:2.3:a:pyyaml:pyyaml",
+      "exact_names": ["pyyaml"],
+      "aliases": ["yaml"],
+      "allowed_categories": ["FRAMEWORK", "OTHER"]
     }
   ],
   "vulnerabilities": [
@@ -661,6 +670,98 @@
       ],
       "references": [
         {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2010-2480"}
+      ]
+    },
+    {
+      "id": "GHSA-8q59-q68h-6hv4",
+      "aliases": ["CVE-2020-14343"],
+      "summary": "PyYAML arbitrary code execution via yaml.load() with FullLoader",
+      "published": "2021-02-09T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-94"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application calls yaml.load() on untrusted YAML input without SafeLoader."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "pyyaml"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "0.1.0"},
+                {"fixed": "5.4.0"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-8q59-q68h-6hv4"}
+      ]
+    },
+    {
+      "id": "PYSEC-2021-109",
+      "aliases": ["CVE-2021-35042"],
+      "summary": "Django SQL Injection in QuerySet.order_by() via crafted column references",
+      "published": "2021-07-02T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes untrusted user input directly into QuerySet.order_by()."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "PyPI", "name": "django"},
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {"introduced": "3.1.0"},
+                {"fixed": "3.1.13"},
+                {"introduced": "3.2.0"},
+                {"fixed": "3.2.5"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2021-35042"}
+      ]
+    },
+    {
+      "id": "GHSA-wrh9-cjv3-2hpw",
+      "aliases": ["CVE-2023-25813"],
+      "summary": "Sequelize SQL Injection via unescaped parameter replacements in queries",
+      "published": "2023-02-20T00:00:00Z",
+      "database_specific": {
+        "cwe_ids": ["CWE-89"],
+        "cvss_score": 9.8,
+        "environmental_preconditions": [
+          "Application passes untrusted input into Sequelize raw queries or replacements."
+        ]
+      },
+      "affected": [
+        {
+          "package": {"ecosystem": "npm", "name": "sequelize"},
+          "ranges": [
+            {
+              "type": "SEMVER",
+              "events": [
+                {"introduced": "6.0.0"},
+                {"fixed": "6.19.1"}
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-wrh9-cjv3-2hpw"}
       ]
     }
   ]
