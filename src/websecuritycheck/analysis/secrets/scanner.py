@@ -170,15 +170,17 @@ def _is_test_or_example_path(rel_posix: str) -> bool:
 def _mask_secret(raw: str, detector_id: str) -> str:
     if detector_id == "pem_private_key":
         return f"{raw}****"
-    if len(raw) <= 12:
-        return f"{raw[:2]}****" if len(raw) >= 6 else "****"
-    prefix_len = 8 if raw.startswith(("sk_live_", "rk_live_", "github_")) else 4
-    prefix_len = min(prefix_len, max(2, len(raw) - 6))
-    return f"{raw[:prefix_len]}****{raw[-4:]}"
+    if len(raw) < 20:
+        return "****"
+    return f"{raw[:2]}****{raw[-2:]}"
 
 
 _PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
+_PEM_INLINE_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 _-]+ KEY-----[\s\S]*?(?:-----END [A-Z0-9 _-]+ KEY-----|$)",
+    re.IGNORECASE,
+)
 
 
 def _collect_pem_body_line_indices(lines: list[str]) -> frozenset[int]:
@@ -210,6 +212,8 @@ def _build_redacted_context(
             out.append(f"{idx + 1}: [REDACTED_PEM_BODY]")
             continue
         text = lines[idx]
+        if _PEM_INLINE_RE.search(text):
+            text = _PEM_INLINE_RE.sub("[REDACTED_PEM_BODY]", text)
         if _PEM_BEGIN_RE.search(text) and "\\n" in text:
             text = _PEM_BEGIN_RE.sub("[REDACTED_PEM_BODY]", text)
             text = text.split("\\n", 1)[0] + "\\n[REDACTED_PEM_BODY]"

@@ -200,7 +200,7 @@ def classify_injection_sink(
             and sink.has_static_taint_flow
             and has_steps
         ):
-            if taint_origin == "ast_intraprocedural":
+            if taint_origin in {"ast_intraprocedural", "opengrep_ast_refined"}:
                 ast_ok, ast_reason = verify_ast_taint_provenance(ast_prov, trust_policy)
                 if ast_ok:
                     flow_trust = FlowTrust.TRUSTED_TAINT

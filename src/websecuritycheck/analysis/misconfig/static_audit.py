@@ -409,6 +409,55 @@ def _js_find_insecure_cookie_pairs(obj_node: Any, content_bytes: bytes) -> list[
     return bad_pairs
 
 
+def _redact_js_secret_line(
+    raw_lines_bytes: list[bytes],
+    line_no: int,
+    secret_node: Any,
+    raw_secret: str,
+) -> str:
+    row = line_no - 1
+    if not (0 <= row < len(raw_lines_bytes)):
+        return "[REDACTED_JWT_SECRET]"
+    line_bytes = raw_lines_bytes[row]
+    start_point = getattr(secret_node, "start_point", None)
+    end_point = getattr(secret_node, "end_point", None)
+    if (
+        isinstance(start_point, tuple)
+        and isinstance(end_point, tuple)
+        and start_point[0] == row
+    ):
+        start_col = start_point[1]
+        if end_point[0] == row and end_point[1] >= start_col + 2:
+            end_col = end_point[1]
+            quote_open = line_bytes[start_col : start_col + 1]
+            quote_close = line_bytes[end_col - 1 : end_col]
+            if quote_open in {b"'", b'"', b"`"} and quote_close == quote_open:
+                redacted_bytes = (
+                    line_bytes[: start_col + 1]
+                    + b"[REDACTED_JWT_SECRET]"
+                    + line_bytes[end_col - 1 :]
+                )
+            else:
+                redacted_bytes = (
+                    line_bytes[:start_col] + b"[REDACTED_JWT_SECRET]" + line_bytes[end_col:]
+                )
+        else:
+            quote_open = line_bytes[start_col : start_col + 1]
+            if quote_open == b"`":
+                redacted_bytes = line_bytes[: start_col + 1] + b"[REDACTED_JWT_SECRET]`"
+            else:
+                redacted_bytes = line_bytes[:start_col] + b"[REDACTED_JWT_SECRET]"
+        result = redacted_bytes.decode("utf-8", errors="replace").strip()
+    else:
+        result = line_bytes.decode("utf-8", errors="replace").strip()
+        result = result.replace(raw_secret, "[REDACTED_JWT_SECRET]")
+
+    for part in sorted({p for p in raw_secret.splitlines() if p}, key=len, reverse=True):
+        if part in result:
+            result = result.replace(part, "[REDACTED_JWT_SECRET]")
+    return result
+
+
 def _audit_js_file(
     rel_posix: str, text: str, seq_start: int
 ) -> tuple[list[MisconfigAuditRecord], int]:
@@ -421,6 +470,7 @@ def _audit_js_file(
         return findings, seq
 
     raw_lines = text.splitlines()
+    raw_lines_bytes = content_bytes.splitlines()
 
     def _raw_line(lineno: int) -> str:
         if 1 <= lineno <= len(raw_lines):
@@ -493,8 +543,8 @@ def _audit_js_file(
 
                 if raw_secret is not None:
                     line_no = _js_lines(secret_node, content_bytes)[0]
-                    safe_line = _raw_line(line_no).replace(
-                        raw_secret, "[REDACTED_JWT_SECRET]"
+                    safe_line = _redact_js_secret_line(
+                        raw_lines_bytes, line_no, secret_node, raw_secret
                     )
                     seq += 1
                     findings.append(

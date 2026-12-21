@@ -27,10 +27,7 @@ def test_ejs_unescaped_allows_sink_while_escaped_and_traversal_fail_safe(tmp_pat
         True,
         "SAFE_ESCAPED_TEMPLATE",
     )
-    assert check_template_render_safety(tmp_path, "routes.js", 3) == (
-        True,
-        "SAFE_ESCAPED_TEMPLATE",
-    )
+    assert check_template_render_safety(tmp_path, "routes.js", 3) == (False, None)
     assert check_template_render_safety(tmp_path, "routes.js", 4) == (False, None)
 
 
@@ -89,8 +86,8 @@ def test_multiline_focus_line_dynamic_template_and_self_request_fail_closed(tmp_
     # Opengrep focus-metavariable points to context line 5 (multi-line render call).
     assert check_template_render_safety(tmp_path, "views.py", 5) == (True, "SAFE_ESCAPED_TEMPLATE")
     assert check_template_render_safety(tmp_path, "views.py", 8) == (True, "SAFE_ESCAPED_TEMPLATE")
-    assert check_template_render_safety(tmp_path, "views.py", 10) == (True, "SAFE_ESCAPED_TEMPLATE")
-    assert check_template_render_safety(tmp_path, "app.js", 4) == (True, "SAFE_ESCAPED_TEMPLATE")
+    assert check_template_render_safety(tmp_path, "views.py", 10) == (False, None)
+    assert check_template_render_safety(tmp_path, "app.js", 4) == (False, None)
 
 
 def test_django_app_local_template_takes_precedence_over_root_escaped_template(

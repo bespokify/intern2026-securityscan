@@ -39,12 +39,14 @@ REVIEWED_AST_TAINT_PRODUCER = TrustedTaintProducer(
 )
 
 _SAFE_SANITIZER_REGEXES = (
-    r"\^\\d\+[$\\]",
-    r"\^\[0-9\]\+[$\\]",
-    r"\^\\d\{",
-    r"\^\[a-zA-Z0-9_-\]\+[$\\]",
-    r"\^\\w\+[$\\]",
+    r"^(?:\\A|\^)\\d\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\[0-9\]\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\\d\{\d+(?:,\d*)?\}(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\[a-zA-Z0-9_-\]\+(?:\$|\\Z)$",
+    r"^(?:\\A|\^)\\w\+(?:\$|\\Z)$",
 )
+_JS_REGEX_LITERAL_RE = re.compile(r"^/(.*)/([a-zA-Z]*)$")
+_PY_MULTILINE_FLAG_RE = re.compile(r"\(\?[a-zA-Z]*m[a-zA-Z]*\)")
 _NUMERIC_COERCION_FUNCS = frozenset({"parseInt", "parseFloat", "Number", "int", "float"})
 _STRING_PROPAGATOR_METHODS = frozenset(
     {
@@ -299,7 +301,16 @@ def _route_path_params(route_path: str | None) -> list[str]:
 
 
 def _regex_guard_is_strict(pattern_text: str) -> bool:
-    return any(re.search(pat, pattern_text) for pat in _SAFE_SANITIZER_REGEXES)
+    text = pattern_text.strip()
+    if not text or _PY_MULTILINE_FLAG_RE.search(text):
+        return False
+    js_match = _JS_REGEX_LITERAL_RE.match(text)
+    if js_match is not None:
+        body, flags = js_match.group(1), js_match.group(2)
+        if "m" in flags:
+            return False
+        text = body
+    return any(re.fullmatch(pat, text) for pat in _SAFE_SANITIZER_REGEXES)
 
 
 def extract_handler_code_slice(

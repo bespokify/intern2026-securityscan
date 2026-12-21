@@ -8,24 +8,30 @@ from typing import Any
 
 from mcp_servers.websec_tools.analysis.source import is_exposure_safe
 
-from .models import normalize_sink_file_path
+from .models import is_safe_sink_path, normalize_sink_file_path
 
 _PEM_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 _-]+ KEY-----[\s\S]*?-----END [A-Z0-9 _-]+ KEY-----|"
+    r"-----BEGIN [A-Z0-9 _-]+ KEY-----[\s\S]*?(?:-----END [A-Z0-9 _-]+ KEY-----|$)|"
     r"ssh-(?:rsa|ed25519)\s+[A-Za-z0-9+/=]+",
     re.IGNORECASE,
 )
 _CREDENTIAL_URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[^\s\"']+")
-_AUTH_HEADER_RE = re.compile(
-    r"\b(?:Bearer\s+[A-Za-z0-9._~+/=-]+|Basic\s+[A-Za-z0-9+/=]+)", re.IGNORECASE
-)
+_BEARER_HEADER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_BASIC_HEADER_RE = re.compile(r"\bBasic\s+[A-Za-z0-9+/=]+", re.IGNORECASE)
 _JWT_TOKEN_RE = re.compile(r"\beyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\b")
 _AWS_KEY_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
-_GITHUB_TOKEN_RE = re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")
+_STRIPE_KEY_RE = re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{8,}\b")
+_GOOGLE_API_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+_GITHUB_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"
+)
 _SLACK_TOKEN_RE = re.compile(r"\bxox[baprs]-[A-Za-z0-9-]+\b")
 
 _ASSIGNMENT_SECRET_RE = re.compile(
     r"""(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\b\s*[:=]\s*(['"])(?:(?!\2).)*\2"""
+)
+_UNQUOTED_ASSIGNMENT_SECRET_RE = re.compile(
+    r"""(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\b\s*[:=]\s*(?!['"<])([^\s;,&'"().]+)"""
 )
 _DICT_SECRET_RE = re.compile(
     r"""(?i)(['"])(password|passwd|pwd|secret|api_key|apikey|access_key|private_key|client_secret|auth_token|token|refresh_token|jwt|session_key|database_url|conn_str)\1\s*:\s*(['"])(?:(?!\3).)*\3"""
@@ -72,12 +78,16 @@ def sanitize_sink_text(
 
     for pattern, repl in (
         (_CREDENTIAL_URL_RE, "<redacted-url>"),
-        (_AUTH_HEADER_RE, "Bearer <redacted>"),
+        (_BEARER_HEADER_RE, "Bearer <redacted>"),
+        (_BASIC_HEADER_RE, "Basic <redacted>"),
         (_JWT_TOKEN_RE, "<redacted-jwt>"),
         (_AWS_KEY_RE, "<redacted-key>"),
+        (_STRIPE_KEY_RE, "<redacted-token>"),
+        (_GOOGLE_API_KEY_RE, "<redacted-key>"),
         (_GITHUB_TOKEN_RE, "<redacted-token>"),
         (_SLACK_TOKEN_RE, "<redacted-token>"),
         (_ASSIGNMENT_SECRET_RE, r'\1 = "<redacted>"'),
+        (_UNQUOTED_ASSIGNMENT_SECRET_RE, r'\1 = "<redacted>"'),
         (_DICT_SECRET_RE, r'"\2": "<redacted>"'),
     ):
         if pattern.search(cleaned):
@@ -141,7 +151,15 @@ def _parse_trace_node(
             )
         )
         if isinstance(s_line, int) and s_line > 0:
-            return normalize_sink_file_path(path), s_line, s_col, e_col, content
+            raw_path = path.strip().replace("\\", "/")
+            if "\x00" in raw_path:
+                return None
+            while raw_path.startswith("./"):
+                raw_path = raw_path[2:]
+            norm_path = normalize_sink_file_path(path)
+            if not is_safe_sink_path(raw_path) or not is_safe_sink_path(norm_path):
+                return None
+            return norm_path, s_line, s_col, e_col, content
     return None
 
 
