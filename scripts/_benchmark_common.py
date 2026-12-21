@@ -508,6 +508,7 @@ async def _run_whitebox_benchmark(
         include_source_routes=True,
         cve_provider=cve_provider,
         include_dependency_manifests=True,
+        include_bounded_manifest_ranges=True,
     )
     elapsed = round(time.monotonic() - t0, 2)
 
@@ -607,7 +608,7 @@ async def _run_blackbox_benchmark(
         max_requests_per_input=15,
         max_total_requests=max_requests,
         max_consecutive_auth_failures=200,
-        timeout_seconds=12.0,
+        timeout_seconds=15.0,
         extra_headers=auth_headers,
         follow_same_origin_post_redirect=True,
     )

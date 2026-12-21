@@ -319,6 +319,7 @@ async def run_module2(
     include_source_routes: bool = False,
     cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
     include_dependency_manifests: bool = False,
+    include_bounded_manifest_ranges: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run the Module 2 analysis pipeline over `request` and seal the envelope.
 
@@ -349,7 +350,10 @@ async def run_module2(
         seed_warnings.extend(seed_res.warnings)
 
     if include_dependency_manifests:
-        manifest_res = seed_manifest_technologies(effective_request)
+        manifest_res = seed_manifest_technologies(
+            effective_request,
+            include_bounded_ranges=include_bounded_manifest_ranges,
+        )
         effective_request = manifest_res.seeded_request
         seed_limitations.extend(manifest_res.limitations)
         seed_warnings.extend(manifest_res.warnings)
@@ -458,6 +462,7 @@ async def run_pipeline(
     include_source_routes: bool = False,
     cve_provider: VulnerabilityKnowledgeProvider | AsyncVulnerabilityKnowledgePort | None = None,
     include_dependency_manifests: bool = False,
+    include_bounded_manifest_ranges: bool = False,
 ) -> Module2CorrelationEnvelope:
     """Run M1 recon then M2 analysis end to end, returning the sealed envelope."""
     request = await collect_m1(
@@ -475,6 +480,7 @@ async def run_pipeline(
         include_source_routes=include_source_routes,
         cve_provider=cve_provider,
         include_dependency_manifests=include_dependency_manifests,
+        include_bounded_manifest_ranges=include_bounded_manifest_ranges,
     )
 
 
