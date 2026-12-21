@@ -424,3 +424,130 @@ def test_write_injection_report_redacts_secrets_escapes_html_and_styles_error_ve
         assert secret not in doc
     assert 'class="verdict error"' in doc
     assert 'class="tag error"' in doc
+
+
+def test_write_injection_report_redacts_multiline_pem_in_code_snippet(
+    tmp_path: Path,
+) -> None:
+    pem_snippet = (
+        "10 const key = `-----BEGIN PRIVATE KEY-----\n"
+        "> 11 MIIEvAIBADANBgkqhkiG9w0SECRETKEYBODY\n"
+        "12 -----END PRIVATE KEY-----`;"
+    )
+    findings = [
+        {
+            "category": "CODE_INJECTION",
+            "handoff": _sample_handoff(
+                category="CODE_INJECTION",
+                method="POST",
+                url="http://app.local:4101/api/v1/calc",
+                param="expr",
+                location="JSON_BODY",
+                sink_ref="SNK-PEM",
+                sink_kind="CODE_EVAL",
+                sink_file="src/keys.js",
+                sink_line=11,
+                rule_id="websec.js.code",
+            ),
+            "result": _sample_result(outcome=ValidationOutcome.CONFIRMED, requests=3),
+            "sink_code": pem_snippet,
+            "rationale": "Key snippet",
+        }
+    ]
+    doc = write_injection_report(
+        tmp_path / "pem.html",
+        findings,
+        target="http://app.local:4101",
+    )
+    assert "MIIEvAIBADANBgkqhkiG9w0SECRETKEYBODY" not in doc
+    assert "[REDACTED_PEM]" in doc
+
+
+def test_write_injection_report_aligns_cwe_and_aliases_with_taxonomy(
+    tmp_path: Path,
+) -> None:
+    findings = [
+        {
+            "category": "KNOWN_CVE",
+            "handoff": _sample_handoff(
+                category="KNOWN_CVE",
+                method="GET",
+                url="http://app.local:4101/",
+                param="v",
+                location="QUERY",
+                sink_ref="SNK-CVE",
+                sink_kind="DEPENDENCY",
+                sink_file="package.json",
+                sink_line=1,
+                rule_id="cve",
+            ),
+            "result": _sample_result(outcome=ValidationOutcome.CONFIRMED, requests=1),
+            "rationale": "Known CVE",
+        },
+        {
+            "category": "NOSQLI",
+            "handoff": _sample_handoff(
+                category="NOSQLI",
+                method="POST",
+                url="http://app.local:4101/users",
+                param="u",
+                location="JSON_BODY",
+                sink_ref="SNK-NS",
+                sink_kind="NOSQL_QUERY",
+                sink_file="src/u.js",
+                sink_line=5,
+                rule_id="nosql",
+            ),
+            "result": _sample_result(outcome=ValidationOutcome.NOT_CONFIRMED, requests=2),
+            "rationale": "NoSQL alias",
+        },
+        {
+            "category": "COMMAND_INJECTION",
+            "handoff": _sample_handoff(
+                category="COMMAND_INJECTION",
+                method="GET",
+                url="http://app.local:4101/ping",
+                param="h",
+                location="QUERY",
+                sink_ref="SNK-CMD",
+                sink_kind="OS_COMMAND",
+                sink_file="src/p.js",
+                sink_line=8,
+                rule_id="cmd",
+            ),
+            "result": _sample_result(outcome=ValidationOutcome.NOT_CONFIRMED, requests=2),
+            "rationale": "Command alias",
+        },
+        {
+            "category": "CUSTOM_NEW_CAT",
+            "handoff": _sample_handoff(
+                category="CUSTOM_NEW_CAT",
+                method="GET",
+                url="http://app.local:4101/custom",
+                param="x",
+                location="QUERY",
+                sink_ref="SNK-X",
+                sink_kind="OTHER",
+                sink_file="src/x.js",
+                sink_line=2,
+                rule_id="custom",
+            ),
+            "result": _sample_result(outcome=ValidationOutcome.INCONCLUSIVE, requests=1),
+            "rationale": "Custom cat",
+        },
+    ]
+    doc = write_injection_report(
+        tmp_path / "tax.html",
+        findings,
+        target="http://app.local:4101",
+    )
+    assert "CWE-1395" in doc
+    assert "CWE-1035" not in doc
+    assert 'class="finding nosql"' in doc
+    assert "<h3>NoSQL Injection</h3>" in doc
+    assert "CWE-943" in doc
+    assert "<h3>OS Command Injection</h3>" in doc
+    assert "CWE-78" in doc
+    assert "CWE-74" in doc
+    assert "CWE-20" not in doc
+

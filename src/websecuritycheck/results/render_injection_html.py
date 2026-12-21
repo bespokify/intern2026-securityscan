@@ -20,8 +20,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from websecuritycheck.policy.redaction import redact_text
 from websecuritycheck.results.export import safe_write_text
 from websecuritycheck.results.render_html import REPORT_CSP_META
+from websecuritycheck.results.taxonomy import (
+    lookup_category_taxonomy,
+    normalize_category,
+)
 from websecuritycheck.results.unified_mappers import (
     _safe_redact_url,
     redact_endpoint,
@@ -311,36 +316,25 @@ footer b{color:var(--ink)}
 # Category & verdict metadata
 # --------------------------------------------------------------------------- #
 
-# canonical token -> (css_class, css_var, display_label, cwe)
-_CATEGORY_META: dict[str, tuple[str, str, str, str]] = {
-    "SQL_INJECTION": ("sqli", "--sqli", "SQL Injection", "CWE-89"),
-    "XSS": ("xss", "--xss", "Reflected XSS", "CWE-79"),
-    "CODE_INJECTION": ("code", "--code-cat", "Code Injection", "CWE-94"),
-    "SSTI": ("ssti", "--ssti", "Server-side Template Injection", "CWE-1336"),
-    "CRLF_INJECTION": ("crlf", "--crlf", "CRLF / Header Injection", "CWE-93"),
-    "NOSQL_INJECTION": ("nosql", "--nosql", "NoSQL Injection", "CWE-943"),
-    "OS_COMMAND_INJECTION": ("other", "--other", "OS Command Injection", "CWE-78"),
-    "LDAP_XPATH_ORM_INJECTION": ("other", "--other", "LDAP / XPath / ORM Injection", "CWE-90"),
-    "PATH_TRAVERSAL": ("other", "--other", "Path Traversal", "CWE-22"),
-    "KNOWN_CVE": ("other", "--other", "Known CVE", "CWE-1035"),
+# canonical token -> (css_class, css_var, display_label); CWE sourced from taxonomy.py
+_CATEGORY_THEME: dict[str, tuple[str, str, str]] = {
+    "SQL_INJECTION": ("sqli", "--sqli", "SQL Injection"),
+    "XSS": ("xss", "--xss", "Reflected XSS"),
+    "CODE_INJECTION": ("code", "--code-cat", "Code Injection"),
+    "SSTI": ("ssti", "--ssti", "Server-side Template Injection"),
+    "CRLF_INJECTION": ("crlf", "--crlf", "CRLF / Header Injection"),
+    "NOSQL_INJECTION": ("nosql", "--nosql", "NoSQL Injection"),
+    "OS_COMMAND_INJECTION": ("other", "--other", "OS Command Injection"),
+    "LDAP_XPATH_ORM_INJECTION": ("other", "--other", "LDAP / XPath / ORM Injection"),
+    "PATH_TRAVERSAL": ("other", "--other", "Path Traversal"),
+    "KNOWN_CVE": ("other", "--other", "Known CVE"),
 }
 
-_LABEL_TO_TOKEN: dict[str, str] = {
-    "sql injection": "SQL_INJECTION",
-    "sqli": "SQL_INJECTION",
-    "xss": "XSS",
-    "reflected xss": "XSS",
+_DISPLAY_LABEL_TO_TOKEN: dict[str, str] = {
     "cross-site scripting": "XSS",
-    "code injection": "CODE_INJECTION",
-    "ssti": "SSTI",
     "server-side template injection": "SSTI",
-    "crlf injection": "CRLF_INJECTION",
     "crlf / header injection": "CRLF_INJECTION",
-    "nosql injection": "NOSQL_INJECTION",
-    "os command injection": "OS_COMMAND_INJECTION",
     "ldap / xpath / orm injection": "LDAP_XPATH_ORM_INJECTION",
-    "path traversal": "PATH_TRAVERSAL",
-    "known cve": "KNOWN_CVE",
 }
 
 _STEP_LABEL: dict[str, str] = {
@@ -389,21 +383,25 @@ def _outcome_str(result: object) -> str:
 
 def _canonical_category(raw_cat: str, sink_kind: str = "") -> str:
     token = (raw_cat or "").strip()
-    if token.upper() in _CATEGORY_META:
-        return token.upper()
-    mapped = _LABEL_TO_TOKEN.get(token.casefold())
-    if mapped:
-        return mapped
+    if token:
+        mapped = _DISPLAY_LABEL_TO_TOKEN.get(token.casefold())
+        if mapped:
+            return mapped
+        normalized = normalize_category(token)
+        if normalized != "UNKNOWN":
+            return normalized
     if sink_kind == "HTML_OUTPUT":
         return "XSS"
-    return token.upper() if token else "OTHER"
+    return "OTHER"
 
 
 def _category_info(token: str, fallback_label: str = "") -> tuple[str, str, str, str]:
-    if token in _CATEGORY_META:
-        return _CATEGORY_META[token]
+    cwe = lookup_category_taxonomy(token).cwe_id
+    if token in _CATEGORY_THEME:
+        css_cls, css_var, label = _CATEGORY_THEME[token]
+        return (css_cls, css_var, label, cwe)
     label = fallback_label or token.replace("_", " ").title() or "Injection"
-    return ("other", "--other", label, "CWE-20")
+    return ("other", "--other", label, cwe)
 
 
 def _source_expr(location: str, param: str) -> str:
@@ -511,8 +509,10 @@ def _code_block_marked(sink_code: str | None) -> str:
             '<pre><span class="ln"><span class="no"></span>'
             '<span class="tx">(source not captured)</span></span></pre>'
         )
+    raw_snippet = str(sink_code)
+    redacted_snippet = redact_text(raw_snippet, max_chars=max(16_000, len(raw_snippet) + 64))
     rows: list[str] = []
-    for line in str(sink_code).splitlines():
+    for line in redacted_snippet.splitlines():
         m = _CODE_LN.match(line)
         if m:
             is_bad = m.group(2) == ">"
