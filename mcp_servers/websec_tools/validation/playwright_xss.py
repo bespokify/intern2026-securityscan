@@ -314,7 +314,7 @@ async def _deliver_payload(
         )
 
     if hasattr(page, "evaluate"):
-        with contextlib.suppress(Exception):
+        try:
             await asyncio.wait_for(
                 page.evaluate(
                     """([param]) => {
@@ -332,6 +332,10 @@ async def _deliver_payload(
                 ),
                 timeout=_remaining(),
             )
+        except TimeoutError:
+            raise
+        except Exception:
+            pass
 
 
 async def verify_xss_browser(

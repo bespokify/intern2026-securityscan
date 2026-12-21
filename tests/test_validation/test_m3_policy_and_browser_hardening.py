@@ -1059,3 +1059,401 @@ def test_executor_charges_sqlmap_pass2_budget_and_handles_missing_location() -> 
     res = asyncio.run(executor.execute_handoff(handoff))
     assert calls == 2
     assert res.estimated_requests_budget_used == 2 + 90 * 2
+
+
+def test_http_baseline_streams_bounded_max_bytes_and_caps_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from mcp_servers.websec_tools import probes as l6_probes
+
+    third_chunk_read = False
+    seen_max_bytes: list[int] = []
+
+    def _stream_handler(request: httpx.Request) -> httpx.Response:
+        body = b"X" * 1000
+
+        class _Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                nonlocal third_chunk_read
+                yield body[:60]
+                yield body[60:300]
+                third_chunk_read = True
+                yield body[300:]
+
+            async def aclose(self) -> None:
+                return None
+
+        return httpx.Response(200, stream=_Stream(), headers={"content-type": "text/plain"})
+
+    real_probe_http = l6_probes.probe_http
+
+    async def _wrapped_probe(
+        target: str,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: str | None = None,
+        client: httpx.AsyncClient | None = None,
+        max_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        if max_bytes is not None:
+            seen_max_bytes.append(max_bytes)
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(_stream_handler), follow_redirects=False
+        ) as mock_client:
+            return await real_probe_http(
+                target,
+                method=method,
+                headers=headers,
+                body=body,
+                client=mock_client,
+                max_bytes=max_bytes,
+            )
+
+    monkeypatch.setattr(l6_probes, "probe_http", _wrapped_probe)
+    mat = InMemoryRequestMaterializer()
+    adapter = HttpBaselineAdapter(
+        authorized_scope=["https://app.test"],
+        policy=ExecutionPolicy(http_policy=HttpExecutionPolicy(max_capture_bytes=120)),
+        materializer=mat,
+        probe_fn=_wrapped_probe,
+    )
+    out = asyncio.run(
+        adapter.execute(HttpRequestCapabilityInput(target_url="https://app.test/", sample_count=1))
+    )
+    assert out.execution_status == CapabilityExecutionStatus.COMPLETED
+    assert seen_max_bytes == [120]
+    assert third_chunk_read is False
+    assert len(out.artifact_refs) == 1
+    manifest = mat.get_artifact(out.artifact_refs[0])
+    assert manifest is not None and manifest.content is not None
+    payload = json.loads(manifest.content)
+    assert payload["response_body_size"] == 120
+    assert payload["body_truncated"] is True
+    assert len(payload["response_body_text"]) <= 120
+
+
+def test_playwright_xss_dom_submit_click_timeout_raises_e_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Locator:
+        @property
+        def first(self) -> _Locator:
+            return self
+
+        async def count(self) -> int:
+            return 1
+
+        async def fill(self, value: str) -> None:
+            return None
+
+    class _DomTimeoutPage:
+        def on(self, event: str, fn: Any) -> None:
+            return None
+
+        async def goto(self, url: str, **kwargs: Any) -> None:
+            return None
+
+        async def wait_for_load_state(self, state: str, **kwargs: Any) -> None:
+            return None
+
+        def locator(self, selector: str) -> _Locator:
+            return _Locator()
+
+        async def evaluate(self, expression: str, *args: Any) -> Any:
+            if "form.querySelector" in expression:
+                await asyncio.sleep(20)
+            return {"executions": [], "cspBlocked": False, "cspViolations": []}
+
+        async def content(self) -> str:
+            return "<html></html>"
+
+    class _Context:
+        async def add_init_script(self, script: str) -> None:
+            return None
+
+        async def route(self, pattern: str, fn: Any) -> None:
+            return None
+
+        async def new_page(self) -> _DomTimeoutPage:
+            return _DomTimeoutPage()
+
+        async def close(self) -> None:
+            return None
+
+    class _Browser:
+        async def new_context(self, **kwargs: Any) -> _Context:
+            return _Context()
+
+        async def close(self) -> None:
+            return None
+
+    class _Playwright:
+        def __init__(self) -> None:
+            self.chromium = SimpleNamespace(launch=self._launch)
+
+        async def _launch(self, **kwargs: Any) -> _Browser:
+            return _Browser()
+
+        async def stop(self) -> None:
+            return None
+
+    async def _factory() -> _Playwright:
+        return _Playwright()
+
+    real_wait_for = l6_playwright_xss.asyncio.wait_for
+
+    async def _fast_wait_for(coro: Any, timeout: float | None = None) -> Any:
+        return await real_wait_for(coro, timeout=0.05)
+
+    monkeypatch.setattr(l6_playwright_xss.asyncio, "wait_for", _fast_wait_for)
+    with pytest.raises(ToolError) as exc:
+        asyncio.run(
+            l6_playwright_xss.verify_xss_browser(
+                "http://127.0.0.1:3000/app",
+                "q",
+                parameter_location="DOM",
+                canary_token="wsc_domto_1234",
+                timeout_seconds=5.0,
+                playwright_factory=_factory,
+            )
+        )
+    assert exc.value.code == "E_TIMEOUT"
+
+
+def test_all_http_adapters_block_under_browser_only_allowed_capabilities() -> None:
+    from websecuritycheck.validation import (
+        CveSafeCheckCapabilityInput,
+        NucleiCveAdapter,
+        SqliDetectionCapabilityInput,
+        SqlmapDetectionAdapter,
+    )
+
+    policy = ExecutionPolicy(
+        allowed_capabilities=[CapabilityType.BROWSER_INTERACTION],
+        browser_policy=BrowserExecutionPolicy(enabled=True),
+    )
+    scope = ["https://app.test"]
+
+    http_out = asyncio.run(
+        HttpBaselineAdapter(authorized_scope=scope, policy=policy).execute(
+            HttpRequestCapabilityInput(target_url="https://app.test/", sample_count=1)
+        )
+    )
+    assert http_out.error_code == "E_POLICY_BLOCKED"
+
+    dalfox_out = asyncio.run(
+        DalfoxDetectionAdapter(authorized_scope=scope, policy=policy).execute(
+            XssDetectionCapabilityInput(
+                target_url="https://app.test/search",
+                method="GET",
+                parameter_name="q",
+                parameter_location=InputLocation.QUERY,
+                baseline_artifact_refs=["art-base-1"],
+            )
+        )
+    )
+    assert dalfox_out.error_code == "E_POLICY_BLOCKED"
+
+    nuclei_out = asyncio.run(
+        NucleiCveAdapter(authorized_scope=scope, policy=policy).execute(
+            CveSafeCheckCapabilityInput(
+                target_url="https://app.test/",
+                template_allowlist_refs=["tpl-safe-http-reachability-check"],
+            )
+        )
+    )
+    assert nuclei_out.error_code == "E_POLICY_BLOCKED"
+
+    safe_out = asyncio.run(
+        SafeHttpVerifyAdapter(authorized_scope=scope, policy=policy).execute(
+            SafeHttpVerifyCapabilityInput(
+                target_url="https://app.test/render",
+                method="GET",
+                parameter_name="q",
+                parameter_location=InputLocation.QUERY,
+                verify_mode=SafeHttpVerifyMode.SSTI_ARITHMETIC,
+                payload_candidates=["{{137*73}}"],
+                expected_marker="10001",
+            )
+        )
+    )
+    assert safe_out.error_code == "E_POLICY_BLOCKED"
+
+    unauth_out = asyncio.run(
+        UnauthAccessAdapter(authorized_scope=scope, policy=policy).execute(
+            UnauthAccessCapabilityInput(target_url="https://app.test/admin", method="GET")
+        )
+    )
+    assert unauth_out.error_code == "E_POLICY_BLOCKED"
+
+    sqli_out = asyncio.run(
+        SqlmapDetectionAdapter(authorized_scope=scope, policy=policy).execute(
+            SqliDetectionCapabilityInput(
+                target_url="https://app.test/items?id=1",
+                method="GET",
+                parameter_name="id",
+                parameter_location=InputLocation.QUERY,
+                baseline_artifact_refs=["art-base-1"],
+            )
+        )
+    )
+    assert sqli_out.error_code == "E_POLICY_BLOCKED"
+
+
+def test_browser_recon_uses_context_route_and_isolation_kwargs() -> None:
+    context_kwargs_seen: dict[str, Any] = {}
+    context_route_attached = False
+    page_route_attached = False
+
+    class _Page:
+        url = "http://127.0.0.1:3000/"
+
+        async def route(self, pattern: str, fn: Any) -> None:
+            nonlocal page_route_attached
+            page_route_attached = True
+
+        def on(self, event: str, fn: Any) -> None:
+            return None
+
+        async def goto(self, url: str, **kwargs: Any) -> None:
+            self.url = url
+
+        async def evaluate(self, script: str) -> dict[str, Any]:
+            return {
+                "page_url": self.url,
+                "forms": [],
+                "dom_inputs": [],
+                "links": [],
+                "interactive": [],
+                "has_captcha": False,
+                "has_password_input": False,
+            }
+
+    class _Context:
+        async def route(self, pattern: str, fn: Any) -> None:
+            nonlocal context_route_attached
+            context_route_attached = True
+
+        async def new_page(self) -> _Page:
+            return _Page()
+
+        async def close(self) -> None:
+            return None
+
+    class _Browser:
+        async def new_context(self, **kwargs: Any) -> _Context:
+            context_kwargs_seen.update(kwargs)
+            return _Context()
+
+        async def close(self) -> None:
+            return None
+
+    class _Playwright:
+        def __init__(self) -> None:
+            self.chromium = SimpleNamespace(launch=self._launch)
+
+        async def _launch(self, **kwargs: Any) -> _Browser:
+            return _Browser()
+
+        async def stop(self) -> None:
+            return None
+
+    async def _factory() -> _Playwright:
+        return _Playwright()
+
+    asyncio.run(
+        l6_browser.explore_browser("http://127.0.0.1:3000/", playwright_factory=_factory)
+    )
+    assert context_kwargs_seen["service_workers"] == "block"
+    assert context_kwargs_seen["accept_downloads"] is False
+    assert context_route_attached is True
+    assert page_route_attached is False
+
+
+def test_executor_clamps_negative_case_max_req_and_guards_missing_location() -> None:
+    from websecuritycheck.validation.executor import _PlanRunContext
+
+    seen_sample_counts: list[int] = []
+
+    class _FakeHttp:
+        async def execute(self, req: HttpRequestCapabilityInput) -> HttpRequestCapabilityOutput:
+            seen_sample_counts.append(req.sample_count)
+            return HttpRequestCapabilityOutput(
+                execution_status=CapabilityExecutionStatus.COMPLETED,
+                http_status=200,
+                reachable=True,
+                auth_failure_detected=False,
+                rate_limited=False,
+                waf_or_filter_detected=False,
+                target_stable=True,
+                baseline_ready=True,
+                artifact_refs=["art-base-1"],
+            )
+
+    executor = ValidationPlanExecutor(
+        authorized_scope=["https://app.test"],
+        http_adapter=_FakeHttp(),  # type: ignore[arg-type]
+    )
+    handoff = {
+        "plan": {
+            "plan_id": "PLAN-NEG-MAX",
+            "hypothesis_ref": "HYP-001",
+            "execution_limits": {"aggregate_max_requests": 1},
+            "test_cases": [
+                {
+                    "test_case_id": "TC-001",
+                    "tactic_step_ref": "baseline",
+                    "capability_id": "HTTP_REQUEST",
+                    "dependencies": [],
+                    "stop_conditions": [],
+                    "max_requests": -5,
+                    "capability_arguments": {"sample_count": 3},
+                }
+            ],
+        },
+        "resolved_target": {
+            "endpoint": {"url": "https://app.test/", "method": "GET"},
+            "input": {"parameter": "q", "location": "QUERY"},
+        },
+    }
+    res = asyncio.run(executor.execute_handoff(handoff))
+    assert seen_sample_counts == [1]
+    assert res.estimated_requests_budget_used == 1
+
+    # Direct guard test: missing param_location never raises AssertionError
+    for cap_id, handler in (
+        ("SQLI_DETECTION", executor._execute_sqli_detection),
+        ("XSS_DETECTION", executor._execute_xss_detection),
+        ("BROWSER_INTERACTION", executor._execute_browser_interaction),
+    ):
+        ctx = _PlanRunContext(
+            plan_id="PLAN-NOLOC",
+            hypothesis_ref="HYP-001",
+            target_url="https://app.test/",
+            method="GET",
+            param_name="q",
+            param_location=None,
+            request_template_ref=None,
+            auth_ref=None,
+            resolved_cve={},
+            plan_caps={cap_id},
+            aggregate_budget=20,
+            baseline_refs=["art-base-1"],
+        )
+        stopped = asyncio.run(
+            handler(
+                ctx,
+                {
+                    "test_case_id": "TC-X",
+                    "tactic_step_ref": "step",
+                    "capability_id": cap_id,
+                    "max_requests": 10,
+                },
+            )
+        )
+        assert stopped is True
+        assert ctx.stop_reason == "MISSING_RESOLVED_TARGET"
+        assert ctx.case_results[-1].status == "SKIPPED"
+        assert ctx.case_results[-1].skip_reason == "MISSING_RESOLVED_TARGET"

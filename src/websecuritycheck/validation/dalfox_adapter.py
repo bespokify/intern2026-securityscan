@@ -8,6 +8,7 @@ from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import dalfox as l6_dalfox
+from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
@@ -82,6 +83,7 @@ class DalfoxDetectionAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("dalfox", "detect_xss"),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return policy_err

@@ -206,8 +206,11 @@ class _NetworkRecorder:
             return
         self.redirects.append(redirect)
 
-    async def attach(self, page: Any) -> None:
-        await page.route("**/*", self.route_handler)
+    async def attach(self, page: Any, context: Any | None = None) -> None:
+        if context is not None and hasattr(context, "route"):
+            await context.route("**/*", self.route_handler)
+        else:
+            await page.route("**/*", self.route_handler)
         page.on("request", self.on_request)
         page.on("response", self.response_handler)
         page.on("requestfinished", self.on_request_done)
@@ -967,7 +970,10 @@ async def explore_browser(
     validated_headers = validate_http_headers(extra_headers, label="extra_headers")
     proxy = _trusted_proxy()
     clean_headers, pw_cookies = _split_cookie_header_for_playwright(target, validated_headers)
-    context_kwargs: dict[str, Any] = {}
+    context_kwargs: dict[str, Any] = {
+        "service_workers": "block",
+        "accept_downloads": False,
+    }
     if proxy:
         context_kwargs["proxy"] = proxy
     if clean_headers:
@@ -1067,7 +1073,7 @@ async def explore_browser(
         if pw_cookies and hasattr(context, "add_cookies"):
             await context.add_cookies(pw_cookies)
         page = await context.new_page()
-        await recorder.attach(page)
+        await recorder.attach(page, context=context)
         launched = True
 
         if requested_actions:

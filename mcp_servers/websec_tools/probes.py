@@ -428,11 +428,17 @@ async def probe_http(
     headers: dict[str, str] | None = None,
     body: str | None = None,
     client: httpx.AsyncClient | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Collect one bounded, redacted HTTP exchange for Module 1."""
     method = method.upper()
     if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}:
         raise ProbeError("E_INVALID_ARGUMENT", "HTTP method is not allowed")
+    effective_max_bytes = (
+        MAX_PROBE_BODY_BYTES
+        if max_bytes is None
+        else max(1, min(MAX_PROBE_BODY_BYTES, int(max_bytes)))
+    )
     validated_headers = validate_http_headers(headers, label="request headers") or {}
     http, owned = _client_or_default(client)
     try:
@@ -450,13 +456,13 @@ async def probe_http(
             method=method,
             headers=validated_headers,
             body=body,
-            max_bytes=MAX_PROBE_BODY_BYTES,
+            max_bytes=effective_max_bytes,
         )
         dummy_resp = httpx.Response(status_code=status_code, headers=raw_resp_headers)
         response_headers, header_truncated = _header_map(dummy_resp)
         request_headers, redacted = _redact_request_headers(validated_headers)
         content_type = raw_resp_headers.get("content-type")
-        bounded = body_bytes[:MAX_VALUE_LENGTH]
+        bounded = body_bytes[: min(MAX_VALUE_LENGTH, effective_max_bytes)]
         body_text = (
             _redact_body_text(bounded.decode("utf-8", errors="replace")) if bounded else None
         )

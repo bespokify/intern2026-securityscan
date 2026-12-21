@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from mcp_servers.websec_tools.errors import ToolError
+from websecuritycheck.domain.enums import CapabilityType
 from websecuritycheck.domain.models import ExecutionPolicy
 from websecuritycheck.policy.redaction import redact_text
 
@@ -146,6 +147,7 @@ class UnauthAccessAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("unauth_access_check",),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return UnauthAccessCapabilityOutput(

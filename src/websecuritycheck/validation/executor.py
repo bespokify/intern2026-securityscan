@@ -338,7 +338,7 @@ class ValidationPlanExecutor:
             step_ref = str(case.get("tactic_step_ref") or "")
             cap_id = str(case["capability_id"])
             deps = [str(dep) for dep in (case.get("dependencies") or [])]
-            case_max_req = int(case.get("max_requests") or 1)
+            case_max_req = max(1, int(case.get("max_requests") or 1))
 
             if any(dep not in ctx.executed_ok for dep in deps):
                 ctx.record_skip(tc_id, step_ref, cap_id, "UNSATISFIED_DEPENDENCY")

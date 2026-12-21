@@ -235,6 +235,10 @@ class HttpBaselineAdapter:
             param.kind == inspect.Parameter.VAR_KEYWORD
             for param in probe_sig.parameters.values()
         )
+        accepts_max_bytes_kw = "max_bytes" in probe_sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in probe_sig.parameters.values()
+        )
         uses_default_probe = self._probe_fn is l6_probes.probe_http
 
         samples: list[dict[str, Any]] = []
@@ -251,6 +255,8 @@ class HttpBaselineAdapter:
                 }
                 if accepts_timeout_kw:
                     call_kwargs["timeout_seconds"] = effective_timeout
+                if self._policy is not None and accepts_max_bytes_kw:
+                    call_kwargs["max_bytes"] = max_capture_bytes
                 if uses_default_probe:
                     async with httpx.AsyncClient(
                         follow_redirects=False,

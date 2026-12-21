@@ -8,7 +8,7 @@ from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.validation import sqlmap as l6_sqlmap
-from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.enums import CapabilityType, InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
@@ -73,6 +73,7 @@ class SqlmapDetectionAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("sqlmap", "detect_sqli"),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return policy_err

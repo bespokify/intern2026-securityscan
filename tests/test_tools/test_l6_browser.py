@@ -313,7 +313,9 @@ async def test_browser_actions_network_correlation_forms_redirects_and_redaction
     )
     assert data["artifact_manifests"][0]["artifact_type"] == "BROWSER_TRACE"
     assert any(item["action_id"] == "ACT-001" for item in data["actions"])
-    assert fake.browser_instance.context_kwargs == [{}]
+    assert fake.browser_instance.context_kwargs == [
+        {"service_workers": "block", "accept_downloads": False}
+    ]
 
 
 @async_test
@@ -331,7 +333,11 @@ async def test_browser_uses_only_trusted_proxy_configuration(monkeypatch):
     )
 
     assert fake.browser_instance.context_kwargs == [
-        {"proxy": {"server": "http://127.0.0.1:8080"}}
+        {
+            "service_workers": "block",
+            "accept_downloads": False,
+            "proxy": {"server": "http://127.0.0.1:8080"},
+        }
     ]
     outside_route = next(
         route

@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 import httpx
 
 from mcp_servers.websec_tools.errors import ToolError
-from websecuritycheck.domain.enums import InputLocation
+from websecuritycheck.domain.enums import CapabilityType, InputLocation
 from websecuritycheck.domain.models import ExecutionPolicy
 from websecuritycheck.policy.redaction import redact_text
 
@@ -209,6 +209,7 @@ class SafeHttpVerifyAdapter:
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("safe_http_verify",),
+            capability_type=CapabilityType.HTTP_REQUEST,
         )
         if policy_err is not None:
             return policy_err
