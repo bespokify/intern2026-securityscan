@@ -50,15 +50,23 @@ _ONCLICK_PATH_RE = re.compile(
 )
 
 
+_MARKDOWN_REL_LINK_RE = re.compile(r"\]\(\s*(/[A-Za-z0-9_./?=&%-]{1,160})\s*\)")
+_IGNORED_TEXT_TAGS = frozenset({"script", "style", "noscript"})
+
+
 class _LinkAndFormParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.links: list[str] = []
         self.forms: list[dict[str, Any]] = []
         self._current_form: dict[str, Any] | None = None
+        self._ignored_text_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
+        if tag_l in _IGNORED_TEXT_TAGS:
+            self._ignored_text_depth += 1
+            return
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         if tag_l in {"a", "li", "button", "div"}:
             href = attr_map.get("href", "").strip()
@@ -95,9 +103,21 @@ class _LinkAndFormParser(HTMLParser):
                 self._current_form["inputs"].append(name)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "form" and self._current_form is not None:
+        tag_l = tag.lower()
+        if tag_l in _IGNORED_TEXT_TAGS and self._ignored_text_depth > 0:
+            self._ignored_text_depth -= 1
+            return
+        if tag_l == "form" and self._current_form is not None:
             self.forms.append(self._current_form)
             self._current_form = None
+
+    def handle_data(self, data: str) -> None:
+        if self._ignored_text_depth > 0 or not data or "](" not in data:
+            return
+        for raw_path in _MARKDOWN_REL_LINK_RE.findall(data):
+            if raw_path.startswith("//"):
+                continue
+            self.links.append(raw_path)
 
 
 def _normalize_crawl_url(url: str) -> str:

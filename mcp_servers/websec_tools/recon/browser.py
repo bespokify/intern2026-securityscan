@@ -38,8 +38,8 @@ MAX_ACTIONS = 50
 MAX_EVENTS = 1000
 MAX_FORMS = 200
 MAX_DOM_INPUTS = 200
-MAX_PAGES = 10
-MAX_DEPTH = 2
+MAX_PAGES = 30
+MAX_DEPTH = 3
 MAX_INTERACTIONS_PER_PAGE = 8
 MAX_REPRESENTATIVE_URLS_PER_SIGNATURE = 2
 
@@ -852,6 +852,26 @@ async def _run_deterministic_bfs(
         )
 
 
+def _split_cookie_header_for_playwright(
+    target: str,
+    headers: Mapping[str, str],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Separate ``Cookie`` headers into origin-scoped Playwright ``add_cookies`` records."""
+    parsed = urlsplit(target)
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}" if parsed.netloc else target
+    clean_headers: dict[str, str] = {}
+    pw_cookies: list[dict[str, Any]] = []
+    for k, v in headers.items():
+        if k.casefold() == "cookie":
+            for part in v.split(";"):
+                name, sep, val = part.strip().partition("=")
+                if sep and name.strip():
+                    pw_cookies.append({"name": name.strip(), "value": val.strip(), "url": origin})
+        else:
+            clean_headers[k] = v
+    return clean_headers, pw_cookies
+
+
 def _validate_explore_args(
     target: str,
     requested_actions: list[dict[str, Any]],
@@ -940,11 +960,14 @@ async def explore_browser(
         context_kwargs: dict[str, Any] = {}
         if proxy:
             context_kwargs["proxy"] = proxy
-        if validated_headers:
-            context_kwargs["extra_http_headers"] = validated_headers
+        clean_headers, pw_cookies = _split_cookie_header_for_playwright(target, validated_headers)
+        if clean_headers:
+            context_kwargs["extra_http_headers"] = clean_headers
         if storage_state_path is not None:
             context_kwargs["storage_state"] = storage_state_path
         context = await browser.new_context(**context_kwargs)
+        if pw_cookies and hasattr(context, "add_cookies"):
+            await context.add_cookies(pw_cookies)
         page = await context.new_page()
     except TimeoutError as exc:
         if owns_playwright and playwright is not None:

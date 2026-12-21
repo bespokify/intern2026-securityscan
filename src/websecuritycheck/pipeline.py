@@ -544,8 +544,8 @@ def build_multi_source_recon_steps(
     graphql_path: str = "/graphql",
     auth: ReconAuthConfig | None = None,
     openapi_paths: Sequence[str] = OPENAPI_PATHS,
-    browser_max_pages: int = 10,
-    browser_max_depth: int = 2,
+    browser_max_pages: int = 25,
+    browser_max_depth: int = 3,
     html_spider_max_pages: int = 25,
     html_spider_max_depth: int = 2,
 ) -> list[ReconStep]:
