@@ -369,10 +369,18 @@ async def test_run_subprocess_defaults_to_devnull_stdin(monkeypatch):
     captured_kwargs: dict = {}
 
     class _FakeProc:
+        pid = 12345
         returncode = 0
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            return b"ok", b""
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(b"ok")
+            self.stdout.feed_eof()
+            self.stderr = asyncio.StreamReader()
+            self.stderr.feed_eof()
+
+        async def wait(self) -> int:
+            return 0
 
         def kill(self) -> None:
             pass
@@ -401,13 +409,21 @@ async def test_run_subprocess_use_pty_stdin_opens_and_closes_fds(monkeypatch):
     captured_stdin: list[int] = []
 
     class _FakeProc:
+        pid = 12346
         returncode = 0
 
-        async def communicate(self) -> tuple[bytes, bytes]:
-            # slave_fd must already be closed in parent before communicate; master stays open
+        def __init__(self) -> None:
+            self.stdout = asyncio.StreamReader()
+            self.stdout.feed_data(b"pty-ok")
+            self.stdout.feed_eof()
+            self.stderr = asyncio.StreamReader()
+            self.stderr.feed_eof()
+
+        async def wait(self) -> int:
+            # slave_fd must already be closed in parent before wait completes; master stays open
             assert 102 in closed_fds
             assert 101 not in closed_fds
-            return b"pty-ok", b""
+            return 0
 
         def kill(self) -> None:
             pass

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import os
 import re
+import signal
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -18,31 +19,121 @@ ALLOWED_XSS_METHODS = frozenset({"GET", "POST"})
 MAX_PARAM_LENGTH = 256
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 
+_ALLOWED_ENV_KEYS = (
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+)
+_WINDOWS_EXTRA_ENV_KEYS = ("SYSTEMROOT", "COMSPEC")
+
+_SENSITIVE_KEY_ALT = (
+    r"password|passwd|pwd|secret|client[_-]?secret|secret[_-]?key|private[_-]?key|"
+    r"token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
+    r"csrf(?:middleware)?token|csrf|xsrf(?:[_-]?token)?|api[_-]?key|apikey|"
+    r"session(?:[_-]?id|id)?|sid|jwt|sig|signature|"
+    r"(?:proxy-)?authorization|cookie|set-cookie|"
+    r"x-api-key|x-auth-token|x-csrf-token|x-xsrf-token"
+)
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "client_secret",
+        "secret_key",
+        "private_key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "csrf",
+        "csrftoken",
+        "csrfmiddlewaretoken",
+        "xsrf",
+        "xsrf_token",
+        "api_key",
+        "apikey",
+        "session",
+        "sessionid",
+        "session_id",
+        "sid",
+        "jwt",
+        "auth",
+        "sig",
+        "signature",
+        "x_api_key",
+        "x_auth_token",
+        "x_csrf_token",
+        "x_xsrf_token",
+    }
+)
+
 _PARAM_SAFE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,256}$")
 _SENSITIVE_HEADER_RE = re.compile(
-    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token)"
+    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)(.+)$"
 )
 _ESCAPED_SENSITIVE_HEADER_RE = re.compile(
-    r"(?i)((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token)"
+    r"(?i)((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)((?:(?!\\r|\\n|\"|\r|\n).)+)"
 )
+_URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^\s/@\"'<>]+)@")
 _BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}")
+_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
+_SENSITIVE_JSON_KV_RE = re.compile(
+    rf'(?i)(["\'](?:{_SENSITIVE_KEY_ALT})["\']\s*:\s*)(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')'
+)
 _SENSITIVE_KV_RE = re.compile(
-    r"(?i)(\b(?:password|passwd|secret|token|api_key|apikey|access_token|refresh_token|"
-    r"sessionid|session_id)\b\s*[:=]\s*)([\"']?)([^&\s,;\"'\r\n]+)\2"
+    rf"(?i)((?<![A-Za-z0-9])(?:{_SENSITIVE_KEY_ALT})(?![A-Za-z0-9])\s*[:=]\s*)"
+    r"([\"']?)([^&\s,;\"'\r\n]+)\2"
 )
 
 Runner = Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]]
 
 
 def redact_sensitive_text(text: str) -> str:
-    """Redact credentials, cookies, tokens, and secrets from text before persistence."""
+    """Redact credentials, cookies, tokens, JWTs, userinfo, and secrets before persistence."""
     redacted = _SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", text)
     redacted = _ESCAPED_SENSITIVE_HEADER_RE.sub(r"\1\2[REDACTED]", redacted)
+    redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", redacted)
     redacted = _BEARER_RE.sub(r"\1 [REDACTED]", redacted)
+    redacted = _JWT_RE.sub("[REDACTED]", redacted)
+    redacted = _SENSITIVE_JSON_KV_RE.sub(r'\1"[REDACTED]"', redacted)
     redacted = _SENSITIVE_KV_RE.sub(r"\1\2[REDACTED]\2", redacted)
     return redacted
+
+
+def redact_url_secrets(url: str) -> str:
+    """Strip/redact URL userinfo and sensitive query parameters before persistence."""
+    try:
+        split = urlsplit(url)
+    except ValueError:
+        return redact_sensitive_text(url)
+    netloc = split.netloc
+    if "@" in netloc:
+        netloc = f"[REDACTED]@{netloc.rsplit('@', 1)[1]}"
+    query = split.query
+    if query:
+        pairs = parse_qsl(query, keep_blank_values=True)
+        redacted_pairs = [
+            (
+                key,
+                "[REDACTED]"
+                if key.casefold().replace("-", "_") in _SENSITIVE_QUERY_KEYS
+                else value,
+            )
+            for key, value in pairs
+        ]
+        query = urlencode(redacted_pairs, safe="[]")
+    rebuilt = urlunsplit((split.scheme, netloc, split.path, query, split.fragment))
+    return redact_sensitive_text(rebuilt)
 
 
 def resolve_executable(
@@ -191,27 +282,59 @@ def merge_headers_and_cookies(
     return merged
 
 
+def validate_cookie_header(cookie_header: str) -> dict[str, str]:
+    """Parse and validate an HTTP Cookie header string against injection/delimiters."""
+    if any(ch in cookie_header for ch in "\r\n\x00"):
+        raise ToolError("E_INVALID_ARGUMENT", "Cookie header contains forbidden characters")
+    parsed: dict[str, str] = {}
+    if not cookie_header.strip():
+        return parsed
+    for chunk in cookie_header.split(";"):
+        part = chunk.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ToolError("E_INVALID_ARGUMENT", "Cookie header entry is invalid")
+        name, value = part.split("=", 1)
+        if any(ch in name for ch in "\r\n\x00=; \t") or not name.strip():
+            raise ToolError("E_INVALID_ARGUMENT", "cookie name is invalid")
+        if any(ch in value for ch in "\r\n\x00;"):
+            raise ToolError("E_INVALID_ARGUMENT", "cookie value contains forbidden characters")
+        parsed[name.strip()] = value.strip()
+    return parsed
+
+
 def split_raw_request(raw_request: str) -> tuple[str, str, dict[str, str], str]:
-    """Split an HTTP/1.1 raw request into method, target, headers, and body."""
+    """Split and strictly validate an HTTP/1.1 raw request into components."""
     normalized = raw_request.replace("\r\n", "\n")
     head, _, body = normalized.partition("\n\n")
     lines = head.split("\n")
-    if not lines or " " not in lines[0]:
+    if not lines or " " not in lines[0] or any(ch in lines[0] for ch in "\r\n\x00"):
         raise ToolError("E_INVALID_ARGUMENT", "raw_request is not a valid HTTP/1.1 request")
     parts = lines[0].split(" ")
     if len(parts) < 2:
         raise ToolError("E_INVALID_ARGUMENT", "raw_request request-line is invalid")
     req_method = parts[0].strip().upper()
     req_target = parts[1].strip()
+    if not req_method or not req_target:
+        raise ToolError("E_INVALID_ARGUMENT", "raw_request request-line is invalid")
     headers: dict[str, str] = {}
     for line in lines[1:]:
-        if ":" not in line:
+        if line == "":
             continue
+        if ":" not in line:
+            raise ToolError("E_INVALID_ARGUMENT", "raw_request contains malformed header line")
         key, value = line.split(":", 1)
-        if any(ch in key for ch in "\r\n\x00") or any(ch in value for ch in "\r\n\x00"):
+        if (
+            not key
+            or key != key.strip()
+            or any(ord(ch) <= 32 or ord(ch) == 127 or ch == ":" for ch in key)
+        ):
+            raise ToolError("E_INVALID_ARGUMENT", "raw_request header name is invalid")
+        if any(ch in value for ch in "\r\n\x00"):
             raise ToolError("E_INVALID_ARGUMENT", "raw_request contains invalid header characters")
-        headers[key.strip()] = value.strip()
-    return req_method, req_target, headers, body
+        headers[key] = value.strip()
+    return req_method, req_target, validate_header_map(headers), body
 
 
 def set_query_param(url: str, parameter_name: str, value: str, *, overwrite: bool = False) -> str:
@@ -271,12 +394,76 @@ def assert_no_forbidden_flags(
             )
 
 
-def write_ephemeral_file(path: Path, content: str) -> Path:
-    """Write a temporary file with restricted 0o600 permissions (best-effort)."""
-    path.write_text(content, encoding="utf-8")
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
-    return path
+def write_ephemeral_file(directory: Path, filename: str, content: str) -> Path:
+    """Atomically create a temporary file with 0o600 permissions (no TOCTOU chmod)."""
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+    ):
+        raise ToolError("E_INVALID_ARGUMENT", "ephemeral filename is invalid")
+    target = Path(directory) / filename
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(target, flags, 0o600)
+    try:
+        stream = os.fdopen(fd, "wb")
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
+    with stream:
+        stream.write(content.encode("utf-8"))
+    return target
+
+
+def build_sanitized_subprocess_env() -> dict[str, str]:
+    """Build a minimal allowlisted environment for Layer 6 child processes."""
+    allowed = (
+        _ALLOWED_ENV_KEYS + _WINDOWS_EXTRA_ENV_KEYS if os.name == "nt" else _ALLOWED_ENV_KEYS
+    )
+    return {key: os.environ[key] for key in allowed if key in os.environ}
+
+
+def _kill_process_tree(process: asyncio.subprocess.Process) -> None:
+    if os.name != "nt" and hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+        pid = getattr(process, "pid", None)
+        if isinstance(pid, int) and pid > 0:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(pid, signal.SIGKILL)
+                return
+    with contextlib.suppress(ProcessLookupError, OSError):
+        process.kill()
+
+
+async def _read_stream_capped(
+    stream: asyncio.StreamReader | None,
+    limit: int,
+    *,
+    tool_label: str,
+) -> bytes:
+    if stream is None:
+        return b""
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = max(1, min(65536, limit + 1))
+    while True:
+        chunk = await stream.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ToolError("E_TOOL_FAILED", f"{tool_label} output exceeded the size limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def build_redacted_manifest(
@@ -311,13 +498,14 @@ async def run_subprocess(
     *,
     tool_label: str,
     use_pty_stdin: bool = False,
+    max_output_bytes: int = MAX_OUTPUT_BYTES,
 ) -> tuple[int, bytes, bytes]:
-    """Execute a bounded subprocess without shell interpolation.
+    """Execute a bounded subprocess without shell interpolation or env leakage.
 
-    Always isolates child stdin from the parent process (defaulting to ``DEVNULL``)
-    so subprocesses never inherit pipe/heredoc/MCP-stdio descriptors. When
-    ``use_pty_stdin=True`` on POSIX hosts, attaches a temporary PTY slave to child
-    stdin so CLI tools that inspect ``isatty()`` (such as SQLMap) do not exit early.
+    Isolates child stdin from the parent process (defaulting to ``DEVNULL``),
+    sanitizes child environment variables via ``build_sanitized_subprocess_env``,
+    streams stdout/stderr under a strict byte cap, and kills the POSIX process
+    group on timeout, overflow, or cancellation.
     """
     master_fd: int | None = None
     slave_fd: int | None = None
@@ -326,14 +514,18 @@ async def run_subprocess(
         master_fd, slave_fd = os.openpty()
         stdin_arg = slave_fd
 
+    exec_kwargs: dict[str, Any] = {
+        "stdin": stdin_arg,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "env": build_sanitized_subprocess_env(),
+    }
+    if os.name != "nt":
+        exec_kwargs["start_new_session"] = True
+
     try:
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=stdin_arg,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+            process = await asyncio.create_subprocess_exec(*argv, **exec_kwargs)
         except FileNotFoundError as exc:
             raise ToolError(
                 "E_TOOL_UNAVAILABLE", f"{tool_label} executable is not available"
@@ -348,19 +540,56 @@ async def run_subprocess(
                     os.close(slave_fd)
                 slave_fd = None
 
+        stdout_task = asyncio.create_task(
+            _read_stream_capped(process.stdout, max_output_bytes, tool_label=tool_label)
+        )
+        stderr_task = asyncio.create_task(
+            _read_stream_capped(process.stderr, max_output_bytes, tool_label=tool_label)
+        )
+        wait_task = asyncio.create_task(process.wait())
+        tasks = (stdout_task, stderr_task, wait_task)
+
+        async def _abort_and_reap(*, cancel_wait_immediately: bool = False) -> None:
+            _kill_process_tree(process)
+            for task in (stdout_task, stderr_task):
+                if not task.done():
+                    task.cancel()
+            if cancel_wait_immediately:
+                if not wait_task.done():
+                    wait_task.cancel()
+            else:
+                with contextlib.suppress(Exception, TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(wait_task), timeout=2.0)
+                if not wait_task.done():
+                    wait_task.cancel()
+            transport = getattr(process, "_transport", None)
+            if transport is not None:
+                with contextlib.suppress(Exception):
+                    transport.close()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            done, pending = await asyncio.wait_for(
+                asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION),
+                timeout=timeout,
+            )
+            for task in done:
+                exc = task.exception()
+                if exc is not None:
+                    raise exc
+            if pending:
+                await asyncio.wait_for(asyncio.gather(*pending), timeout=timeout)
         except TimeoutError as exc:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.communicate()
+            await _abort_and_reap()
             raise ToolError("E_TIMEOUT", f"{tool_label} execution timed out") from exc
         except asyncio.CancelledError:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.communicate()
+            await _abort_and_reap(cancel_wait_immediately=True)
             raise
-        return process.returncode or 0, stdout, stderr
+        except BaseException:
+            await _abort_and_reap()
+            raise
+
+        return process.returncode or 0, stdout_task.result(), stderr_task.result()
     finally:
         if slave_fd is not None:
             with contextlib.suppress(OSError):

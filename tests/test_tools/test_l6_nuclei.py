@@ -23,7 +23,24 @@ def async_test(function):
     return wrapper
 
 
-def _write_safe_template(root: Path, filename: str = "cve-demo.yaml") -> Path:
+def _write_allowlist(root: Path, entries: dict[str, tuple[str, Path]]) -> None:
+    import hashlib
+
+    templates: dict[str, dict] = {}
+    for ref, (tpl_id, path) in entries.items():
+        digest = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        templates[ref] = {
+            "template_id": tpl_id,
+            "file": path.name,
+            "sha256": digest,
+        }
+    (root / "allowlist.json").write_text(
+        json.dumps({"schema_version": "0.2.0", "templates": templates}),
+        encoding="utf-8",
+    )
+
+
+def _write_safe_template(root: Path, filename: str = "cve-demo.yaml", *, pin: bool = True) -> Path:
     tpl = root / filename
     tpl.write_text(
         """id: cve-2021-41773-safe
@@ -45,6 +62,8 @@ http:
 """,
         encoding="utf-8",
     )
+    if pin:
+        _write_allowlist(root, {"tpl-cve-2021-41773-safe": ("cve-2021-41773-safe", tpl)})
     return tpl
 
 
@@ -114,7 +133,7 @@ async def test_check_cve_nuclei_runs_safe_argv_isolates_config_and_redacts_secre
 def test_validate_allowlisted_template_blocks_traversal_oob_and_unsafe_protocols(tmp_path: Path):
     root = tmp_path / "allowlist"
     root.mkdir()
-    outside = _write_safe_template(tmp_path, "outside.yaml")
+    outside = _write_safe_template(tmp_path, "outside.yaml", pin=False)
 
     with pytest.raises(ToolError) as exc_escape:
         nuclei.validate_allowlisted_template(outside, allowlist_root=root)
@@ -125,24 +144,33 @@ def test_validate_allowlisted_template_blocks_traversal_oob_and_unsafe_protocols
         "id: bad-oob\ninfo:\n  name: Bad\nhttp:\n  - path: ['{{interactsh-url}}']\n",
         encoding="utf-8",
     )
-    with pytest.raises(ToolError) as exc_oob:
-        nuclei.validate_allowlisted_template(oob_tpl, allowlist_root=root)
-    assert exc_oob.value.code == "E_INVALID_ARGUMENT"
-
     code_tpl = root / "code.yaml"
     code_tpl.write_text(
         "id: bad-code\ninfo:\n  name: Bad\ncode:\n  - engine: ['sh']\n",
         encoding="utf-8",
     )
-    with pytest.raises(ToolError) as exc_code:
-        nuclei.validate_allowlisted_template(code_tpl, allowlist_root=root)
-    assert exc_code.value.code == "E_INVALID_ARGUMENT"
-
     dos_tpl = root / "dos.yaml"
     dos_tpl.write_text(
         "id: bad-dos\ninfo:\n  name: Bad\n  tags: cve,dos\nhttp:\n  - method: GET\n",
         encoding="utf-8",
     )
+    # Pin all three so static YAML inspection runs after SHA-256 verification.
+    _write_allowlist(
+        root,
+        {
+            "tpl-bad-oob": ("bad-oob", oob_tpl),
+            "tpl-bad-code": ("bad-code", code_tpl),
+            "tpl-bad-dos": ("bad-dos", dos_tpl),
+        },
+    )
+    with pytest.raises(ToolError) as exc_oob:
+        nuclei.validate_allowlisted_template(oob_tpl, allowlist_root=root)
+    assert exc_oob.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError) as exc_code:
+        nuclei.validate_allowlisted_template(code_tpl, allowlist_root=root)
+    assert exc_code.value.code == "E_INVALID_ARGUMENT"
+
     with pytest.raises(ToolError) as exc_dos:
         nuclei.validate_allowlisted_template(dos_tpl, allowlist_root=root)
     assert exc_dos.value.code == "E_INVALID_ARGUMENT"

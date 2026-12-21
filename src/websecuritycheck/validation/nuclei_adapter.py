@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -38,54 +36,14 @@ from .verifier import verify_cve_safe_check_proofs
 L6CheckCveFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
-_SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
-
-
 def _verify_allowlist_sha256(template_paths: Sequence[Path], allowlist_root: Path | None) -> bool:
-    """Fail-closed normalized-LF SHA-256 verification against allowlist.json."""
+    """Fail-closed allowlist SHA-256 and safety check delegated to Layer 6."""
     if allowlist_root is None:
         return False
-    try:
-        root_resolved = allowlist_root.resolve()
-    except OSError:
-        return False
-    index_file = root_resolved / "allowlist.json"
-    if not index_file.is_file():
-        return False
-    try:
-        payload = json.loads(index_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    entries = payload.get("templates") if isinstance(payload, dict) else None
-    if not isinstance(entries, dict):
-        return False
-    expected_by_path: dict[Path, str] = {}
-    for meta in entries.values():
-        if not isinstance(meta, dict) or not isinstance(meta.get("file"), str):
-            continue
-        sha = meta.get("sha256")
-        if not isinstance(sha, str) or not _SHA256_HEX_RE.fullmatch(sha.strip().lower()):
-            continue
-        try:
-            resolved_entry = (root_resolved / meta["file"]).resolve()
-            if not resolved_entry.is_relative_to(root_resolved):
-                continue
-        except OSError:
-            continue
-        expected_by_path[resolved_entry] = sha.strip().lower()
     for path in template_paths:
         try:
-            resolved_tpl = path.resolve(strict=True)
-        except OSError:
-            return False
-        expected = expected_by_path.get(resolved_tpl)
-        if expected is None:
-            return False
-        try:
-            actual = hashlib.sha256(resolved_tpl.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-        except OSError:
-            return False
-        if actual != expected:
+            l6_nuclei.validate_allowlisted_template(path, allowlist_root=allowlist_root)
+        except ToolError:
             return False
     return True
 

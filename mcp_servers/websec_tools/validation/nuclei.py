@@ -8,6 +8,8 @@ and redacted artifact manifests.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -29,6 +31,7 @@ from ._common import (
     compute_per_request_timeout,
     merge_headers_and_cookies,
     redact_sensitive_text,
+    redact_url_secrets,
     resolve_executable,
     run_subprocess,
     validate_cookie_map,
@@ -52,6 +55,8 @@ MAX_FINDINGS = 50
 MAX_TEMPLATES_PER_RUN = 20
 
 _CVE_ID_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+_TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
+_SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 _OOB_YAML_RE = re.compile(r"interactsh|\boast\.", re.IGNORECASE)
 _REPO_DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "config" / "nuclei_templates"
 
@@ -205,12 +210,142 @@ def _extract_tags(info_section: Any) -> set[str]:
     return set()
 
 
+def verify_template_sha256(resolved_path: Path, allowlist_root: Path) -> bytes:
+    """Fail-closed normalized-LF SHA-256 verification against allowlist.json.
+
+    Returns the normalized-LF bytes verified against the pinned SHA-256 digest so
+    callers parse the exact bytes that passed integrity verification.
+    """
+    root_resolved = allowlist_root.resolve()
+    index_file = root_resolved / "allowlist.json"
+    if not index_file.is_file():
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Offline Nuclei allowlist.json is missing",
+        )
+    try:
+        payload = json.loads(index_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Offline Nuclei allowlist.json is malformed",
+        ) from exc
+
+    entries = payload.get("templates") if isinstance(payload, dict) else None
+    if not isinstance(entries, dict):
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Offline Nuclei allowlist.json must contain a templates mapping",
+        )
+
+    expected_sha: str | None = None
+    for meta in entries.values():
+        if not isinstance(meta, dict) or not isinstance(meta.get("file"), str):
+            continue
+        try:
+            resolved_entry = (root_resolved / meta["file"]).resolve()
+        except OSError:
+            continue
+        if not resolved_entry.is_relative_to(root_resolved):
+            continue
+        if resolved_entry != resolved_path:
+            continue
+        sha = meta.get("sha256")
+        if not isinstance(sha, str) or not _SHA256_HEX_RE.fullmatch(sha.strip().lower()):
+            raise ToolError(
+                "E_POLICY_BLOCKED",
+                "Allowlisted Nuclei template SHA-256 format is invalid",
+            )
+        expected_sha = sha.strip().lower()
+        break
+
+    if expected_sha is None:
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Template is not pinned in allowlist.json",
+        )
+
+    try:
+        normalized_bytes = resolved_path.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as exc:
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Allowlisted template could not be read for integrity verification",
+        ) from exc
+
+    actual_sha = hashlib.sha256(normalized_bytes).hexdigest()
+    if not hmac.compare_digest(actual_sha, expected_sha):
+        raise ToolError(
+            "E_POLICY_BLOCKED",
+            "Allowlisted template SHA-256 digest mismatch",
+        )
+    return normalized_bytes
+
+
+def _is_truthy_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "yes", "1"}
+    return bool(value)
+
+
+def _validate_http_request_blocks(parsed: dict[str, Any]) -> None:
+    """Enforce GET-only, no raw requests, and no cross-host redirects."""
+    if any(
+        str(k).casefold() == "redirects" and _is_truthy_flag(v)
+        for k, v in parsed.items()
+    ):
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            "template cross-host redirects are forbidden; use host-redirects instead",
+        )
+    total_blocks = 0
+    for key, value in parsed.items():
+        if str(key).casefold() not in ALLOWED_PROTOCOL_KEYS:
+            continue
+        if not isinstance(value, list) or not value:
+            raise ToolError(
+                "E_INVALID_ARGUMENT",
+                "template HTTP request block must be a non-empty list",
+            )
+        for req in value:
+            if not isinstance(req, dict):
+                raise ToolError(
+                    "E_INVALID_ARGUMENT",
+                    "template HTTP request entries must be mappings",
+                )
+            lowered_map = {str(rk).casefold(): rv for rk, rv in req.items()}
+            if "raw" in lowered_map:
+                raise ToolError(
+                    "E_INVALID_ARGUMENT",
+                    "template raw HTTP requests are forbidden",
+                )
+            if "redirects" in lowered_map and _is_truthy_flag(lowered_map["redirects"]):
+                raise ToolError(
+                    "E_INVALID_ARGUMENT",
+                    "template cross-host redirects are forbidden; use host-redirects instead",
+                )
+            method = lowered_map.get("method")
+            if not isinstance(method, str) or method.strip().upper() != "GET":
+                raise ToolError(
+                    "E_INVALID_ARGUMENT",
+                    "allowlisted Nuclei templates must use method GET only",
+                )
+            total_blocks += 1
+    if total_blocks == 0:
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            "template must define at least one safe GET HTTP check",
+        )
+
+
 def validate_allowlisted_template(
     template_path: str | Path,
     *,
     allowlist_root: Path,
 ) -> tuple[str, Path]:
-    """Validate template containment inside allowlist_root and static YAML safety."""
+    """Validate containment, SHA-256 pinning, and static YAML safety."""
     root_resolved = allowlist_root.resolve()
     raw_str = str(template_path)
     if (
@@ -236,7 +371,8 @@ def validate_allowlisted_template(
     if not resolved.is_file() or resolved.suffix.lower() not in {".yaml", ".yml"}:
         raise ToolError("E_INVALID_ARGUMENT", "allowlisted template must be a YAML file")
 
-    raw_text = resolved.read_text(encoding="utf-8", errors="replace")
+    normalized_bytes = verify_template_sha256(resolved, root_resolved)
+    raw_text = normalized_bytes.decode("utf-8", errors="replace")
     if _OOB_YAML_RE.search(raw_text):
         raise ToolError(
             "E_INVALID_ARGUMENT",
@@ -252,8 +388,11 @@ def validate_allowlisted_template(
         raise ToolError("E_INVALID_ARGUMENT", "allowlisted template root must be a YAML mapping")
 
     template_id = parsed.get("id")
-    if not isinstance(template_id, str) or not template_id.strip():
-        raise ToolError("E_INVALID_ARGUMENT", "allowlisted template must declare a non-empty id")
+    if not isinstance(template_id, str) or not _TEMPLATE_ID_RE.fullmatch(template_id):
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            "allowlisted template id must match ^[a-z0-9][a-z0-9._-]{0,127}$",
+        )
 
     keys = {str(k).casefold() for k in parsed}
     forbidden_proto = keys & FORBIDDEN_PROTOCOL_KEYS
@@ -276,7 +415,8 @@ def validate_allowlisted_template(
             f"template carries forbidden tag(s): {', '.join(sorted(bad_tags))}",
         )
 
-    return template_id.strip(), resolved
+    _validate_http_request_blocks(parsed)
+    return template_id, resolved
 
 
 def _assert_safe_argv(argv: list[str]) -> None:
@@ -297,9 +437,10 @@ def _assert_safe_argv(argv: list[str]) -> None:
 
 
 def _build_nuclei_config(headers: dict[str, str]) -> str | None:
-    if not headers:
+    filtered = {name: value for name, value in headers.items() if name.casefold() != "host"}
+    if not filtered:
         return None
-    header_lines = [f"{name}: {value}" for name, value in headers.items()]
+    header_lines = [f"{name}: {value}" for name, value in filtered.items()]
     return yaml.safe_dump({"header": header_lines}, sort_keys=True)
 
 
@@ -330,6 +471,7 @@ def parse_nuclei_output(
     technology_version: str | None = None,
 ) -> NucleiExecutionData:
     """Parse Nuclei JSONL output into structured, redacted findings and manifests."""
+    safe_target = redact_url_secrets(target)
     records = _parse_jsonl_records(jsonl_output_text) or _parse_jsonl_records(stdout_text)
     lowered_logs = "\n".join(part for part in (stdout_text, stderr_text) if part).casefold()
 
@@ -357,8 +499,13 @@ def parse_nuclei_output(
             cve_ids = []
 
         matcher_name = str(rec.get("matcher-name") or "").strip() or None
-        matched_at = str(rec.get("matched-at") or rec.get("host") or "").strip() or None
-        extracted = [str(item) for item in (rec.get("extracted-results") or []) if str(item)]
+        matched_at_raw = str(rec.get("matched-at") or rec.get("host") or "").strip() or None
+        matched_at = redact_url_secrets(matched_at_raw) if matched_at_raw else None
+        extracted = [
+            redact_sensitive_text(str(item))
+            for item in (rec.get("extracted-results") or [])
+            if str(item)
+        ]
         req_raw = str(rec.get("request") or "").strip()
         resp_raw = str(rec.get("response") or "").strip()
         redacted_req = redact_sensitive_text(req_raw)[:1024] if req_raw else None
@@ -434,7 +581,7 @@ def parse_nuclei_output(
             media_type="text/plain",
             metadata={
                 "tool": "nuclei",
-                "target": target,
+                "target": safe_target,
                 "executed_template_ids": executed_template_ids,
                 "cve_id": cve_id,
             },
@@ -449,14 +596,14 @@ def parse_nuclei_output(
                 media_type="text/plain",
                 metadata={
                     "tool": "nuclei",
-                    "target": target,
+                    "target": safe_target,
                     "matched_template_ids": matched_template_ids,
                 },
             )
         )
 
     return NucleiExecutionData(
-        target=target,
+        target=safe_target,
         cve_id=cve_id,
         technology_name=technology_name,
         technology_version=technology_version,
@@ -531,7 +678,11 @@ async def check_cve_nuclei(
             seen_paths.add(resolved_path)
             validated_templates.append((tpl_id, resolved_path))
 
-    safe_headers = validate_header_map(headers)
+    safe_headers = {
+        name: value
+        for name, value in validate_header_map(headers).items()
+        if name.casefold() != "host"
+    }
     safe_cookies = validate_cookie_map(cookies)
     merged_headers = merge_headers_and_cookies(safe_headers, safe_cookies)
 
@@ -582,7 +733,7 @@ async def check_cve_nuclei(
 
         config_yaml = _build_nuclei_config(merged_headers)
         if config_yaml:
-            cfg_file = write_ephemeral_file(tmp_path / "nuclei_config.yaml", config_yaml)
+            cfg_file = write_ephemeral_file(tmp_path, "nuclei_config.yaml", config_yaml)
             argv.extend(["-config", str(cfg_file)])
 
         _assert_safe_argv(argv)

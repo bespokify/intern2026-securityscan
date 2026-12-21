@@ -30,11 +30,13 @@ from ._common import (
     header_get_ci,
     header_set_ci,
     redact_sensitive_text,
+    redact_url_secrets,
     resolve_executable,
     run_subprocess,
     set_form_param,
     set_query_param,
     split_raw_request,
+    validate_cookie_header,
     validate_cookie_map,
     validate_header_map,
     validate_parameter_name,
@@ -53,6 +55,7 @@ MAX_FINDINGS = 20
 MAX_INJECTION_HINT_LENGTH = 64
 MIN_UNION_COLUMNS = 1
 MAX_UNION_COLUMNS = 20
+_MAX_PREFLIGHT_BYTES = 256_000
 _CLI_FLAG_LIKE_RE = re.compile(r"^\s*-+[A-Za-z]")
 
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
@@ -324,6 +327,48 @@ _format_cookie_header = format_cookie_header
 _split_raw_request = split_raw_request
 
 
+def _assert_matching_host(host_value: str, expected_netloc: str) -> None:
+    if host_value.strip().casefold() != expected_netloc.casefold():
+        raise ToolError("E_INVALID_ARGUMENT", "Host header does not match target origin")
+
+
+def _assert_origin_form_target(raw_target: str) -> None:
+    if (
+        not raw_target.startswith("/")
+        or raw_target.startswith("//")
+        or "://" in raw_target
+        or any(ord(ch) <= 32 or ord(ch) == 127 for ch in raw_target)
+    ):
+        raise ToolError("E_INVALID_ARGUMENT", "raw_request target must be origin-form")
+
+
+def _reject_unexpected_markers(
+    *,
+    req_path: str,
+    req_body: str,
+    headers: dict[str, str],
+    cookies: dict[str, str],
+    sample_value: str,
+) -> None:
+    if "*" in req_path or "*" in req_body or "*" in sample_value:
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            "unexpected '*' injection marker outside target parameter slot",
+        )
+    for name, value in headers.items():
+        if "*" in name or "*" in value:
+            raise ToolError(
+                "E_INVALID_ARGUMENT",
+                "unexpected '*' injection marker in HTTP headers",
+            )
+    for name, value in cookies.items():
+        if "*" in name or "*" in value:
+            raise ToolError(
+                "E_INVALID_ARGUMENT",
+                "unexpected '*' injection marker in cookies",
+            )
+
+
 def _build_request_and_profile(
     *,
     target: str,
@@ -339,20 +384,45 @@ def _build_request_and_profile(
     """Build RFC 7230 HTTP request text, safe SQLMap --level, and optional `-p` parameter."""
 
     split = urlsplit(target)
-    merged_headers = dict(headers)
-    merged_cookies = dict(cookies)
+    merged_headers = validate_header_map(headers)
+    merged_cookies = validate_cookie_map(cookies)
     req_path = f"{split.path or '/'}{f'?{split.query}' if split.query else ''}"
     req_body = body or ""
 
+    caller_host = _header_get_ci(merged_headers, "Host")
+    if caller_host is not None:
+        _assert_matching_host(caller_host, split.netloc)
+
     if raw_request:
         _raw_method, raw_target, raw_headers, raw_body = _split_raw_request(raw_request)
+        if raw_target:
+            _assert_origin_form_target(raw_target)
+        validated_raw_headers = validate_header_map(raw_headers)
+        raw_host = _header_get_ci(validated_raw_headers, "Host")
+        if raw_host is not None:
+            _assert_matching_host(raw_host, split.netloc)
+        raw_cookie = _header_get_ci(validated_raw_headers, "Cookie")
+        if raw_cookie is not None:
+            validate_cookie_header(raw_cookie)
         if not req_body and raw_body:
             req_body = raw_body
         if raw_target and split.query == "" and "?" in raw_target:
             req_path = raw_target
-        for h_name, h_val in raw_headers.items():
+        for h_name, h_val in validated_raw_headers.items():
             if _header_get_ci(merged_headers, h_name) is None:
                 merged_headers[h_name] = h_val
+
+    merged_cookie_hdr = _header_get_ci(merged_headers, "Cookie")
+    if merged_cookie_hdr is not None:
+        validate_cookie_header(merged_cookie_hdr)
+
+    _reject_unexpected_markers(
+        req_path=req_path,
+        req_body=req_body,
+        headers=merged_headers,
+        cookies=merged_cookies,
+        sample_value=sample_value,
+    )
 
     if _header_get_ci(merged_headers, "Host") is None:
         _header_set_ci(merged_headers, "Host", split.netloc)
@@ -418,10 +488,17 @@ def _assert_safe_argv(argv: list[str], *, risk_profile: str = "LOW") -> None:
     if expected_risk_flag is None:
         raise ToolError("E_INVALID_ARGUMENT", f"unsupported risk_profile {risk_profile!r}")
 
-    if "--batch" not in argv or expected_risk_flag not in argv or "--flush-session" not in argv:
+    if (
+        "--batch" not in argv
+        or expected_risk_flag not in argv
+        or "--flush-session" not in argv
+        or "--ignore-proxy" not in argv
+        or "--answers=follow=N" not in argv
+    ):
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            f"SQLMap argv must enforce --batch, {expected_risk_flag}, and --flush-session",
+            f"SQLMap argv must enforce --batch, {expected_risk_flag}, --flush-session, "
+            "--ignore-proxy, and --answers=follow=N",
         )
 
     tech_args = [arg for arg in argv if arg.startswith("--technique=")]
@@ -546,6 +623,7 @@ def parse_sqlmap_output(
 ) -> SQLMapExecutionData:
     """Parse SQLMap stdout, stderr, and session logs into structured, redacted output."""
 
+    safe_target = redact_url_secrets(target)
     combined = "\n".join(part for part in (stdout_text, session_log_text) if part)
     lowered_all = "\n".join(part for part in (combined, stderr_text) if part).casefold()
 
@@ -624,7 +702,7 @@ def parse_sqlmap_output(
         ),
         metadata={
             "tool": "sqlmap",
-            "target": target,
+            "target": safe_target,
             "method": method,
             "parameter_name": parameter_name,
             "parameter_location": parameter_location,
@@ -632,7 +710,7 @@ def parse_sqlmap_output(
     )
 
     return SQLMapExecutionData(
-        target=target,
+        target=safe_target,
         method=method,
         parameter_name=parameter_name,
         parameter_location=parameter_location,
@@ -728,16 +806,31 @@ async def _default_form_preflight_probe(
     headers: dict[str, str] | None = None,
     body: str | None = None,
 ) -> dict[str, Any]:
-    """Bounded, no-redirect GET probe reading up to 256KB HTML for CSRF/form discovery."""
+    """Bounded, no-redirect GET probe streaming up to 256KB HTML for CSRF/form discovery."""
     _ = (method, body)
-    async with httpx.AsyncClient(follow_redirects=False, timeout=timeout_seconds) as client:
-        resp = await client.get(url, headers=headers or {})
+    async with (
+        httpx.AsyncClient(follow_redirects=False, timeout=timeout_seconds) as client,
+        client.stream("GET", url, headers=headers or {}) as resp,
+    ):
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in resp.aiter_bytes():
+            remaining = _MAX_PREFLIGHT_BYTES - total
+            if remaining <= 0:
+                break
+            piece = chunk[:remaining]
+            chunks.append(piece)
+            total += len(piece)
+            if total >= _MAX_PREFLIGHT_BYTES:
+                break
+        encoding = resp.encoding or "utf-8"
+        text = b"".join(chunks).decode(encoding, errors="replace")
         return {
             "data": {
                 "url": url,
                 "final_url": str(resp.url),
                 "status": resp.status_code,
-                "response_body_text": resp.text[:256_000],
+                "response_body_text": text,
             }
         }
 
@@ -909,13 +1002,13 @@ async def detect_sqli(
     per_req_timeout = compute_per_request_timeout(
         validated_timeout,
         default=DEFAULT_PER_REQUEST_TIMEOUT,
-        min_s=MIN_PER_REQUEST_TIMEOUT,
+        min_s=5 if "T" in technique_codes else MIN_PER_REQUEST_TIMEOUT,
         max_s=MAX_PER_REQUEST_TIMEOUT,
     )
 
     with tempfile.TemporaryDirectory(prefix="websec-sqlmap-") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        req_file = write_ephemeral_file(tmp_path / "request.http", raw_http)
+        req_file = write_ephemeral_file(tmp_path, "request.http", raw_http)
         out_dir = tmp_path / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -924,6 +1017,8 @@ async def detect_sqli(
             "-r",
             str(req_file),
             "--batch",
+            "--ignore-proxy",
+            "--answers=follow=N",
             _RISK_FLAG_MAP[normalized_risk],
             f"--level={level}",
             f"--technique={technique_codes}",

@@ -81,7 +81,8 @@ async def test_detect_xss_query_runs_safe_argv_cleans_config_and_redacts_secrets
     assert "--skip-mining-all" in captured_argv
     assert "--only-poc=v,r" in captured_argv
     assert "--worker=1" in captured_argv
-    assert not any(flag in captured_argv for flag in dalfox.FORBIDDEN_FLAGS)
+    unexpected_forbidden = dalfox.FORBIDDEN_FLAGS - {"-o", "--config"}
+    assert not any(flag.casefold() in unexpected_forbidden for flag in captured_argv)
     assert captured_argv[captured_argv.index("-p") + 1] == "q"
     assert not Path(captured_argv[captured_argv.index("--config") + 1]).exists()
     assert any("Authorization: Bearer" in h for h in captured_cfg.get("header", []))
