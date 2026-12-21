@@ -281,13 +281,6 @@ rules:
           - metavariable-regex:
               metavariable: $FORM
               regex: (?i)^(form|formdata|form_data|fd)$
-    pattern-propagators:
-      - pattern: $OBJ.$PROP = $VAL
-        from: $VAL
-        to: $OBJ
-      - pattern: $OBJ[$PROP] = $VAL
-        from: $VAL
-        to: $OBJ
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)

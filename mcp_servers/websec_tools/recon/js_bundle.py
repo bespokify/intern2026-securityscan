@@ -98,21 +98,44 @@ _GENERIC_JS_METHOD_NAMES = frozenset(
         "save",
         "test",
         "exec",
+        "function",
+        "with",
+        "switch",
+        "while",
+        "foreach",
     }
 )
 _ENCLOSING_METHOD_RE = re.compile(
-    r"([A-Za-z_$][A-Za-z0-9_$]{0,31})\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\{"
+    r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]{0,31})\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*$"
 )
 _MAX_WRAPPER_CALL_SITES = 20
 
 
+def _find_enclosing_brace_open(text: str, pos: int, max_lookback: int = 240) -> int | None:
+    """Walk backward from *pos* tracking brace balance to find the immediately enclosing '{'."""
+    depth = 0
+    floor = max(0, pos - max_lookback)
+    for idx in range(pos - 1, floor - 1, -1):
+        ch = text[idx]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                return idx
+            depth -= 1
+    return None
+
+
 def _infer_service_wrapper_body_keys(js_text: str, call_start: int, arg_ident: str) -> list[str]:
     """Infer JSON body keys from callers of a 1-hop JS service wrapper method."""
-    lookback = js_text[max(0, call_start - 240) : call_start]
-    method_matches = list(_ENCLOSING_METHOD_RE.finditer(lookback))
-    if not method_matches:
+    brace_idx = _find_enclosing_brace_open(js_text, call_start, max_lookback=240)
+    if brace_idx is None:
         return []
-    method_name, param_name = method_matches[-1].group(1), method_matches[-1].group(2)
+    header_slice = js_text[max(0, brace_idx - 120) : brace_idx]
+    method_match = _ENCLOSING_METHOD_RE.search(header_slice)
+    if method_match is None:
+        return []
+    method_name, param_name = method_match.group(1), method_match.group(2)
     if (
         len(method_name) < 4
         or param_name != arg_ident
@@ -144,7 +167,10 @@ def _infer_service_wrapper_body_keys(js_text: str, call_start: int, arg_ident: s
                 continue
             assign_win = js_text[max(0, c_match.start() - 300) : c_match.start()]
             assign_matches = list(
-                re.finditer(rf"{re.escape(ref_expr)}\s*=\s*\{{", assign_win)
+                re.finditer(
+                    rf"(?<![A-Za-z0-9_$.]){re.escape(ref_expr)}\s*=\s*\{{",
+                    assign_win,
+                )
             )
             if assign_matches:
                 last_assign = assign_matches[-1]

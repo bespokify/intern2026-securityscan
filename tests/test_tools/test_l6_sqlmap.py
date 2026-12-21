@@ -629,6 +629,26 @@ def test_parse_sqlmap_output_keeps_verified_finding_repeatable_despite_dynamic_c
     )
     assert len(parsed_hit.findings) == 1
     assert parsed_hit.target_stable is True
+    assert "SQLMap reported unstable target responses" in parsed_hit.warnings
+
+    # TIME-based block or finding without Payload must NOT override target_stable=False.
+    parsed_time = sqlmap.parse_sqlmap_output(
+        stdout_text=(
+            "[WARNING] target URL content is not stable (i.e. content differs)\n"
+            "Parameter: name (POST)\n"
+            "    Type: time-based blind\n"
+            "    Title: SQLite > 2.0 AND time-based blind\n"
+            "    Payload: name=admin' AND LIKE('ABCDEFG',UPPER(HEX(RANDOMBLOB(500000000/2))))\n"
+        ),
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["TIME"],
+    )
+    assert parsed_time.target_stable is False
 
     parsed_miss = sqlmap.parse_sqlmap_output(
         stdout_text="[WARNING] target URL content is not stable (i.e. content differs)\n",
@@ -642,5 +662,49 @@ def test_parse_sqlmap_output_keeps_verified_finding_repeatable_despite_dynamic_c
     )
     assert parsed_miss.findings == []
     assert parsed_miss.target_stable is False
+
+
+@async_test
+async def test_detect_sqli_merges_caller_body_with_preflight_csrf_token():
+    captured_req_http: list[str] = []
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        return {
+            "data": {
+                "url": url,
+                "final_url": url,
+                "status": 200,
+                "response_body_text": (
+                    '<form method="POST" action="/injection_sql_lab">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="merged_tok">'
+                    '<input type="text" name="name">'
+                    '<input type="password" name="pass">'
+                    "</form>"
+                ),
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        req_path = Path(argv[argv.index("-r") + 1])
+        captured_req_http.append(req_path.read_text(encoding="utf-8"))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://192.168.137.1:8000/injection_sql_lab",
+        "name",
+        parameter_location="FORM",
+        method="POST",
+        body="name=admin",
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/sqlmap",
+    )
+    assert captured_req_http
+    raw = captured_req_http[0]
+    assert "name=admin" in raw
+    assert "csrfmiddlewaretoken=merged_tok" in raw
+    assert "pass=" in raw
 
 

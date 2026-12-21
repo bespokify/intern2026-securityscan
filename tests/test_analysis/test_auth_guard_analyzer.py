@@ -208,3 +208,36 @@ def test_auth_guard_dev_router_resolution_handles_duplicate_stems_and_venv(tmp_p
     paths = [a.path for a in res.anomalies]
     assert "/prod-private/users" in paths
     assert "/local-private/users" not in paths
+
+
+def test_auth_guard_dev_router_skips_else_branch_and_handles_conditional_imports(
+    tmp_path: Path,
+) -> None:
+    routes_dir = tmp_path / "app" / "api" / "routes"
+    routes_dir.mkdir(parents=True)
+    for name in ("dev_only", "prod_else", "unmatched_ext"):
+        (routes_dir / f"{name}.py").write_text(
+            "from fastapi import APIRouter\n"
+            f"router = APIRouter(prefix='/{name}')\n"
+            "@router.post('/users')\n"
+            f"def create_{name}(): return {{}}\n",
+            encoding="utf-8",
+        )
+    (tmp_path / "app" / "api" / "main.py").write_text(
+        "from fastapi import APIRouter\n"
+        "from third_party_pkg import unmatched_ext\n"
+        "from app.api.routes import prod_else\n"
+        "api_router = APIRouter()\n"
+        "if settings.ENVIRONMENT == 'local':\n"
+        "    from app.api.routes import dev_only\n"
+        "    api_router.include_router(dev_only.router)\n"
+        "    api_router.include_router(unmatched_ext.router)\n"
+        "else:\n"
+        "    api_router.include_router(prod_else.router)\n",
+        encoding="utf-8",
+    )
+    res = analyze_auth_guard_surface(tmp_path)
+    paths = [a.path for a in res.anomalies]
+    assert "/dev_only/users" not in paths
+    assert "/prod_else/users" in paths
+    assert "/unmatched_ext/users" in paths

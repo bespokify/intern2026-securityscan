@@ -861,12 +861,20 @@ def _split_cookie_header_for_playwright(
     origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}" if parsed.netloc else target
     clean_headers: dict[str, str] = {}
     pw_cookies: list[dict[str, Any]] = []
+    is_https = parsed.scheme.lower() == "https"
     for k, v in headers.items():
         if k.casefold() == "cookie":
             for part in v.split(";"):
                 name, sep, val = part.strip().partition("=")
                 if sep and name.strip():
-                    pw_cookies.append({"name": name.strip(), "value": val.strip(), "url": origin})
+                    entry: dict[str, Any] = {
+                        "name": name.strip(),
+                        "value": val.strip(),
+                        "url": origin,
+                    }
+                    if is_https:
+                        entry["secure"] = True
+                    pw_cookies.append(entry)
         else:
             clean_headers[k] = v
     return clean_headers, pw_cookies
@@ -966,9 +974,14 @@ async def explore_browser(
         if storage_state_path is not None:
             context_kwargs["storage_state"] = storage_state_path
         context = await browser.new_context(**context_kwargs)
-        if pw_cookies and hasattr(context, "add_cookies"):
-            await context.add_cookies(pw_cookies)
-        page = await context.new_page()
+        try:
+            if pw_cookies and hasattr(context, "add_cookies"):
+                await context.add_cookies(pw_cookies)
+            page = await context.new_page()
+        except Exception:
+            await context.close()
+            await browser.close()
+            raise
     except TimeoutError as exc:
         if owns_playwright and playwright is not None:
             await playwright.stop()

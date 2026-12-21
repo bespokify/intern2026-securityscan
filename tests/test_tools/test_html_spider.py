@@ -70,3 +70,11 @@ def test_split_cookie_header_for_playwright_hydrates_cookies_and_strips_header()
         {"name": "connect.sid", "value": "abc", "url": "http://192.168.137.1:9090"},
         {"name": "theme", "value": "dark", "url": "http://192.168.137.1:9090"},
     ]
+    https_headers, https_cookies = _split_cookie_header_for_playwright(
+        "https://app.example.com/login",
+        {"cookie": "sid=xyz"},
+    )
+    assert https_headers == {}
+    assert https_cookies == [
+        {"name": "sid", "value": "xyz", "url": "https://app.example.com", "secure": True}
+    ]

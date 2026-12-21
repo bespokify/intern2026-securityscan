@@ -104,3 +104,24 @@ def test_js_bundle_infers_body_keys_across_service_wrapper_call_sites() -> None:
     assert set(by_path["/rest/user/login"]) >= {"email", "password"}
     assert by_path["/rest/noop"] == []
 
+    # 2-arg enclosing method must NOT bleed into preceding login(e),
+    # `function(e)` must NOT match as method name,
+    # and `state={secret:1}` must NOT match minified ref `e`.
+    bleed_bundle = (
+        'class Svc{login(e){return this.http.post(this.host+"/rest/user/login",e)}'
+        'logout(e,t){return this.http.post(this.host+"/rest/user/logout",e)}}'
+        'function(e){return this.http.post(this.host+"/api/fn",e)}'
+        'class SubmitSvc{submit(e){return this.http.post(this.host+"/api/submit",e)}}'
+        "svc.login({email:1});"
+        "x.function({bad:1});"
+        "const state={secret:1};svc.submit(e);"
+    )
+    bleed_eps = {
+        ep["path"]: ep["body_params"]
+        for ep in extract_endpoints_from_js(bleed_bundle, base_origin="http://192.168.137.1:3000")
+        if ep["method"] == "POST"
+    }
+    assert bleed_eps["/rest/user/logout"] == []
+    assert bleed_eps["/api/fn"] == []
+    assert bleed_eps["/api/submit"] == []
+

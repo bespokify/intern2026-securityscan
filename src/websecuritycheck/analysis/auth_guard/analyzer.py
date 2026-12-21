@@ -137,11 +137,13 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
             continue
 
         imports: dict[str, str] = {}
-        for stmt in tree.body:
+        for stmt in ast.walk(tree):
             if isinstance(stmt, ast.Import):
                 for alias in stmt.names:
-                    local = alias.asname or alias.name.split(".")[0]
+                    local = alias.asname or alias.name
                     imports[local] = alias.name
+                    if not alias.asname and "." in alias.name:
+                        imports.setdefault(alias.name.split(".")[0], alias.name.split(".")[0])
             elif isinstance(stmt, ast.ImportFrom):
                 prefix_dots = "." * (stmt.level or 0)
                 base_mod = f"{prefix_dots}{stmt.module or ''}"
@@ -159,9 +161,10 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
         guarded_nodes: set[int] = set()
         for if_node in ast.walk(tree):
             if isinstance(if_node, ast.If) and _is_dev_only_environment_test(if_node.test):
-                guarded_nodes.update(
-                    id(child) for child in ast.walk(if_node) if isinstance(child, ast.Call)
-                )
+                for body_stmt in if_node.body:
+                    guarded_nodes.update(
+                        id(child) for child in ast.walk(body_stmt) if isinstance(child, ast.Call)
+                    )
 
         for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
             fn = call.func
@@ -171,18 +174,27 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
             if not (isinstance(target, ast.Attribute) and target.attr == "router"):
                 continue
             module = target.value
+            dotted_name = ""
             if isinstance(module, ast.Name):
                 local_name = module.id
             elif isinstance(module, ast.Attribute):
                 local_name = module.attr
+                parts: list[str] = []
+                cur: ast.AST = module
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr)
+                    cur = cur.value
+                if isinstance(cur, ast.Name):
+                    parts.append(cur.id)
+                    dotted_name = ".".join(reversed(parts))
             else:
                 continue
 
             resolved: str | None = None
-            mod_spec = imports.get(local_name)
+            mod_spec = imports.get(dotted_name) or imports.get(local_name)
             if mod_spec:
                 resolved = _resolve_python_import(rel_posix, mod_spec, known_py_files)
-            if resolved is None:
+            elif local_name not in imports:
                 cands = stem_to_paths.get(local_name, [])
                 if len(cands) == 1:
                     resolved = cands[0]

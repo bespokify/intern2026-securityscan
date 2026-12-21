@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -553,9 +553,13 @@ def parse_sqlmap_output(
         or "target url is not stable" in lowered_all
         or "responses are not consistent" in lowered_all
     )
-    # Concrete verified SQLMap proofs (Parameter: blocks) remain valid even when
-    # dynamic CSRF tokens emit an earlier instability notice.
-    target_stable = bool(findings) or not unstable_warning_matched
+    # Concrete non-TIME SQLMap proofs with an explicit Payload remain usable even
+    # when dynamic CSRF tokens emit an earlier instability warning (always logged below).
+    has_payloaded_non_time_finding = any(
+        f.technique != "TIME" and bool((f.redacted_payload_summary or "").strip())
+        for f in findings
+    )
+    target_stable = has_payloaded_non_time_finding or not unstable_warning_matched
     waf_detected = bool(
         "waf/ips identified" in lowered_all
         or "heuristics detected web application firewall" in lowered_all
@@ -587,7 +591,7 @@ def parse_sqlmap_output(
     )
 
     warnings: list[str] = []
-    if not target_stable:
+    if unstable_warning_matched or not target_stable:
         warnings.append("SQLMap reported unstable target responses")
     if waf_detected:
         warnings.append("SQLMap detected WAF/IPS filtering signals")
@@ -853,14 +857,26 @@ async def detect_sqli(
         csrf_tok = _extract_csrf_cookie_value(safe_headers, safe_cookies)
         if csrf_tok and _header_get_ci(safe_headers, "X-CSRFToken") is None:
             _header_set_ci(safe_headers, "X-CSRFToken", csrf_tok)
-        if not effective_body and not raw_request and (runner is None or probe_fn is not None):
-            effective_body = await _preflight_form_context(
+        if not raw_request and (runner is None or probe_fn is not None):
+            preflight_body = await _preflight_form_context(
                 target,
                 safe_param,
                 safe_headers,
                 safe_cookies,
                 probe_fn=probe_fn or _default_form_preflight_probe,
             )
+            if preflight_body and not effective_body:
+                effective_body = preflight_body
+            elif preflight_body and effective_body:
+                existing_pairs = parse_qsl(effective_body, keep_blank_values=True)
+                existing_keys = {k for k, _ in existing_pairs}
+                extra_pairs = [
+                    (k, v)
+                    for k, v in parse_qsl(preflight_body, keep_blank_values=True)
+                    if k not in existing_keys
+                ]
+                if extra_pairs:
+                    effective_body = urlencode([*existing_pairs, *extra_pairs])
 
     exe = _resolve_executable(executable)
     raw_http, level, p_flag = _build_request_and_profile(
