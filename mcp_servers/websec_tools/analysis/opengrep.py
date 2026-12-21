@@ -228,23 +228,36 @@ def _is_symlink_or_junction(path: Path) -> bool:
 
 
 def _resolve_reported_path(root: Path, value: str) -> Path:
-    reported = Path(value)
-    if reported.is_absolute():
-        if _is_symlink_or_junction(reported):
-            raise ToolError("E_PARSE", "Opengrep output is invalid")
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\x00" in value
+        or any(ord(c) < 32 for c in value)
+    ):
+        raise ToolError("E_PARSE", "Opengrep output is invalid")
+    try:
+        reported = Path(value)
+        is_abs = reported.is_absolute()
+    except (OSError, ValueError):
+        raise ToolError("E_PARSE", "Opengrep output is invalid") from None
+    if is_abs:
         try:
-            rel_candidate = reported.relative_to(root)
-        except ValueError:
-            rel_candidate = None
-        if rel_candidate is not None:
-            for parent in reported.parents:
-                if parent == root:
-                    break
-                if _is_symlink_or_junction(parent):
-                    raise ToolError("E_PARSE", "Opengrep output is invalid")
-        try:
+            if _is_symlink_or_junction(reported):
+                raise ToolError("E_PARSE", "Opengrep output is invalid")
+            try:
+                rel_candidate = reported.relative_to(root)
+            except ValueError:
+                rel_candidate = None
+            if rel_candidate is not None:
+                for parent in reported.parents:
+                    if parent == root:
+                        break
+                    if _is_symlink_or_junction(parent):
+                        raise ToolError("E_PARSE", "Opengrep output is invalid")
             resolved = reported.resolve(strict=True)
             resolved.relative_to(root)
+        except ToolError:
+            raise
         except (OSError, RuntimeError, ValueError):
             raise ToolError("E_PARSE", "Opengrep output is invalid") from None
         if not is_analyzer_safe(resolved):

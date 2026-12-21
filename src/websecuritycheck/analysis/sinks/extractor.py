@@ -114,6 +114,12 @@ def extract_sink_candidates(
         limitations.add("OPENGREP_SCAN_EMPTY")
 
     raw_scan_norm = scan_path.strip().replace("\\", "/")
+    if raw_scan_norm and ".." in PurePosixPath(raw_scan_norm).parts:
+        return SinkExtractionResult(
+            limitations=[
+                f"Refused Opengrep payload: scan path {scan_path!r} contains traversal"
+            ]
+        )
     if raw_scan_norm and (
         raw_scan_norm.startswith("/") or bool(re.match(r"^[A-Za-z]:", raw_scan_norm))
     ):
@@ -121,6 +127,13 @@ def extract_sink_candidates(
         try:
             norm_scan = normalize_sink_file_path(scan_path)
             norm_app = normalize_sink_file_path(approved_root or "")
+            if not norm_app:
+                return SinkExtractionResult(
+                    limitations=[
+                        "Refused Opengrep payload: missing approved scope for "
+                        f"absolute scan path {scan_path!r}"
+                    ]
+                )
             scan_pure = PurePosixPath(norm_scan)
             app_pure = PurePosixPath(norm_app)
             if ".." in scan_pure.parts or not scan_pure.is_relative_to(app_pure):
@@ -159,6 +172,12 @@ def extract_sink_candidates(
             approved_root = request.target_model.scope_rules.source_repository_ref  # type: ignore[union-attr]
             try:
                 norm_app = normalize_sink_file_path(approved_root or "")
+                if not norm_app:
+                    warnings.add(
+                        f"Skipped finding with absolute path {file_raw!r}: "
+                        "missing approved repository root"
+                    )
+                    continue
                 file_pure = PurePosixPath(norm_file)
                 app_pure = PurePosixPath(norm_app)
                 if ".." in file_pure.parts or not file_pure.is_relative_to(app_pure):

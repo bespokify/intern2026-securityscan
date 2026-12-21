@@ -316,8 +316,14 @@ def test_mcp_opengrep_inserts_double_dash_strips_secrets_caps_errors_and_drops_b
         return real_is_symlink(self)
 
     monkeypatch.setattr(Path, "is_symlink", fake_abs_symlink)
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError) as exc_symlink:
         mcp_opengrep._resolve_reported_path(repo.resolve(), str(app_file.resolve()))
+    assert exc_symlink.value.code == "E_PARSE"
+
+    # Null-byte absolute path must raise ToolError("E_PARSE"), never uncaught ValueError.
+    with pytest.raises(ToolError) as exc_null:
+        mcp_opengrep._resolve_reported_path(repo.resolve(), f"{app_file.resolve()}\x00.py")
+    assert exc_null.value.code == "E_PARSE"
 
 
 def test_safe_yaml_and_json_defend_against_alias_bombs_and_deep_nesting(tmp_path: Path) -> None:
@@ -351,6 +357,7 @@ def test_safe_yaml_and_json_defend_against_alias_bombs_and_deep_nesting(tmp_path
 
 def test_sinks_extractor_fails_closed_on_invalid_scan_path_and_whitespace_abs_file(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -363,7 +370,15 @@ def test_sinks_extractor_fails_closed_on_invalid_scan_path_and_whitespace_abs_fi
         req,
         {"path": f"{repo.resolve()}/../outside", "findings": []},
     )
-    assert any("outside" in lim.lower() or "invalid" in lim.lower() for lim in bad_scan.limitations)
+    assert any(
+        "outside" in lim.lower() or "traversal" in lim.lower() for lim in bad_scan.limitations
+    )
+
+    rel_traversal_scan = extract_sink_candidates(
+        req,
+        {"path": "../outside", "findings": []},
+    )
+    assert any("traversal" in lim.lower() for lim in rel_traversal_scan.limitations)
 
     bad_finding = extract_sink_candidates(
         req,
@@ -381,6 +396,41 @@ def test_sinks_extractor_fails_closed_on_invalid_scan_path_and_whitespace_abs_fi
     assert bad_finding.sink_candidates == []
     assert any("outside" in w.lower() or "unsafe" in w.lower() for w in bad_finding.warnings)
 
+    # Empty approved_root must fail closed (PurePosixPath("") == PurePosixPath(".") must not match).
+    from websecuritycheck.analysis.sinks import extractor as sinks_extractor
+
+    empty_root_req = make_shop_analysis_request_with_scope(
+        source_repo_path=str(repo.resolve()),
+        source_repository_ref="/",
+        testing_mode=TestingMode.GRAYBOX,
+    )
+    monkeypatch.setattr(
+        sinks_extractor,
+        "validate_source_analysis_scope",
+        lambda _req, **_kw: (str(repo.resolve()), None),
+    )
+    empty_scan_res = extract_sink_candidates(
+        empty_root_req,
+        {"path": "/etc/passwd", "findings": []},
+    )
+    assert any("missing approved scope" in lim.lower() for lim in empty_scan_res.limitations)
+
+    empty_file_res = extract_sink_candidates(
+        empty_root_req,
+        {
+            "path": ".",
+            "findings": [
+                {
+                    "rule_id": "test.sqli",
+                    "file": "/etc/passwd",
+                    "start_line": 1,
+                }
+            ],
+        },
+    )
+    assert empty_file_res.sink_candidates == []
+    assert any("missing approved repository root" in w.lower() for w in empty_file_res.warnings)
+
 
 def test_mcp_source_stops_parent_walk_at_root_and_prunes_tree_depth(
     tmp_path: Path,
@@ -391,6 +441,7 @@ def test_mcp_source_stops_parent_walk_at_root_and_prunes_tree_depth(
     deep = repo / "a" / "b" / "c" / "d"
     deep.mkdir(parents=True)
     (repo / "top.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "a" / "mid.py").write_text("m = 1\n", encoding="utf-8")
     (deep / "leaf.py").write_text("y = 2\n", encoding="utf-8")
 
     # Even if an ancestor ABOVE root reports is_symlink() == True, _resolve_relative stops at root.

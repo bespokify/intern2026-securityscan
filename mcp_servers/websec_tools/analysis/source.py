@@ -251,7 +251,7 @@ def _tree(root: Path, path: str, max_depth: int) -> tuple[dict[str, Any], bool]:
             if _is_symlink_or_junction(dir_candidate):
                 continue
             kept_dirs.append(dname)
-        if rel_depth >= max_depth:
+        if rel_depth >= max_depth - 1:
             if kept_dirs:
                 truncated = True
             dirnames[:] = []
