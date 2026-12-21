@@ -14,6 +14,8 @@ import httpx
 from websecuritycheck.policy.redaction import redact_url
 from websecuritycheck.policy.scope_guard import in_scope, normalize_scope
 
+from .._http import read_bounded_stream
+from .._urls import origin_identity
 from ..errors import envelope
 
 _SKIP_PATH_TOKENS = (
@@ -120,15 +122,41 @@ class _LinkAndFormParser(HTMLParser):
             self.links.append(raw_path)
 
 
+def _canonical_origin(url: str) -> str:
+    identity = origin_identity(url)
+    if identity is None:
+        return ""
+    scheme, host, port = identity
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = host if is_default else f"{host}:{port}"
+    return urlunsplit((scheme, netloc, "", "", ""))
+
+
 def _normalize_crawl_url(url: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit(
-        (parts.scheme.lower(), parts.netloc.lower(), parts.path or "/", parts.query, "")
-    )
+    identity = origin_identity(url)
+    if identity is None:
+        return ""
+    scheme, host, port = identity
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = host if is_default else f"{host}:{port}"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return urlunsplit((scheme, netloc, parts.path or "/", parts.query, ""))
 
 
 def _is_safe_crawl_target(url: str, scope_entries: Any) -> bool:
-    parts = urlsplit(url)
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     if parts.scheme.lower() not in {"http", "https"}:
         return False
     if not in_scope(url, scope_entries).allowed:
@@ -149,8 +177,20 @@ async def crawl_html_surface(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Passively crawl same-origin HTML links and extract forms/query parameters."""
-    root_parts = urlsplit(target)
-    origin = f"{root_parts.scheme.lower()}://{root_parts.netloc.lower()}"
+    origin = _canonical_origin(target)
+    if not origin:
+        return envelope(
+            "HTML spider skipped invalid target",
+            {
+                "target": redact_url(target),
+                "pages_visited": 0,
+                "endpoints": [],
+                "forms": [],
+            },
+            False,
+        )
+    root_identity = origin_identity(target)
+    assert root_identity is not None
     scope_entries = normalize_scope([origin])
 
     start_url = _normalize_crawl_url(target)
@@ -162,7 +202,7 @@ async def crawl_html_surface(
 
     clean_headers: dict[str, str] = {}
     cookie_jar = httpx.Cookies()
-    cookie_domain = root_parts.hostname or ""
+    cookie_domain = root_identity[1]
     for k, v in (headers or {}).items():
         if k.casefold() == "cookie":
             for part in v.split(";"):
@@ -189,41 +229,48 @@ async def crawl_html_surface(
             visited.add(current_url)
 
             fetch_url = current_url
-            resp: httpx.Response | None = None
+            resp_status: int | None = None
+            resp_url: str | None = None
+            resp_ctype = ""
+            resp_body = b""
             blocked_redirect = False
             for _ in range(_MAX_REDIRECT_HOPS + 1):
                 try:
-                    resp = await client.get(fetch_url)
+                    async with client.stream("GET", fetch_url) as resp:
+                        resp_status = resp.status_code
+                        resp_url = str(resp.url)
+                        location = resp.headers.get("location")
+                        resp_ctype = (resp.headers.get("content-type") or "").casefold()
+                        if resp_status in {301, 302, 303, 307, 308}:
+                            if not location:
+                                break
+                            next_loc = _normalize_crawl_url(urljoin(fetch_url, location))
+                            if not _is_safe_crawl_target(next_loc, scope_entries):
+                                blocked_redirect = True
+                                break
+                            fetch_url = next_loc
+                            continue
+                        if "html" in resp_ctype:
+                            resp_body, _ = await read_bounded_stream(resp, _MAX_HTML_BYTES)
+                        break
                 except httpx.HTTPError:
-                    resp = None
+                    resp_status = None
                     break
-                if resp.status_code in {301, 302, 303, 307, 308}:
-                    location = resp.headers.get("location")
-                    if not location:
-                        break
-                    next_loc = _normalize_crawl_url(urljoin(fetch_url, location))
-                    if not _is_safe_crawl_target(next_loc, scope_entries):
-                        blocked_redirect = True
-                        break
-                    fetch_url = next_loc
-                    continue
-                break
 
-            if resp is None or blocked_redirect:
+            if resp_status is None or resp_url is None or blocked_redirect:
                 continue
 
-            final_url = _normalize_crawl_url(str(resp.url))
-            if not in_scope(final_url, scope_entries).allowed:
+            final_url = _normalize_crawl_url(resp_url)
+            if not final_url or not in_scope(final_url, scope_entries).allowed:
                 continue
 
             final_parts = urlsplit(final_url)
+            final_origin = _canonical_origin(final_url)
             q_params = sorted(
                 {k for k, _ in parse_qsl(final_parts.query, keep_blank_values=True) if k}
             )
             ep_key = ("GET", final_parts.path or "/")
-            base_ep_url = urlunsplit(
-                (final_parts.scheme, final_parts.netloc, final_parts.path or "/", "", "")
-            )
+            base_ep_url = f"{final_origin}{final_parts.path or '/'}"
             if ep_key not in discovered_endpoints:
                 discovered_endpoints[ep_key] = {
                     "method": "GET",
@@ -236,12 +283,11 @@ async def crawl_html_surface(
                 existing = set(discovered_endpoints[ep_key]["query_params"])
                 discovered_endpoints[ep_key]["query_params"] = sorted(existing | set(q_params))
 
-            ctype = (resp.headers.get("content-type") or "").casefold()
-            if "html" not in ctype:
+            if "html" not in resp_ctype:
                 continue
 
             parser = _LinkAndFormParser()
-            parser.feed(resp.text[:_MAX_HTML_BYTES])
+            parser.feed(resp_body.decode("utf-8", errors="replace"))
 
             for raw_form in parser.forms:
                 action_raw = raw_form["action"] or final_url
@@ -249,6 +295,8 @@ async def crawl_html_surface(
                 if not _is_safe_crawl_target(action_url, scope_entries):
                     continue
                 act_parts = urlsplit(action_url)
+                act_origin = _canonical_origin(action_url)
+                act_base_url = f"{act_origin}{act_parts.path or '/'}"
                 method = raw_form["method"]
                 inputs = list(raw_form["inputs"])
                 form_sig = (method, act_parts.path or "/", tuple(sorted(inputs)))
@@ -257,9 +305,7 @@ async def crawl_html_surface(
                     discovered_forms.append(
                         {
                             "method": method,
-                            "action_url": urlunsplit(
-                                (act_parts.scheme, act_parts.netloc, act_parts.path or "/", "", "")
-                            ),
+                            "action_url": act_base_url,
                             "path": act_parts.path or "/",
                             "inputs": inputs,
                             "hidden_fields": dict(raw_form["hidden_fields"]),
@@ -270,9 +316,7 @@ async def crawl_html_surface(
                     f_ep_key,
                     {
                         "method": method,
-                        "url": urlunsplit(
-                            (act_parts.scheme, act_parts.netloc, act_parts.path or "/", "", "")
-                        ),
+                        "url": act_base_url,
                         "path": act_parts.path or "/",
                         "query_params": [],
                         "form_params": [],

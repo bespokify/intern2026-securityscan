@@ -12,6 +12,7 @@ import httpx
 from websecuritycheck.domain.analysis_models import InputCandidate
 from websecuritycheck.domain.enums import InputLocation
 from websecuritycheck.domain.models import EndpointDefinition, TargetModel
+from websecuritycheck.policy.redaction import redact_url
 from websecuritycheck.policy.scope_guard import ScopeEntry, in_scope, normalize_scope
 
 from .models import (
@@ -29,6 +30,23 @@ from .models import (
 
 _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
+MAX_CANARY_RESPONSE_BYTES = 1 * 1024 * 1024
+
+
+async def _read_bounded_text(response: httpx.Response, max_bytes: int) -> str:
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in response.aiter_bytes():
+        if not chunk:
+            continue
+        remaining = max_bytes - received
+        if len(chunk) > remaining:
+            if remaining > 0:
+                chunks.append(chunk[:remaining])
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 _PRG_BLOCKED_PATH_TOKENS = (
     "/login",
     "/signin",
@@ -226,7 +244,7 @@ class CanaryProbeClient:
     ) -> CanaryHttpResponse:
         if not _is_url_allowed(url, self._scope, self._excluded_scope):
             raise CanaryScopeViolationError(
-                f"Target URL {redact_text(url, max_chars=200)!r} is outside authorized_scope"
+                f"Target URL {redact_url(url)!r} is outside authorized_scope"
             )
 
         if self._total_sent >= self._config.max_total_requests:
@@ -258,7 +276,8 @@ class CanaryProbeClient:
         self._evd_seq += 1
         evd_ref = f"CAN-EVD-{self._evd_seq:03d}"
 
-        resp = await self._http.request(
+        redirect_target: str | None = None
+        async with self._http.stream(
             method.upper().strip(),
             url,
             params=params,
@@ -266,64 +285,94 @@ class CanaryProbeClient:
             json=json_body,
             headers=merged_headers or None,
             follow_redirects=False,
-        )
-
-        if (
-            self._config.follow_same_origin_post_redirect
-            and method.upper().strip() == "POST"
-            and resp.status_code in {302, 303}
-            and self.remaining_total_budget > 0
-            and self.remaining_input_budget > 0
-        ):
-            location = resp.headers.get("location")
-            if location:
-                redirect_url = urljoin(str(resp.url), location)
-                orig_parts = urlsplit(str(resp.url))
-                redir_parts = urlsplit(redirect_url)
-                same_origin = (
-                    orig_parts.scheme.lower() == redir_parts.scheme.lower()
-                    and orig_parts.netloc.lower() == redir_parts.netloc.lower()
-                )
-                redir_path = (redir_parts.path or "/").casefold()
-                blocked_tokens = (*_PRG_BLOCKED_PATH_TOKENS, *self._config.destructive_path_tokens)
-                if (
-                    same_origin
-                    and _is_url_allowed(redirect_url, self._scope, self._excluded_scope)
-                    and not any(tok.casefold() in redir_path for tok in blocked_tokens)
-                ):
-                    self._total_sent += 1
-                    self._input_sent += 1
-                    resp = await self._http.request(
-                        "GET",
-                        redirect_url,
-                        headers=merged_headers or None,
-                        follow_redirects=False,
+        ) as resp:
+            status_code = resp.status_code
+            resp_url = str(resp.url)
+            raw_resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
+            if (
+                self._config.follow_same_origin_post_redirect
+                and method.upper().strip() == "POST"
+                and status_code in {302, 303}
+                and self.remaining_total_budget > 0
+                and self.remaining_input_budget > 0
+            ):
+                location = resp.headers.get("location")
+                if location:
+                    candidate_redirect = urljoin(resp_url, location)
+                    orig_parts = urlsplit(resp_url)
+                    redir_parts = urlsplit(candidate_redirect)
+                    try:
+                        orig_port = orig_parts.port or (
+                            443 if orig_parts.scheme.lower() == "https" else 80
+                        )
+                        redir_port = redir_parts.port or (
+                            443 if redir_parts.scheme.lower() == "https" else 80
+                        )
+                    except ValueError:
+                        orig_port, redir_port = -1, -2
+                    same_origin = (
+                        orig_parts.scheme.lower() == redir_parts.scheme.lower()
+                        and (orig_parts.hostname or "").rstrip(".").lower()
+                        == (redir_parts.hostname or "").rstrip(".").lower()
+                        and orig_port == redir_port
                     )
+                    redir_path = (redir_parts.path or "/").casefold()
+                    blocked_tokens = (
+                        *_PRG_BLOCKED_PATH_TOKENS,
+                        *self._config.destructive_path_tokens,
+                    )
+                    if (
+                        same_origin
+                        and _is_url_allowed(
+                            candidate_redirect, self._scope, self._excluded_scope
+                        )
+                        and not any(tok.casefold() in redir_path for tok in blocked_tokens)
+                    ):
+                        redirect_target = candidate_redirect
+            body_text = (
+                ""
+                if redirect_target is not None
+                else await _read_bounded_text(resp, MAX_CANARY_RESPONSE_BYTES)
+            )
 
-        raw_resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
-        body_text = resp.text or ""
-        safe_url = redact_text(str(resp.url), max_chars=300)
+        if redirect_target is not None:
+            self._total_sent += 1
+            self._input_sent += 1
+            async with self._http.stream(
+                "GET",
+                redirect_target,
+                headers=merged_headers or None,
+                follow_redirects=False,
+            ) as redir_resp:
+                status_code = redir_resp.status_code
+                resp_url = str(redir_resp.url)
+                raw_resp_headers = {
+                    str(k).lower(): str(v) for k, v in redir_resp.headers.items()
+                }
+                body_text = await _read_bounded_text(redir_resp, MAX_CANARY_RESPONSE_BYTES)
+
+        safe_url = redact_text(redact_url(resp_url), max_chars=300)
 
         evidence = CanaryEvidence(
             evidence_ref=evd_ref,
             method=method.upper().strip(),
             url=safe_url,
-            status_code=resp.status_code,
+            status_code=status_code,
             request_headers=redact_headers(merged_headers),
             response_headers=redact_headers(raw_resp_headers),
             body_excerpt=redact_text(body_text, max_chars=500),
             payload_summary=redact_text(payload_summary, max_chars=120),
         )
 
-        if resp.status_code == 429:
+        if status_code == 429:
             raise CanaryCircuitOpenError(
                 CanaryStopReason.RATE_LIMITED,
                 f"Received HTTP 429 Too Many Requests from {safe_url}",
             )
 
-        if resp.status_code in {401, 403}:
+        if status_code in {401, 403}:
             is_login_401 = (
-                resp.status_code == 401 and _is_credential_submission_endpoint(str(resp.url))
+                status_code == 401 and _is_credential_submission_endpoint(resp_url)
             )
             if not is_login_401:
                 self._consecutive_auth_failures += 1
@@ -338,8 +387,8 @@ class CanaryProbeClient:
 
         return CanaryHttpResponse(
             method=method.upper().strip(),
-            url=str(resp.url),
-            status_code=resp.status_code,
+            url=resp_url,
+            status_code=status_code,
             headers=raw_resp_headers,
             body_text=body_text,
             evidence=evidence,
@@ -402,7 +451,10 @@ async def run_blackbox_canary_triage(
     except ValueError as exc:
         return CanaryRunResult(
             stop_reason=CanaryStopReason.OUT_OF_SCOPE,
-            warnings=(f"Invalid authorized_scope or excluded_scope: {exc}",),
+            warnings=(
+                f"Invalid authorized_scope or excluded_scope: "
+                f"{redact_text(str(exc), max_chars=200)}",
+            ),
         )
 
     ep_map = {ep.endpoint_id: ep for ep in target_model.endpoints}
@@ -458,7 +510,7 @@ async def run_blackbox_canary_triage(
                         input_ref=cand.input_id,
                         reason=CanaryStopReason.OUT_OF_SCOPE,
                         detail=(
-                            f"Endpoint {redact_text(ep_url, max_chars=200)!r} is outside "
+                            f"Endpoint {redact_url(ep_url)!r} is outside "
                             "authorized_scope or matched excluded_scope"
                         ),
                     )
@@ -497,7 +549,8 @@ async def run_blackbox_canary_triage(
                         )
                     except httpx.HTTPError as exc:
                         warnings.append(
-                            f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: {exc}"
+                            f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: "
+                            f"{redact_text(str(exc), max_chars=200)}"
                         )
                         continue
                     signals.extend(found)
@@ -521,7 +574,10 @@ async def run_blackbox_canary_triage(
                 )
                 continue
             except httpx.HTTPError as exc:
-                warnings.append(f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: {exc}")
+                warnings.append(
+                    f"HTTP error probing {ep.endpoint_id}/{cand.parameter_name}: "
+                    f"{redact_text(str(exc), max_chars=200)}"
+                )
                 continue
 
     return CanaryRunResult(

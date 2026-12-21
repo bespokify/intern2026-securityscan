@@ -21,6 +21,7 @@ from websecuritycheck.policy.redaction import redact_text, redact_url
 from websecuritycheck.policy.scope_guard import in_scope, normalize_scope
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+MAX_AUTH_RESPONSE_BYTES = 2 * 1024 * 1024
 
 DEFAULT_CSRF_FIELD_NAMES: tuple[str, ...] = (
     "csrfmiddlewaretoken",
@@ -116,12 +117,45 @@ def _extract_json_path(data: Any, dot_path: str) -> str | None:
     return str(curr) if isinstance(curr, (str, int, float)) and str(curr).strip() else None
 
 
-def _origin_tuple(url: str) -> tuple[str, str, int]:
-    parsed = urlsplit(url)
+def _validate_header_pair(name: str, value: str) -> tuple[str, str]:
+    clean_name = name.strip()
+    if not clean_name or any(
+        ch.isspace() or ch == ":" or ord(ch) < 32 or ord(ch) == 127 for ch in clean_name
+    ):
+        raise AuthBootstrapError("Invalid outbound auth header name")
+    if any(ch in {"\r", "\n", "\x00"} for ch in value):
+        raise AuthBootstrapError("Invalid control character in outbound auth header value")
+    return clean_name, value
+
+
+async def _read_bounded_bytes(response: httpx.Response, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in response.aiter_bytes():
+        if not chunk:
+            continue
+        remaining = max_bytes - received
+        if len(chunk) > remaining:
+            if remaining > 0:
+                chunks.append(chunk[:remaining])
+            break
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks)
+
+
+def _origin_tuple(url: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
     scheme = parsed.scheme.casefold()
     host = (parsed.hostname or "").rstrip(".").casefold()
-    port = parsed.port or (443 if scheme == "https" else 80)
-    return (scheme, host, port)
+    if scheme not in {"http", "https"} or not host:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
 
 
 def _cookie_domain_matches(cookie_domain: str, target_host: str) -> bool:
@@ -177,11 +211,25 @@ class AuthSessionManager:
         *,
         target_url: str,
         authorized_scope: Sequence[str],
+        excluded_scope: Sequence[str] = (),
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._config = config
         self._target_url = target_url.rstrip("/")
         self._scope_entries = normalize_scope(list(authorized_scope))
+        self._excluded_entries = normalize_scope(list(excluded_scope)) if excluded_scope else []
+        if _origin_tuple(self._target_url) is None:
+            raise AuthBootstrapError(
+                f"Invalid auth target_url {redact_url(self._target_url)!r}"
+            )
+        if not in_scope(self._target_url, self._scope_entries).allowed:
+            raise AuthBootstrapError(
+                f"Auth target URL {redact_url(self._target_url)!r} is outside authorized_scope"
+            )
+        if self._excluded_entries and in_scope(self._target_url, self._excluded_entries).allowed:
+            raise AuthBootstrapError(
+                f"Auth target URL {redact_url(self._target_url)!r} matches excluded_scope"
+            )
         self._transport = transport
         self._headers: dict[str, str] = {}
         self._storage_state_path: str | None = None
@@ -196,6 +244,10 @@ class AuthSessionManager:
         if not in_scope(resolved, self._scope_entries).allowed:
             raise AuthBootstrapError(
                 f"Auth URL {redact_url(resolved)!r} is outside authorized_scope"
+            )
+        if self._excluded_entries and in_scope(resolved, self._excluded_entries).allowed:
+            raise AuthBootstrapError(
+                f"Auth URL {redact_url(resolved)!r} matches excluded_scope"
             )
         return resolved
 
@@ -213,22 +265,26 @@ class AuthSessionManager:
         login_url = self._resolve_in_scope_url(self._config.login_url)
         async with self._build_client() as client:
             try:
-                resp = await client.post(
+                async with client.stream(
+                    "POST",
                     login_url,
                     json=self._config.payload,
                     headers={"Content-Type": "application/json"},
-                )
+                ) as resp:
+                    status_code = resp.status_code
+                    raw_body = await _read_bounded_bytes(resp, MAX_AUTH_RESPONSE_BYTES)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
-                    f"JSON API login request failed ({redact_url(login_url)}): {exc}"
+                    f"JSON API login request failed ({redact_url(login_url)}): "
+                    f"{redact_text(str(exc), max_chars=200)}"
                 ) from exc
-            if resp.status_code >= 400:
+            if status_code >= 400:
                 raise AuthBootstrapError(
-                    f"JSON API login rejected with HTTP {resp.status_code} "
+                    f"JSON API login rejected with HTTP {status_code} "
                     f"at {redact_url(login_url)}"
                 )
             try:
-                body = resp.json()
+                body = json.loads(raw_body.decode("utf-8", errors="replace"))
             except Exception as exc:
                 raise AuthBootstrapError(
                     f"JSON API login returned non-JSON response at {redact_url(login_url)}"
@@ -238,27 +294,32 @@ class AuthSessionManager:
                 raise AuthBootstrapError(
                     f"Token path {self._config.token_path!r} not found in login response"
                 )
-            return {self._config.header_name: f"{self._config.header_prefix}{token}"}
+            name, value = _validate_header_pair(
+                self._config.header_name, f"{self._config.header_prefix}{token}"
+            )
+            return {name: value}
 
     async def _login_html_form(self) -> dict[str, str]:
         assert self._config.login_url is not None
         login_url = self._resolve_in_scope_url(self._config.login_url)
         async with self._build_client() as client:
             try:
-                get_resp = await client.get(login_url)
+                async with client.stream("GET", login_url) as get_resp:
+                    get_status = get_resp.status_code
+                    get_body = await _read_bounded_bytes(get_resp, MAX_AUTH_RESPONSE_BYTES)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
                     f"HTML form login GET failed ({redact_url(login_url)}): "
                     f"{redact_text(str(exc), max_chars=200)}"
                 ) from exc
-            if get_resp.status_code >= 400:
+            if get_status >= 400:
                 raise AuthBootstrapError(
-                    f"HTML form login GET rejected with HTTP {get_resp.status_code} "
+                    f"HTML form login GET rejected with HTTP {get_status} "
                     f"at {redact_url(login_url)}"
                 )
 
             parser = _HiddenInputParser()
-            parser.feed(get_resp.text or "")
+            parser.feed(get_body.decode("utf-8", errors="replace"))
             parser.close()
             form_data = dict(self._config.form_fields)
             cookie_map = {c.name: c.value for c in client.cookies.jar if c.value is not None}
@@ -271,15 +332,17 @@ class AuthSessionManager:
                     form_data[csrf_name] = cookie_map[csrf_name]
 
             try:
-                post_resp = await client.post(login_url, data=form_data)
+                async with client.stream("POST", login_url, data=form_data) as post_resp:
+                    post_status = post_resp.status_code
+                    await _read_bounded_bytes(post_resp, MAX_AUTH_RESPONSE_BYTES)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
                     f"HTML form login POST failed ({redact_url(login_url)}): "
                     f"{redact_text(str(exc), max_chars=200)}"
                 ) from exc
-            if post_resp.status_code >= 400:
+            if post_status >= 400:
                 raise AuthBootstrapError(
-                    f"HTML form login rejected with HTTP {post_resp.status_code} "
+                    f"HTML form login rejected with HTTP {post_status} "
                     f"at {redact_url(login_url)}"
                 )
 
@@ -290,7 +353,8 @@ class AuthSessionManager:
                 raise AuthBootstrapError(
                     f"HTML form login at {redact_url(login_url)} returned no session cookies"
                 )
-            return {"Cookie": "; ".join(cookie_pairs)}
+            _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
+            return {"Cookie": cookie_header}
 
     def _load_storage_state(self) -> tuple[dict[str, str], str]:
         assert self._config.storage_state_path is not None
@@ -300,11 +364,17 @@ class AuthSessionManager:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise AuthBootstrapError(f"Invalid storage_state JSON {path}: {exc}") from exc
+            raise AuthBootstrapError(
+                f"Invalid storage_state JSON {path}: {redact_text(str(exc), max_chars=200)}"
+            ) from exc
         if not isinstance(data, dict):
             raise AuthBootstrapError(f"storage_state {path} must be a JSON object")
 
         target_origin = _origin_tuple(self._target_url)
+        if target_origin is None:
+            raise AuthBootstrapError(
+                f"Invalid auth target_url {redact_url(self._target_url)!r}"
+            )
         target_scheme, target_host, _target_port = target_origin
         now = time.time()
         cookies = data.get("cookies") or []
@@ -323,18 +393,21 @@ class AuthSessionManager:
                 if isinstance(expires, (int, float)) and expires > 0 and expires < now:
                     continue
                 if name and _cookie_domain_matches(domain, target_host):
+                    _validate_header_pair("Cookie", f"{name}={value}")
                     cookie_pairs.append(f"{name}={value}")
 
         headers: dict[str, str] = {}
         if cookie_pairs:
-            headers["Cookie"] = "; ".join(cookie_pairs)
+            _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
+            headers["Cookie"] = cookie_header
 
         if self._config.local_storage_token_key:
             for origin_entry in data.get("origins") or []:
                 if not isinstance(origin_entry, dict):
                     continue
                 origin_url = str(origin_entry.get("origin") or "")
-                if _origin_tuple(origin_url) != target_origin:
+                entry_origin = _origin_tuple(origin_url)
+                if entry_origin is None or entry_origin != target_origin:
                     continue
                 for ls in origin_entry.get("localStorage") or []:
                     if (
@@ -342,9 +415,11 @@ class AuthSessionManager:
                         and ls.get("name") == self._config.local_storage_token_key
                         and ls.get("value")
                     ):
-                        headers[self._config.header_name] = (
-                            f"{self._config.header_prefix}{ls['value']}"
+                        h_name, h_val = _validate_header_pair(
+                            self._config.header_name,
+                            f"{self._config.header_prefix}{ls['value']}",
                         )
+                        headers[h_name] = h_val
                         break
 
         return headers, str(path)
@@ -356,12 +431,13 @@ class AuthSessionManager:
         verify_url = self._resolve_in_scope_url(self._config.verify_url)
         async with self._build_client() as client:
             try:
-                resp = await client.get(verify_url, headers=self._headers)
+                async with client.stream("GET", verify_url, headers=self._headers) as resp:
+                    status_code = resp.status_code
             except httpx.HTTPError:
                 return False
-            if resp.status_code in {401, 403}:
+            if status_code in {401, 403}:
                 return False
-            return resp.status_code in self._config.expected_status
+            return status_code in self._config.expected_status
 
     async def _perform_login(self) -> None:
         if self._config.mode == "json_api":

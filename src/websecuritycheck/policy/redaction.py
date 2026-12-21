@@ -39,29 +39,59 @@ _SENSITIVE_KEY_TOKENS: tuple[str, ...] = (
 _BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
 _BASIC_AUTH_RE = re.compile(r"(?i)\bBasic\s+[A-Za-z0-9+/=]{6,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b")
-_URL_USERINFO_RE = re.compile(r"(https?://)([^/\s@]+@)")
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)"
+)
+_URL_USERINFO_RE = re.compile(r"(https?://)([^/\s?#]+)@")
+_JSON_SECRET_RE = re.compile(
+    r"(?i)"
+    r'("(?:password|passwd|secret|token|access_token|refresh_token|api[-_]?key|apikey|'
+    r'client_secret|authorization|private[-_]?key|cookie|session_?id|jwt)"\s*:\s*)'
+    r'"(?:\\.|[^"\\])*"'
+)
 _COOKIE_KV_RE = re.compile(
     r"(?i)(?:^|(?<=[\s?&;,]))"
-    r"([A-Za-z0-9_-]*(?:session|session_id|sessionid|sid|jwt|token|auth|api_key|apikey|secret|password|passwd))"
+    r"([A-Za-z0-9_.-]*(?:session|session_id|sessionid|sid|jwt|token|auth|api[-_]?key|apikey|secret|password|passwd))"
     r"=([^\s;,&\"']+)"
 )
+_HEADER_LINE_RE = re.compile(
+    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token)"
+    r"(\s*:\s*)([^\r\n]+)"
+)
+_ALREADY_REDACTED_AUTH_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]")
+
+
+def _scrub_header_line(match: re.Match[str]) -> str:
+    name, sep, value = match.group(1), match.group(2), match.group(3)
+    is_auth_header = name.casefold() in {"authorization", "proxy-authorization"}
+    if is_auth_header and _ALREADY_REDACTED_AUTH_RE.match(value.strip()):
+        return match.group(0)
+    return f"{name}{sep}[REDACTED]"
 
 
 def is_sensitive_key(name: str) -> bool:
     """Return True if a header, query parameter, or JSON key name likely holds a secret."""
     low = name.casefold().strip()
-    return low in SENSITIVE_HEADER_NAMES or any(tok in low for tok in _SENSITIVE_KEY_TOKENS)
+    return (
+        low in SENSITIVE_HEADER_NAMES
+        or low == "sid"
+        or low.endswith((".sid", "_sid", "-sid", "sessionid"))
+        or any(tok in low for tok in _SENSITIVE_KEY_TOKENS)
+    )
 
 
 def redact_text(text: str, *, max_chars: int = 500) -> str:
-    """Scrub bearer/Basic tokens, JWTs, URL userinfo, and secret key-value pairs."""
+    """Scrub bearer/Basic tokens, JWTs, PEM blocks, URL userinfo, headers, and secret k/v pairs."""
     if not text:
         return ""
-    cleaned = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", text)
+    cleaned = _PEM_BLOCK_RE.sub("[REDACTED_PEM]", text)
+    cleaned = _BEARER_TOKEN_RE.sub("Bearer [REDACTED]", cleaned)
     cleaned = _BASIC_AUTH_RE.sub("Basic [REDACTED]", cleaned)
     cleaned = _JWT_RE.sub("[REDACTED_JWT]", cleaned)
     cleaned = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", cleaned)
+    cleaned = _JSON_SECRET_RE.sub(r'\1"[REDACTED]"', cleaned)
     cleaned = _COOKIE_KV_RE.sub(r"\1=[REDACTED]", cleaned)
+    cleaned = _HEADER_LINE_RE.sub(_scrub_header_line, cleaned)
     if len(cleaned) > max_chars:
         return cleaned[:max_chars] + "...[truncated]"
     return cleaned
@@ -84,18 +114,21 @@ def redact_url(url: str) -> str:
     """Scrub userinfo and sensitive query parameter values from a URL."""
     if not url:
         return ""
-    parts = urlsplit(url)
-    netloc = parts.netloc
-    if "@" in netloc:
-        _, host_part = netloc.rsplit("@", 1)
-        netloc = f"[REDACTED]@{host_part}"
-    query = parts.query
-    if query:
-        redacted_pairs: list[tuple[str, str]] = []
-        for k, v in parse_qsl(query, keep_blank_values=True):
-            redacted_pairs.append((k, "[REDACTED]" if is_sensitive_key(k) else v))
-        query = urlencode(redacted_pairs, safe="[]")
-    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+    try:
+        parts = urlsplit(url)
+        netloc = parts.netloc
+        if "@" in netloc:
+            _, host_part = netloc.rsplit("@", 1)
+            netloc = f"[REDACTED]@{host_part}"
+        query = parts.query
+        if query:
+            redacted_pairs: list[tuple[str, str]] = []
+            for k, v in parse_qsl(query, keep_blank_values=True):
+                redacted_pairs.append((k, "[REDACTED]" if is_sensitive_key(k) else v))
+            query = urlencode(redacted_pairs, safe="[]")
+        return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+    except ValueError:
+        return redact_text(url, max_chars=max(len(url), 500))
 
 
 def redact_json(value: Any, *, max_str_chars: int = 300) -> Any:

@@ -221,6 +221,8 @@ def _about_a_finding(issues: Sequence[JudgeIssue], output: CheckOutput) -> list[
     kept = []
     for issue in issues:
         subject = issue.subject.lower().strip()
+        if not subject:
+            continue
         if any(subject in title or title in subject for title in titles):
             kept.append(issue)
     return kept

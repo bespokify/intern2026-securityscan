@@ -166,7 +166,10 @@ def check_grounding(findings: Sequence[FindingDraft], corpus: str) -> list[Steer
         # locations real runs produce - `content-security-policy`,
         # `example.com:443` - which the skills require be spelled the way
         # the tool spelled them, so every word has a source.
-        if not wanted or wanted <= available:
+        if not wanted:
+            if draft.location.strip() == "/":
+                continue
+        elif wanted <= available:
             continue
         issues.append(
             SteeringIssue(

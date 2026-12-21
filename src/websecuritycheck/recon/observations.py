@@ -59,8 +59,11 @@ def _now(execution: ToolExecutionResult) -> datetime:
 
 
 def _url_parts(url: str) -> tuple[str, str]:
-    parsed = urlsplit(url)
-    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    try:
+        parsed = urlsplit(url)
+        origin = normalize_origin(url)
+    except ValueError:
+        return "", "/"
     return origin, parsed.path or "/"
 
 
@@ -172,6 +175,12 @@ def _http(
     )
     result = [_record(execution, allocator, ObservationType.ENDPOINT, payload, refs)]
     for index, redirect in enumerate(data.get("redirects") or []):
+        if not isinstance(redirect, dict):
+            continue
+        try:
+            status_code = int(redirect.get("status", 302))
+        except (TypeError, ValueError):
+            continue
         result.append(
             _record(
                 execution,
@@ -180,7 +189,7 @@ def _http(
                 RedirectObservationPayload(
                     from_url=str(redirect.get("from") or redirect.get("from_url")),
                     to_url=str(redirect.get("to") or redirect.get("to_url")),
-                    status=int(redirect.get("status", 302)),
+                    status=status_code,
                     followed=True,
                 ),
                 refs,
@@ -706,25 +715,32 @@ def _nmap(
             )
         )
         for service_index, service in enumerate(host.get("services") or []):
-            if isinstance(service, dict):
-                records.append(
-                    _record(
-                        execution,
-                        allocator,
-                        ObservationType.NETWORK_SERVICE,
-                        NetworkServiceObservationPayload(
-                            address=address,
-                            port=int(service.get("port")),
-                            protocol=str(service.get("protocol") or "unknown"),
-                            state=str(service.get("state") or "unknown"),
-                            service=service.get("service"),
-                            product=service.get("product"),
-                            version=service.get("version"),
-                        ),
-                        refs,
-                        f"hosts[{host_index}].services[{service_index}]",
-                    )
+            if not isinstance(service, dict):
+                continue
+            try:
+                port = int(service.get("port"))
+            except (TypeError, ValueError):
+                continue
+            if not 1 <= port <= 65535:
+                continue
+            records.append(
+                _record(
+                    execution,
+                    allocator,
+                    ObservationType.NETWORK_SERVICE,
+                    NetworkServiceObservationPayload(
+                        address=address,
+                        port=port,
+                        protocol=str(service.get("protocol") or "unknown"),
+                        state=str(service.get("state") or "unknown"),
+                        service=service.get("service"),
+                        product=service.get("product"),
+                        version=service.get("version"),
+                    ),
+                    refs,
+                    f"hosts[{host_index}].services[{service_index}]",
                 )
+            )
     return records
 
 

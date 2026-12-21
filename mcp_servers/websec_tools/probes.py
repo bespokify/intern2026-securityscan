@@ -20,6 +20,15 @@ from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from pydantic import BaseModel, ConfigDict, Field
 
+from websecuritycheck.policy.redaction import (
+    is_sensitive_key,
+    redact_json,
+    redact_text,
+    redact_url,
+)
+
+from ._headers import validate_http_headers
+from ._http import read_bounded_stream
 from ._params import MAX_JSON_DEPTH, body_parameter_names, json_field_names
 from ._urls import same_origin as is_same_origin
 from .errors import ToolError, envelope, safe_message
@@ -29,6 +38,7 @@ MAX_REDIRECTS = 5
 MAX_HEADERS = 60
 MAX_COOKIES = 40
 MAX_VALUE_LENGTH = 2048
+MAX_PROBE_BODY_BYTES = 1 * 1024 * 1024
 MAX_SANS = 20
 TEST_ORIGIN = "https://websecuritycheck.invalid"
 SECURITY_HEADERS = (
@@ -93,14 +103,12 @@ def _redact_request_headers(headers: dict[str, str]) -> tuple[dict[str, str], li
     redacted: list[str] = []
     for name, value in headers.items():
         normalized = name.lower()
-        if normalized in SENSITIVE_HEADERS or any(
-            part in normalized
-            for part in ("token", "secret", "password", "cookie", "api-key", "api_key")
-        ):
+        if normalized in SENSITIVE_HEADERS or is_sensitive_key(normalized):
             output[normalized] = "<redacted>"
             redacted.append(normalized)
         else:
-            output[normalized], _ = _cap(value)
+            capped, _ = _cap(value)
+            output[normalized] = redact_text(capped, max_chars=MAX_VALUE_LENGTH)
     return output, sorted(set(redacted))
 
 
@@ -126,30 +134,8 @@ def _body_parameter_names(body: str | bytes | None, content_type: str | None) ->
     )
 
 
-_SENSITIVE_BODY_KEYS = (
-    "authorization",
-    "cookie",
-    "password",
-    "secret",
-    "token",
-    "api_key",
-    "apikey",
-)
-
-
 def _redact_body_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(key): (
-                "<redacted>"
-                if any(part in str(key).casefold() for part in _SENSITIVE_BODY_KEYS)
-                else _redact_body_value(item)
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact_body_value(item) for item in value]
-    return value
+    return redact_json(value, max_str_chars=MAX_VALUE_LENGTH)
 
 
 def _redact_body_text(value: str | None) -> str | None:
@@ -158,12 +144,12 @@ def _redact_body_text(value: str | None) -> str | None:
     try:
         parsed = json.loads(value)
     except json.JSONDecodeError:
-        return re.sub(
-            r"(?i)(password|authorization|cookie|secret|token|api[-_]?key)(\s*[:=]\s*)([^&\s,;]+)",
-            r"\1\2<redacted>",
-            value,
-        )
-    return json.dumps(_redact_body_value(parsed), sort_keys=True, separators=(",", ":"))
+        return redact_text(value, max_chars=MAX_VALUE_LENGTH)
+    return json.dumps(
+        redact_json(parsed, max_str_chars=MAX_VALUE_LENGTH),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 class CookieMetadata(BaseModel):
@@ -229,8 +215,12 @@ ProbeError = ToolError
 
 
 def _validate_target(target: str) -> None:
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in target):
+        raise ProbeError("E_INVALID_TARGET", "target must be an absolute HTTP(S) URL")
     try:
         parsed = urlsplit(target)
+        username = parsed.username
+        password = parsed.password
         hostname = parsed.hostname
         port = parsed.port
     except (TypeError, ValueError):
@@ -238,10 +228,12 @@ def _validate_target(target: str) -> None:
     if (
         parsed.scheme not in {"http", "https"}
         or not hostname
-        or parsed.username
-        or parsed.password
+        or username is not None
+        or password is not None
+        or "@" in parsed.netloc
+        or "\\" in parsed.netloc
+        or "%" in parsed.netloc
         or (port is not None and not 1 <= port <= 65535)
-        or any(char.isspace() or ord(char) < 32 for char in target)
     ):
         raise ProbeError("E_INVALID_TARGET", "target must be an absolute HTTP(S) URL")
     try:
@@ -271,25 +263,35 @@ def _header_map(response: httpx.Response) -> tuple[dict[str, str], bool]:
     prioritized.extend(item for item in items if item[0].lower() not in security_names)
     for name, value in prioritized[:MAX_HEADERS]:
         normalized = name.lower()
-        if normalized in SENSITIVE_HEADERS or any(
-            part in normalized
-            for part in ("token", "secret", "password", "cookie", "api-key", "api_key")
-        ):
+        if normalized in SENSITIVE_HEADERS or is_sensitive_key(normalized):
             output[normalized] = "<redacted>"
             continue
         capped, was_truncated = _cap(value)
-        output[normalized] = capped
+        output[normalized] = redact_text(capped, max_chars=MAX_VALUE_LENGTH)
         truncated = truncated or was_truncated
     return output, truncated
 
 
-async def _fetch(
+def _redact_redirects(redirects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "from": redact_url(str(hop["from"])),
+            "to": redact_url(str(hop["to"])),
+            "status": hop["status"],
+        }
+        for hop in redirects
+    ]
+
+
+async def _fetch_bounded(
     client: httpx.AsyncClient,
     target: str,
     method: str = "GET",
     headers: dict[str, str] | None = None,
     body: str | bytes | None = None,
-) -> tuple[httpx.Response, list[dict[str, Any]]]:
+    *,
+    max_bytes: int | None = None,
+) -> tuple[int, str, str, httpx.Headers, bytes, bool, list[dict[str, Any]]]:
     _validate_target(target)
     current = target
     current_method = method
@@ -297,13 +299,33 @@ async def _fetch(
     chain: list[dict[str, Any]] = []
     for _ in range(MAX_REDIRECTS + 1):
         try:
-            response = await client.request(
+            async with client.stream(
                 current_method,
                 current,
                 headers=headers or {},
                 content=current_body,
                 follow_redirects=False,
-            )
+            ) as response:
+                status_code = response.status_code
+                http_version = response.http_version
+                final_url = str(response.url)
+                resp_headers = httpx.Headers(response.headers)
+                location = resp_headers.get("location")
+                is_redirect = status_code in {301, 302, 303, 307, 308} and bool(location)
+                if not is_redirect:
+                    if max_bytes is not None:
+                        body_bytes, body_truncated = await read_bounded_stream(response, max_bytes)
+                    else:
+                        body_bytes, body_truncated = b"", False
+                    return (
+                        status_code,
+                        http_version,
+                        final_url,
+                        resp_headers,
+                        body_bytes,
+                        body_truncated,
+                        chain,
+                    )
         except httpx.TimeoutException as exc:
             raise ProbeError(
                 "E_TIMEOUT", f"request timed out after {TIMEOUT_SECONDS:.1f}s"
@@ -315,12 +337,9 @@ async def _fetch(
         except httpx.HTTPError as exc:
             raise ProbeError("E_HTTP", "HTTP transport failed") from exc
 
-        location = response.headers.get("location")
-        if response.status_code not in {301, 302, 303, 307, 308} or not location:
-            return response, chain
         if len(chain) >= MAX_REDIRECTS:
             raise ProbeError("E_REDIRECT_LOOP", f"more than {MAX_REDIRECTS} redirects")
-        next_target = urljoin(current, location)
+        next_target = urljoin(current, location or "")
         _validate_target(next_target)
         current_parts = urlsplit(current)
         next_parts = urlsplit(next_target)
@@ -328,14 +347,39 @@ async def _fetch(
             raise ProbeError("E_SCOPE", "redirect would downgrade HTTPS to HTTP")
         if not is_same_origin(current, next_target):
             raise ProbeError("E_SCOPE", "redirect destination is outside the initial origin")
-        chain.append({"from": current, "to": next_target, "status": response.status_code})
+        chain.append({"from": current, "to": next_target, "status": status_code})
         current = next_target
-        if response.status_code == 303 or (
-            response.status_code in {301, 302} and current_method == "POST"
-        ):
+        if status_code == 303 or (status_code in {301, 302} and current_method == "POST"):
             current_method = "GET"
             current_body = None
     raise ProbeError("E_REDIRECT_LOOP", f"more than {MAX_REDIRECTS} redirects")
+
+
+async def _fetch(
+    client: httpx.AsyncClient,
+    target: str,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: str | bytes | None = None,
+) -> tuple[httpx.Response, list[dict[str, Any]]]:
+    status_code, http_version, final_url, resp_headers, body_bytes, _truncated, chain = (
+        await _fetch_bounded(
+            client,
+            target,
+            method=method,
+            headers=headers,
+            body=body,
+            max_bytes=MAX_PROBE_BODY_BYTES,
+        )
+    )
+    response = httpx.Response(
+        status_code=status_code,
+        headers=resp_headers,
+        content=body_bytes,
+        request=httpx.Request(method, final_url),
+        extensions={"http_version": http_version.encode("ascii", errors="ignore")},
+    )
+    return response, chain
 
 
 def _client_or_default(client: httpx.AsyncClient | None) -> tuple[httpx.AsyncClient, bool]:
@@ -353,7 +397,7 @@ async def get_response_headers(
         headers, truncated = _header_map(response)
         present = [name for name in SECURITY_HEADERS if name in headers]
         missing = [name for name in SECURITY_HEADERS if name not in headers]
-        final_url = str(response.url)
+        final_url = redact_url(str(response.url))
         summary = (
             f"{response.status_code} {response.http_version} on {final_url} — "
             f"{len(headers)} headers"
@@ -362,7 +406,7 @@ async def get_response_headers(
             final_url=final_url,
             status=response.status_code,
             http_version=response.http_version,
-            redirects=redirects,
+            redirects=_redact_redirects(redirects),
             headers=headers,
             redacted_headers=sorted(name for name in SENSITIVE_HEADERS if name in response.headers),
             security_headers_present=present,
@@ -389,25 +433,44 @@ async def probe_http(
     method = method.upper()
     if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}:
         raise ProbeError("E_INVALID_ARGUMENT", "HTTP method is not allowed")
+    validated_headers = validate_http_headers(headers, label="request headers") or {}
     http, owned = _client_or_default(client)
     try:
-        response, redirects = await _fetch(http, target, method=method, headers=headers, body=body)
-        response_headers, header_truncated = _header_map(response)
-        request_headers, redacted = _redact_request_headers(headers or {})
-        content_type = response.headers.get("content-type")
-        body_bytes = response.content
+        (
+            status_code,
+            http_version,
+            final_url,
+            raw_resp_headers,
+            body_bytes,
+            stream_truncated,
+            redirects,
+        ) = await _fetch_bounded(
+            http,
+            target,
+            method=method,
+            headers=validated_headers,
+            body=body,
+            max_bytes=MAX_PROBE_BODY_BYTES,
+        )
+        dummy_resp = httpx.Response(status_code=status_code, headers=raw_resp_headers)
+        response_headers, header_truncated = _header_map(dummy_resp)
+        request_headers, redacted = _redact_request_headers(validated_headers)
+        content_type = raw_resp_headers.get("content-type")
         bounded = body_bytes[:MAX_VALUE_LENGTH]
         body_text = (
             _redact_body_text(bounded.decode("utf-8", errors="replace")) if bounded else None
         )
-        request_content_type = _header_value(headers or {}, "content-type")
+        request_content_type = _header_value(validated_headers, "content-type")
+        safe_target = redact_url(target)
+        safe_final_url = redact_url(final_url)
+        safe_redirects = _redact_redirects(redirects)
         result = HTTPProbeResult(
-            target=target,
+            target=safe_target,
             method=method,
-            final_url=str(response.url),
-            status=response.status_code,
-            http_version=response.http_version,
-            redirects=redirects,
+            final_url=safe_final_url,
+            status=status_code,
+            http_version=http_version,
+            redirects=safe_redirects,
             request_headers=request_headers,
             response_headers=response_headers,
             request_content_type=request_content_type,
@@ -415,9 +478,9 @@ async def probe_http(
             request_parameter_names=_body_parameter_names(body, request_content_type),
             response_body_size=len(body_bytes),
             response_body_text=body_text,
-            body_truncated=len(body_bytes) > len(bounded),
+            body_truncated=stream_truncated or len(body_bytes) > len(bounded),
             redacted_headers=redacted
-            + [name for name in SENSITIVE_HEADERS if name in response.headers],
+            + [name for name in SENSITIVE_HEADERS if name in raw_resp_headers],
         )
         exchange = json.dumps(result.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
         artifact_ref = f"http-exchange-{hashlib.sha256(exchange.encode()).hexdigest()[:16]}"
@@ -431,7 +494,7 @@ async def probe_http(
             }
         ]
         return envelope(
-            f"{method} {response.status_code} {response.url}",
+            f"{method} {status_code} {safe_final_url}",
             result.model_dump(mode="json", by_alias=True),
             header_truncated or result.body_truncated,
         )

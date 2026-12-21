@@ -18,12 +18,15 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from websecuritycheck.policy.redaction import redact_text
+
 from .._params import (
     MAX_JSON_DEPTH,
     body_parameter_names,
     json_field_names,
     query_parameter_names,
 )
+from .._urls import origin_identity
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope, safe_message
 from ..probes import _validate_target
@@ -150,8 +153,6 @@ class _ZapClient:
 
     async def get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         query = dict(params or {})
-        if self.api_key:
-            query["apikey"] = self.api_key
         if self.requester is not None:
             try:
                 result = await self.requester(path, query)
@@ -166,8 +167,11 @@ class _ZapClient:
             return result
         if self.http_client is None:
             raise ToolError("E_TOOL_UNAVAILABLE", "ZAP HTTP client is unavailable")
+        headers = {"X-ZAP-API-Key": self.api_key} if self.api_key else None
         try:
-            response = await self.http_client.get(f"{self.base_url}{path}", params=query)
+            response = await self.http_client.get(
+                f"{self.base_url}{path}", params=query, headers=headers
+            )
             response.raise_for_status()
             result = response.json()
         except httpx.TimeoutException as exc:
@@ -175,7 +179,9 @@ class _ZapClient:
         except httpx.HTTPStatusError as exc:
             raise ToolError("E_HTTP", f"ZAP API returned HTTP {exc.response.status_code}") from exc
         except (httpx.HTTPError, ValueError) as exc:
-            raise ToolError("E_HTTP", safe_message(exc, "ZAP API request failed")) from exc
+            raise ToolError(
+                "E_HTTP", redact_text(safe_message(exc, "ZAP API request failed"))
+            ) from exc
         if not isinstance(result, dict):
             raise ToolError("E_PARSE", "ZAP API returned a non-object response")
         return result
@@ -190,9 +196,14 @@ def _configuration(base_url: str | None, api_key: str | None) -> tuple[str, str 
 
 
 def _origin(target: str) -> tuple[str, str]:
-    parsed = urlsplit(target)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    return origin, parsed.hostname or ""
+    identity = origin_identity(target)
+    if identity is None:
+        return "", ""
+    scheme, host, port = identity
+    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    netloc = formatted_host if is_default else f"{formatted_host}:{port}"
+    return urlunsplit((scheme, netloc, "", "", "")), host
 
 
 def _endpoint(url: str) -> CrawledEndpoint | None:

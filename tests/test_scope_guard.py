@@ -91,9 +91,9 @@ def test_host_comparison_ignores_case_and_a_trailing_dot() -> None:
 
 
 def test_userinfo_does_not_smuggle_a_host() -> None:
-    """`https://myapp.com@evil.com` is a request to evil.com, not to myapp.com."""
+    """Embedded credentials are refused regardless of host to prevent parser differentials."""
     assert not in_scope("https://myapp.com@evil.com", SCOPE)
-    assert in_scope("https://evil.com@myapp.com", SCOPE)
+    assert not in_scope("https://evil.com@myapp.com", SCOPE)
 
 
 # --------------------------------------------------------------------------
