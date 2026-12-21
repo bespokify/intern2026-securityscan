@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
@@ -11,11 +14,13 @@ from typing import Any
 from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surface
 from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
-from .checks.misconfig_audit import run_misconfig_probes
+from .checks.misconfig_audit import run_misconfig_probes_detailed
+from .policy.redaction import redact_text
+from .results.export import _assert_not_symlink, safe_write_text
 from .results.filtering import (
     apply_ignore_rules,
     filter_baseline_findings,
-    load_baseline_finding_ids,
+    load_baseline_entries,
 )
 from .results.predeploy import (
     ConfigFinding,
@@ -37,6 +42,26 @@ from .results.unified import (
 )
 from .triage.models import CanaryRunResult
 from .validation.models import PlanExecutionResult, ValidationOutcome
+
+_SAFE_ARTIFACT_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TLS_ERROR_MARKERS = ("sslerror", "ssl:", "tls", "certificate_verify_failed", "certificate verify")
+
+
+def _compute_scope_signature_hash(authorized_scope: Sequence[str], approved_by: str) -> str:
+    canonical = json.dumps(
+        {
+            "approved_by": approved_by,
+            "authorized_scope": sorted({s.strip() for s in authorized_scope if s.strip()}),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _is_tls_error_message(message: str) -> bool:
+    lowered = message.casefold()
+    return any(marker in lowered for marker in _TLS_ERROR_MARKERS)
 
 
 def _proof_summary(result: PlanExecutionResult) -> str:
@@ -78,7 +103,7 @@ def build_predeploy_report(
     gate_policy: DeployGatePolicy | None = None,
     operational_errors: Sequence[str] = (),
     source_dir: str | Path | None = None,
-    baseline_ids: AbstractSet[str] | None = None,
+    baseline_ids: AbstractSet[str] | Mapping[str, str] | None = None,
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
     confirmed: list[ConfirmedFinding] = []
@@ -209,15 +234,17 @@ async def _run_default_canary_for_predeploy(
         run_blackbox_canary_triage,
     )
 
+    approved_by = "websecuritycheck predeploy"
+    scope_list = list(authorized_scope)
     assessment = AssessmentConfig(
         assessment_id=Id("ASM-001"),
         target=target_url,  # type: ignore[arg-type]
-        authorized_scope=list(authorized_scope),
+        authorized_scope=scope_list,
         scope_approval=ScopeApprovalRecord(
             is_approved=True,
-            approved_by="websecuritycheck predeploy",
+            approved_by=approved_by,
             approval_timestamp=datetime.now(UTC),
-            scope_signature_hash="0" * 64,
+            scope_signature_hash=_compute_scope_signature_hash(scope_list, approved_by),
         ),
         testing_mode=TestingMode.BLACKBOX,
     )
@@ -287,7 +314,7 @@ async def run_predeploy_sdk_checklist(
     op_errors: list[str] = []
     canary_result: CanaryRunResult | None = None
     endpoint_lookup: dict[str, str] = {}
-    baseline_ids: frozenset[str] | None = None
+    baseline_entries: dict[str, str] | None = None
     valid_source: Path | None = None
     effective_headers: dict[str, str] = dict(auth_headers or {})
     storage_state_path: str | None = None
@@ -308,7 +335,7 @@ async def run_predeploy_sdk_checklist(
             effective_headers = {**bootstrapped.headers, **effective_headers}
             storage_state_path = bootstrapped.storage_state_path
         except AuthBootstrapError as exc:
-            op_errors.append(f"Auth bootstrap failed: {exc}")
+            op_errors.append(f"Auth bootstrap failed: {redact_text(str(exc), max_chars=400)}")
             return build_predeploy_report(
                 target_url=target_url,
                 mode="WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST",
@@ -318,14 +345,14 @@ async def run_predeploy_sdk_checklist(
 
     if baseline_path is not None:
         try:
-            baseline_ids = load_baseline_finding_ids(baseline_path)
+            baseline_entries = load_baseline_entries(baseline_path)
         except ValueError as exc:
-            op_errors.append(str(exc))
+            op_errors.append(redact_text(str(exc), max_chars=400))
 
     if source_dir is not None:
         repo = Path(source_dir)
         if not repo.is_dir():
-            op_errors.append(f"source_dir does not exist: {source_dir}")
+            op_errors.append(redact_text(f"source_dir does not exist: {source_dir}", max_chars=400))
         else:
             valid_source = repo
             sec_res = scan_repository_secrets(repo)
@@ -335,16 +362,36 @@ async def run_predeploy_sdk_checklist(
             misconfigs.extend(scan_repository_misconfigurations(repo))
 
     try:
-        dyn_misconfigs = await run_misconfig_probes(
+        probe_result = await run_misconfig_probes_detailed(
             target_url,
             authorized_scope=scope,
             headers=effective_headers or None,
             timeout_seconds=timeout_seconds,
             transport=transport,
         )
-        misconfigs.extend(dyn_misconfigs)
+        misconfigs.extend(probe_result.findings)
+        if probe_result.probes_attempted > 0 and probe_result.probes_succeeded == 0:
+            summary = "; ".join(probe_result.errors[:3]) or "all dynamic probes failed"
+            op_errors.append(
+                redact_text(
+                    "Dynamic misconfig probes failed "
+                    f"(0/{probe_result.probes_attempted} succeeded): {summary}",
+                    max_chars=490,
+                )
+            )
+        else:
+            tls_errors = [err for err in probe_result.errors if _is_tls_error_message(err)]
+            if tls_errors:
+                op_errors.append(
+                    redact_text(
+                        f"Dynamic misconfig TLS error: {'; '.join(tls_errors[:3])}",
+                        max_chars=490,
+                    )
+                )
     except Exception as exc:
-        op_errors.append(f"Dynamic misconfig probes failed: {exc}")
+        op_errors.append(
+            f"Dynamic misconfig probes failed: {redact_text(str(exc), max_chars=400)}"
+        )
 
     if with_canary:
         runner = canary_runner or _run_default_canary_for_predeploy
@@ -374,10 +421,15 @@ async def run_predeploy_sdk_checklist(
                 detail = "; ".join(canary_result.warnings) if canary_result.warnings else ""
                 suffix = f": {detail}" if detail else ""
                 op_errors.append(
-                    f"A05 Canary stopped early ({canary_result.stop_reason.value}){suffix}"
+                    redact_text(
+                        f"A05 Canary stopped early ({canary_result.stop_reason.value}){suffix}",
+                        max_chars=490,
+                    )
                 )
         except Exception as exc:
-            op_errors.append(f"A05 Canary triage failed: {exc}")
+            op_errors.append(
+                f"A05 Canary triage failed: {redact_text(str(exc), max_chars=400)}"
+            )
 
     mode_base = "WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST"
     if with_canary:
@@ -394,7 +446,7 @@ async def run_predeploy_sdk_checklist(
         gate_policy=gate_policy,
         operational_errors=op_errors,
         source_dir=valid_source,
-        baseline_ids=baseline_ids,
+        baseline_ids=baseline_entries,
     )
 
 
@@ -405,14 +457,20 @@ def write_predeploy_artifacts(
     stem: str = "predeploy-report",
 ) -> dict[str, Path]:
     """Write JSON, SARIF 2.1.0, and HTML pre-deploy reports to ``output_dir``."""
+    if not _SAFE_ARTIFACT_STEM_RE.fullmatch(stem) or ".." in stem:
+        raise ValueError(f"Invalid artifact stem: {stem!r}")
     out_dir = Path(output_dir)
+    if out_dir.is_symlink():
+        raise ValueError(f"Refusing to write artifacts into symlink directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / f"{stem}.json"
     sarif_path = out_dir / f"{stem}.sarif.json"
     html_path = out_dir / f"{stem}.html"
-    json_path.write_text(report.to_json(), encoding="utf-8")
-    sarif_path.write_text(report.to_sarif_json(), encoding="utf-8")
-    html_path.write_text(report.to_html(), encoding="utf-8")
+    for dest in (json_path, sarif_path, html_path):
+        _assert_not_symlink(dest)
+    safe_write_text(json_path, report.to_json(), encoding="utf-8")
+    safe_write_text(sarif_path, report.to_sarif_json(), encoding="utf-8")
+    safe_write_text(html_path, report.to_html(), encoding="utf-8")
     return {"json": json_path, "sarif": sarif_path, "html": html_path}
 
 

@@ -27,7 +27,12 @@ property bag. A failed run is visible without opening a single result.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import json
+import os
+import secrets
+import stat
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +40,7 @@ from typing import Any
 
 from .. import __version__
 from .models import CheckResult, ErrorInfo, Finding, TraceStep
+from .unified import _safe_redact_url, redact_inline_text
 
 SARIF_VERSION = "2.1.0"
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -63,15 +69,110 @@ FINGERPRINT_KEY = "websecuritycheck/finding/v1"
 # --------------------------------------------------------------------------
 
 
+def _assert_not_symlink(destination: Path) -> None:
+    if destination.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {destination}")
+    try:
+        st = os.lstat(destination)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Refusing to overwrite symlink: {destination}")
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+        raise ValueError(f"Refusing to overwrite reparse point/symlink: {destination}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow:
+        fd_check = -1
+        try:
+            fd_check = os.open(destination, os.O_RDONLY | nofollow)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ValueError(f"Refusing to overwrite symlink: {destination}") from exc
+            raise
+        finally:
+            if fd_check >= 0:
+                os.close(fd_check)
+
+
+def safe_write_text(destination: Path, content: str, *, encoding: str = "utf-8") -> Path:
+    """Atomically write UTF-8 text while refusing to overwrite symlinks."""
+    _assert_not_symlink(destination)
+    parent = destination.parent
+    if parent.is_symlink():
+        raise ValueError(f"Refusing to write inside symlink directory: {parent}")
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink():
+        raise ValueError(f"Refusing to write inside symlink directory: {parent}")
+    tmp_path = parent / f".{destination.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content.encode(encoding))
+            handle.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(handle.fileno())
+        _assert_not_symlink(destination)
+        os.replace(tmp_path, destination)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return destination
+
+
+def _redact_check_result(result: CheckResult) -> CheckResult:
+    safe_target = _safe_redact_url(result.target)
+    safe_findings = [
+        f.model_copy(
+            update={
+                "title": redact_inline_text(f.title, max_chars=max(len(f.title) + 256, 2000)),
+                "location": redact_inline_text(
+                    f.location, max_chars=max(len(f.location) + 256, 2000)
+                ),
+                "evidence": redact_inline_text(
+                    f.evidence, max_chars=max(len(f.evidence) + 256, 2000)
+                ),
+            }
+        )
+        for f in result.findings
+    ]
+    safe_errors = [
+        e.model_copy(
+            update={
+                "message": redact_inline_text(e.message, max_chars=max(len(e.message) + 256, 2000))
+            }
+        )
+        for e in result.errors
+    ]
+    safe_notes = (
+        redact_inline_text(result.notes, max_chars=max(len(result.notes) + 256, 2000))
+        if result.notes
+        else result.notes
+    )
+    return result.model_copy(
+        update={
+            "target": safe_target,
+            "findings": safe_findings,
+            "errors": safe_errors,
+            "notes": safe_notes,
+        }
+    )
+
+
 def to_json(result: CheckResult | Sequence[CheckResult], *, indent: int | None = 2) -> str:
-    """The result as JSON, in the SDK's own vocabulary.
+    """The result as JSON, in the SDK's own vocabulary, with secrets redacted.
 
     A sequence is written as a JSON array, so `check_all()` output is one
     file rather than four.
     """
     if isinstance(result, CheckResult):
-        return result.model_dump_json(indent=indent)
-    payload = [json.loads(r.model_dump_json()) for r in result]
+        payload: Any = _redact_check_result(result).model_dump(mode="json")
+        return json.dumps(payload, indent=indent, ensure_ascii=False)
+    payload = [_redact_check_result(r).model_dump(mode="json") for r in result]
     return json.dumps(payload, indent=indent, ensure_ascii=False)
 
 
@@ -82,8 +183,7 @@ def write_json(
     indent: int | None = 2,
 ) -> Path:
     destination = Path(path)
-    destination.write_text(to_json(result, indent=indent), encoding="utf-8")
-    return destination
+    return safe_write_text(destination, to_json(result, indent=indent), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------
@@ -102,17 +202,17 @@ def to_sarif(result: CheckResult | Sequence[CheckResult]) -> dict[str, Any]:
     return {
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [_run(r) for r in results],
+        "runs": [_run(_redact_check_result(r)) for r in results],
     }
 
 
 def write_sarif(result: CheckResult | Sequence[CheckResult], path: str | Path) -> Path:
     destination = Path(path)
-    destination.write_text(
+    return safe_write_text(
+        destination,
         json.dumps(to_sarif(result), indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-    return destination
 
 
 def _run(result: CheckResult) -> dict[str, Any]:

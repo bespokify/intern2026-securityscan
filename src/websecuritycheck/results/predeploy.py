@@ -13,9 +13,9 @@ from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
-from websecuritycheck.policy.redaction import redact_text, redact_url
 from websecuritycheck.results.unified import (
     UnifiedFinding,
+    _safe_redact_url,
     finalize_unified_findings,
     map_auth_guard_to_unified,
     map_config_to_unified,
@@ -24,6 +24,7 @@ from websecuritycheck.results.unified import (
     map_potential_to_unified,
     map_secret_to_unified,
     redact_endpoint,
+    redact_inline_text,
     sort_unified_findings,
 )
 
@@ -157,8 +158,61 @@ class PreDeployScanReport(StrictModel):
             return 2
         return 0
 
+    def _redacted_dump(self) -> dict[str, Any]:
+        payload = self.model_dump(mode="json")
+        payload["target_url"] = _safe_redact_url(self.target_url)
+        payload["operational_errors"] = [
+            redact_inline_text(str(err), max_chars=490) for err in self.operational_errors
+        ]
+        for item in payload.get("findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["location"] = redact_endpoint(str(item.get("location") or ""))
+            if item.get("endpoint") is not None:
+                item["endpoint"] = redact_endpoint(str(item["endpoint"]))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            item["evidence_excerpt"] = redact_inline_text(
+                str(item.get("evidence_excerpt") or ""), max_chars=490
+            )
+            item["remediation"] = redact_inline_text(
+                str(item.get("remediation") or ""), max_chars=490
+            )
+        for item in payload.get("confirmed_vulnerabilities", []):
+            item["endpoint"] = redact_endpoint(str(item.get("endpoint") or ""))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            item["proof_summary"] = redact_inline_text(
+                str(item.get("proof_summary") or ""), max_chars=490
+            )
+        for item in payload.get("potential_findings", []):
+            item["endpoint"] = redact_endpoint(str(item.get("endpoint") or ""))
+            if item.get("parameter") is not None:
+                item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            item["rationale"] = redact_inline_text(
+                str(item.get("rationale") or ""), max_chars=490
+            )
+        for item in payload.get("config_findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["detail"] = redact_inline_text(str(item.get("detail") or ""), max_chars=490)
+        for item in payload.get("misconfig_findings", []):
+            item["title"] = redact_inline_text(str(item.get("title") or ""), max_chars=490)
+            item["detail"] = redact_inline_text(str(item.get("detail") or ""), max_chars=490)
+            if item.get("source") == "DYNAMIC_PROBE":
+                item["target_or_file"] = _safe_redact_url(str(item.get("target_or_file") or ""))
+            else:
+                item["target_or_file"] = redact_inline_text(
+                    str(item.get("target_or_file") or ""), max_chars=490
+                )
+            item["evidence_excerpt"] = redact_inline_text(
+                str(item.get("evidence_excerpt") or ""), max_chars=490
+            )
+        for item in payload.get("auth_guard_anomalies", []):
+            if item.get("path") is not None:
+                item["path"] = redact_inline_text(str(item["path"]), max_chars=490)
+        return payload
+
     def to_json(self, *, indent: int = 2) -> str:
-        return self.model_dump_json(indent=indent)
+        return json.dumps(self._redacted_dump(), indent=indent)
 
     def to_sarif(self) -> dict[str, Any]:
         """Export UnifiedFindings in SARIF 2.1.0 format sorted CRITICAL -> INFO."""
@@ -171,14 +225,24 @@ class PreDeployScanReport(StrictModel):
             "LOW": "note",
             "INFO": "note",
         }
+        safe_target_url = _safe_redact_url(self.target_url)
         for item in self.findings:
             rule_id = item.rule_id or item.cwe_id or item.category or "WEBSEC"
+            safe_title = redact_inline_text(item.title, max_chars=490)
+            safe_evidence = redact_inline_text(item.evidence_excerpt, max_chars=490)
+            safe_location = redact_endpoint(item.location)
+            safe_remediation = redact_inline_text(item.remediation, max_chars=490)
+            safe_parameter = (
+                redact_inline_text(item.parameter, max_chars=240)
+                if item.parameter is not None
+                else None
+            )
             if rule_id not in rules_by_id:
                 rules_by_id[rule_id] = {
                     "id": rule_id,
                     "name": item.category or rule_id,
-                    "shortDescription": {"text": item.title},
-                    "help": {"text": item.remediation},
+                    "shortDescription": {"text": safe_title},
+                    "help": {"text": safe_remediation},
                     "properties": {
                         "owasp_category": item.owasp_category,
                         "cwe_id": item.cwe_id,
@@ -186,13 +250,13 @@ class PreDeployScanReport(StrictModel):
                     },
                 }
             if item.file_path:
-                artifact_uri = item.file_path
+                artifact_uri = redact_inline_text(item.file_path, max_chars=490)
             elif item.endpoint:
                 safe_ep = redact_endpoint(item.endpoint)
                 parts = safe_ep.split(" ", 1)
                 artifact_uri = parts[1] if len(parts) == 2 and parts[0].isupper() else safe_ep
             else:
-                artifact_uri = redact_url(self.target_url)
+                artifact_uri = safe_target_url
             phys_loc: dict[str, Any] = {
                 "artifactLocation": {"uri": artifact_uri},
                 **({"region": {"startLine": item.line}} if item.line is not None else {}),
@@ -202,9 +266,8 @@ class PreDeployScanReport(StrictModel):
                     "ruleId": rule_id,
                     "level": severity_to_level.get(item.severity, "warning"),
                     "message": {
-                        "text": redact_text(
-                            f"[{item.severity}/{item.confidence}] {item.title} — "
-                            f"{item.evidence_excerpt}",
+                        "text": redact_inline_text(
+                            f"[{item.severity}/{item.confidence}] {safe_title} — {safe_evidence}",
                             max_chars=500,
                         )
                     },
@@ -218,9 +281,9 @@ class PreDeployScanReport(StrictModel):
                         "severity": item.severity,
                         "confidence": item.confidence,
                         "source_layers": list(item.source_layers),
-                        "location": item.location,
-                        "parameter": item.parameter,
-                        "remediation": item.remediation,
+                        "location": safe_location,
+                        "parameter": safe_parameter,
+                        "remediation": safe_remediation,
                     },
                 }
             )
@@ -230,7 +293,7 @@ class PreDeployScanReport(StrictModel):
                 "toolExecutionNotifications": [
                     {
                         "level": "error",
-                        "message": {"text": redact_text(err, max_chars=490)},
+                        "message": {"text": redact_inline_text(err, max_chars=490)},
                     }
                     for err in self.operational_errors
                 ],
@@ -259,7 +322,7 @@ class PreDeployScanReport(StrictModel):
 
     def to_html(self) -> str:
         """Render a self-contained HTML security report from UnifiedFindings."""
-        safe_target = html.escape(redact_url(self.target_url))
+        safe_target = html.escape(_safe_redact_url(self.target_url))
         sev_counts: dict[str, int] = {
             lvl: sum(1 for f in self.findings if f.severity == lvl)
             for lvl in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
@@ -272,17 +335,18 @@ class PreDeployScanReport(StrictModel):
             f"<td>{html.escape(f.confidence)}</td>"
             f"<td>{html.escape(f.owasp_category)}<br><code>{html.escape(f.cwe_id)}</code></td>"
             f"<td><code>{html.escape(', '.join(f.source_layers))}</code></td>"
-            f"<td><b>{html.escape(f.title)}</b><br>"
-            f"<small>{html.escape(redact_text(f.evidence_excerpt, max_chars=240))}</small></td>"
-            f"<td><code>{html.escape(f.location)}</code></td>"
-            f"<td>{html.escape(f.remediation)}</td>"
+            f"<td><b>{html.escape(redact_inline_text(f.title, max_chars=240))}</b><br>"
+            f"<small>{html.escape(redact_inline_text(f.evidence_excerpt, max_chars=240))}"
+            "</small></td>"
+            f"<td><code>{html.escape(redact_endpoint(f.location))}</code></td>"
+            f"<td>{html.escape(redact_inline_text(f.remediation, max_chars=490))}</td>"
             "</tr>"
             for f in self.findings
         )
         errors_html = ""
         if self.operational_errors:
             err_items = "".join(
-                f"<li>{html.escape(redact_text(e, max_chars=400))}</li>"
+                f"<li>{html.escape(redact_inline_text(e, max_chars=400))}</li>"
                 for e in self.operational_errors
             )
             errors_html = (
@@ -292,6 +356,8 @@ class PreDeployScanReport(StrictModel):
             )
         return (
             "<!doctype html><html><head><meta charset='utf-8'>"
+            '<meta http-equiv="Content-Security-Policy" '
+            'content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">'
             "<title>WebSecuritySDK Scan Report</title>"
             "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}"
             "table{border-collapse:collapse;width:100%;margin-bottom:20px}"
@@ -307,6 +373,8 @@ class PreDeployScanReport(StrictModel):
             f"(CRITICAL: {sev_counts['CRITICAL']}, HIGH: {sev_counts['HIGH']}, "
             f"MEDIUM: {sev_counts['MEDIUM']}, LOW: {sev_counts['LOW']}, "
             f"INFO: {sev_counts['INFO']}) | "
+            f"<b>Suppressed:</b> {self.suppressed_count} | "
+            f"<b>Baseline Filtered:</b> {self.baseline_filtered_count} | "
             f"<b>Summary Gate:</b> <b>{self.gate_decision}</b> (exit={self.exit_code})</p>"
             f"{errors_html}"
             "<h2>Unified Security Findings</h2>"

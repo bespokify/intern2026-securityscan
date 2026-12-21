@@ -147,6 +147,8 @@ _SENSITIVE_AUTH_PATH_TOKENS: tuple[str, ...] = (
 )
 
 _HTTP_METHOD_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(.+)$", re.IGNORECASE)
+_INLINE_URL_RE = re.compile(r"https?://[^\s)\"'>]+")
+_VALID_CWE_RE = re.compile(r"^CWE-\d+$", re.IGNORECASE)
 
 
 def normalize_severity(value: str | None, default: SeverityLevel = "MEDIUM") -> SeverityLevel:
@@ -250,11 +252,32 @@ class UnifiedFinding(StrictModel):
 
 def _safe_redact_url(target: str) -> str:
     if "://" not in target:
-        return redact_text(target, max_chars=490)
+        return redact_text(target, max_chars=max(len(target), 500))
+    stripped = target.strip()
+    if stripped.startswith(("http://", "https://")) and not any(ch.isspace() for ch in stripped):
+        try:
+            return redact_url(stripped)
+        except ValueError:
+            return redact_text(stripped, max_chars=max(len(stripped), 500))
+    return redact_inline_text(target, max_chars=max(len(target), 500))
+
+
+def _replace_inline_url(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    trimmed = raw.rstrip(".,;:!?")
+    suffix = raw[len(trimmed) :]
     try:
-        return redact_url(target)
+        return redact_url(trimmed) + suffix
     except ValueError:
-        return redact_text(target, max_chars=490)
+        return redact_text(trimmed, max_chars=max(len(trimmed), 500)) + suffix
+
+
+def redact_inline_text(text: str, *, max_chars: int = 500) -> str:
+    """Redact inline URL credentials/query secrets and token/header secrets in text."""
+    if not text:
+        return ""
+    scrubbed = _INLINE_URL_RE.sub(_replace_inline_url, text)
+    return redact_text(scrubbed, max_chars=max_chars)
 
 
 def redact_endpoint(endpoint: str | None) -> str:
@@ -304,7 +327,13 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     else:
         source_layer = "M3_CONFIRMED"
         owasp = "OWASP A05:2025 Injection"
-        cwe = _A05_CWE_MAP.get(cat, item.cwe or "CWE-74")
+        explicit_cwe = (item.cwe or "").strip().upper()
+        if _VALID_CWE_RE.fullmatch(explicit_cwe) and explicit_cwe != "CWE-74":
+            cwe = explicit_cwe
+        else:
+            cwe = _A05_CWE_MAP.get(
+                cat, explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else "CWE-74"
+            )
         remediation = _A05_REMEDIATION_MAP.get(
             cat, "Validate, sanitize, and parameterize all untrusted inputs before reaching sinks."
         )
@@ -488,7 +517,7 @@ def map_misconfig_to_unified(item: MisconfigAuditRecord) -> UnifiedFinding:
     confidence: ConfidenceRank = "HIGH" if (is_dynamic or item.is_deploy_blocker) else "MEDIUM"
 
     file_path = None if is_dynamic else item.target_or_file
-    endpoint = redact_url(item.target_or_file) if is_dynamic else None
+    endpoint = _safe_redact_url(item.target_or_file) if is_dynamic else None
     location = _format_location(file_path=file_path, line=item.line, endpoint=endpoint)
     evidence = redact_text(item.evidence_excerpt or item.detail or item.title, max_chars=490)
 
@@ -521,7 +550,7 @@ def map_misconfig_to_unified(item: MisconfigAuditRecord) -> UnifiedFinding:
 
 def map_config_to_unified(item: ConfigFinding, *, target_url: str) -> UnifiedFinding:
     """Map a passive ConfigFinding into UnifiedFinding."""
-    safe_target = redact_url(target_url)
+    safe_target = _safe_redact_url(target_url)
     rule_id = f"CONFIG:{item.check.upper()}"
     return UnifiedFinding(
         finding_id=compute_finding_id(
@@ -778,5 +807,7 @@ __all__ = [
     "normalize_confidence",
     "normalize_endpoint_parts",
     "normalize_severity",
+    "redact_endpoint",
+    "redact_inline_text",
     "sort_unified_findings",
 ]

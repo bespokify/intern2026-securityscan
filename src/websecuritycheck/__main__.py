@@ -25,14 +25,19 @@ import argparse
 import sys
 from pathlib import Path
 
+from websecuritycheck.policy.redaction import redact_text
+
 
 def _parse_headers(values: list[str] | None) -> dict[str, str]:
     headers: dict[str, str] = {}
     for raw in values or []:
         if ":" not in raw:
-            raise SystemExit(f"--header must be 'Name: value', got {raw!r}")
+            raise SystemExit("--header must be formatted as 'Name: value'")
         name, _, value = raw.partition(":")
-        headers[name.strip()] = value.strip()
+        clean_name = name.strip()
+        if not clean_name:
+            raise SystemExit("--header name must not be empty")
+        headers[clean_name] = value.strip()
     return headers
 
 
@@ -60,7 +65,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             approved_by=args.approved_by,
         )
     except Exception as exc:  # surface a clean message, not a traceback
-        print(f"scan failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            f"scan failed: {type(exc).__name__}: {redact_text(str(exc), max_chars=490)}",
+            file=sys.stderr,
+        )
         return 2
 
     print(f"status: {report.status}")
@@ -113,7 +121,7 @@ def _cmd_predeploy(args: argparse.Namespace) -> int:
         f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
     for err in report.operational_errors:
-        print(f"error: {err}", file=sys.stderr)
+        print(f"error: {redact_text(err, max_chars=490)}", file=sys.stderr)
     if args.output_dir:
         paths = write_predeploy_artifacts(report, output_dir=args.output_dir)
         for kind, path in paths.items():

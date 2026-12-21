@@ -33,14 +33,15 @@ def _sample_finding(
     line: int | None = 2,
     rule_id: str = "DEBUG_MODE_ENABLED",
     cwe_id: str = "CWE-489",
+    is_deploy_blocker: bool = False,
 ) -> UnifiedFinding:
     return UnifiedFinding(
         finding_id=finding_id,
         source_layers=("MISCONFIG_STATIC",),
         owasp_category="OWASP A02:2025 Security Misconfiguration",
         cwe_id=cwe_id,
-        severity="HIGH",
-        confidence="HIGH",
+        severity="MEDIUM" if not is_deploy_blocker else "HIGH",
+        confidence="MEDIUM" if not is_deploy_blocker else "HIGH",
         title="Debug mode enabled",
         location=f"{file_path}:{line}" if file_path else "https://app.test",
         evidence_excerpt="DEBUG = True",
@@ -49,7 +50,7 @@ def _sample_finding(
         category=rule_id,
         file_path=file_path,
         line=line,
-        is_deploy_blocker=True,
+        is_deploy_blocker=is_deploy_blocker,
     )
 
 
@@ -123,9 +124,12 @@ def test_run_predeploy_checklist_with_canary_websecignore_and_baseline(tmp_path:
     (repo / "src").mkdir(parents=True)
     (repo / "migrations").mkdir(parents=True)
     (repo / ".websecignore").write_text("migrations/\n", encoding="utf-8")
-    (repo / "migrations" / "001.py").write_text("DEBUG = True\n", encoding="utf-8")
+    (repo / "migrations" / "001.py").write_text(
+        'import os\nDEBUG = os.getenv("DEBUG", "true")\n',
+        encoding="utf-8",
+    )
     (repo / "src" / "app.py").write_text(
-        "DEBUG = True  # websec: ignore[DEBUG_MODE_ENABLED]\n",
+        'import os\nDEBUG = os.getenv("DEBUG", "true")  # websec: ignore[DEBUG_MODE_ENABLED]\n',
         encoding="utf-8",
     )
 
