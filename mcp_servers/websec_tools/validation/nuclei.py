@@ -29,6 +29,7 @@ from ._common import (
     assert_no_forbidden_flags,
     build_redacted_manifest,
     compute_per_request_timeout,
+    detect_runtime_signals,
     merge_headers_and_cookies,
     redact_sensitive_text,
     redact_url_secrets,
@@ -473,7 +474,7 @@ def parse_nuclei_output(
     """Parse Nuclei JSONL output into structured, redacted findings and manifests."""
     safe_target = redact_url_secrets(target)
     records = _parse_jsonl_records(jsonl_output_text) or _parse_jsonl_records(stdout_text)
-    lowered_logs = "\n".join(part for part in (stdout_text, stderr_text) if part).casefold()
+    raw_logs = "\n".join(part for part in (stdout_text, stderr_text) if part)
 
     findings: list[NucleiFinding] = []
     matched_template_ids: list[str] = []
@@ -545,16 +546,11 @@ def parse_nuclei_output(
                 )
             )
 
-    waf_detected = bool(
-        re.search(r"\b(?:waf|cloudflare|mod_security|blocked by waf|403 forbidden)\b", lowered_logs)
-    )
-    rate_limited = bool(
-        re.search(r"\b429\b|\btoo many requests\b|\brate[\s_-]*limit", lowered_logs)
-    )
-    auth_failure = bool(
-        re.search(r"\b401\b|\bunauthorized\b|authentication required|session expired", lowered_logs)
-    )
-    target_stable = "connection reset" not in lowered_logs and "unstable" not in lowered_logs
+    signals = detect_runtime_signals(raw_logs)
+    waf_detected = signals["waf_detected"]
+    rate_limited = signals["rate_limited"]
+    auth_failure = signals["auth_failure"]
+    target_stable = not signals["unstable"]
 
     warnings: list[str] = []
     if waf_detected:

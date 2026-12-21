@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -13,8 +12,21 @@ from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
+from websecuritycheck.results.predeploy_inputs import (
+    ConfigFinding as ConfigFinding,
+)
+from websecuritycheck.results.predeploy_inputs import (
+    ConfirmedFinding as ConfirmedFinding,
+)
+from websecuritycheck.results.predeploy_inputs import (
+    PotentialFinding as PotentialFinding,
+)
+from websecuritycheck.results.render_html import render_predeploy_html
+from websecuritycheck.results.render_sarif import render_predeploy_sarif
 from websecuritycheck.results.unified import (
-    UnifiedFinding,
+    UnifiedFinding as UnifiedFinding,
+)
+from websecuritycheck.results.unified import (
     _safe_redact_url,
     finalize_unified_findings,
     map_auth_guard_to_unified,
@@ -27,45 +39,6 @@ from websecuritycheck.results.unified import (
     redact_inline_text,
     sort_unified_findings,
 )
-
-
-class ConfirmedFinding(StrictModel):
-    """Proof-verified vulnerability confirmed by Module 3."""
-
-    finding_id: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    cwe: str = Field(default="CWE-74")
-    severity: str = Field(default="HIGH")
-    endpoint: str = Field(min_length=1)
-    parameter: str | None = None
-    file_path: str | None = None
-    line: int | None = Field(default=None, ge=1)
-    proof_summary: str = Field(min_length=1)
-    source: str = Field(default="M3_VERIFIED")
-    refinement_applied: bool = False
-
-
-class PotentialFinding(StrictModel):
-    """Unverified static, CVE, or blackbox canary finding for developer review."""
-
-    finding_id: str = Field(min_length=1)
-    category: str = Field(min_length=1)
-    source: str = Field(min_length=1)
-    endpoint: str = Field(min_length=1)
-    parameter: str | None = None
-    file_path: str | None = None
-    line: int | None = Field(default=None, ge=1)
-    confidence: str = Field(default="MEDIUM")
-    rationale: str = Field(min_length=1)
-
-
-class ConfigFinding(StrictModel):
-    """Passive web configuration finding (headers, cookies, tls, cors)."""
-
-    check: str = Field(min_length=1)
-    severity: str = Field(default="LOW")
-    title: str = Field(min_length=1)
-    detail: str = Field(default="")
 
 
 class DeployGatePolicy(StrictModel):
@@ -126,11 +99,7 @@ class PreDeployScanReport(StrictModel):
                 and item.severity.upper() in confirmed_sevs
             ):
                 return True
-            if (
-                policy.fail_on_real_secrets
-                and "SECRETS" in layers
-                and item.is_deploy_blocker
-            ):
+            if policy.fail_on_real_secrets and "SECRETS" in layers and item.is_deploy_blocker:
                 return True
             if (
                 policy.fail_on_blocker_misconfig
@@ -216,175 +185,14 @@ class PreDeployScanReport(StrictModel):
 
     def to_sarif(self) -> dict[str, Any]:
         """Export UnifiedFindings in SARIF 2.1.0 format sorted CRITICAL -> INFO."""
-        rules_by_id: dict[str, dict[str, Any]] = {}
-        results: list[dict[str, Any]] = []
-        severity_to_level = {
-            "CRITICAL": "error",
-            "HIGH": "error",
-            "MEDIUM": "warning",
-            "LOW": "note",
-            "INFO": "note",
-        }
-        safe_target_url = _safe_redact_url(self.target_url)
-        for item in self.findings:
-            rule_id = item.rule_id or item.cwe_id or item.category or "WEBSEC"
-            safe_title = redact_inline_text(item.title, max_chars=490)
-            safe_evidence = redact_inline_text(item.evidence_excerpt, max_chars=490)
-            safe_location = redact_endpoint(item.location)
-            safe_remediation = redact_inline_text(item.remediation, max_chars=490)
-            safe_parameter = (
-                redact_inline_text(item.parameter, max_chars=240)
-                if item.parameter is not None
-                else None
-            )
-            if rule_id not in rules_by_id:
-                rules_by_id[rule_id] = {
-                    "id": rule_id,
-                    "name": item.category or rule_id,
-                    "shortDescription": {"text": safe_title},
-                    "help": {"text": safe_remediation},
-                    "properties": {
-                        "owasp_category": item.owasp_category,
-                        "cwe_id": item.cwe_id,
-                        "tags": [item.cwe_id, item.owasp_category],
-                    },
-                }
-            if item.file_path:
-                artifact_uri = redact_inline_text(item.file_path, max_chars=490)
-            elif item.endpoint:
-                safe_ep = redact_endpoint(item.endpoint)
-                parts = safe_ep.split(" ", 1)
-                artifact_uri = parts[1] if len(parts) == 2 and parts[0].isupper() else safe_ep
-            else:
-                artifact_uri = safe_target_url
-            phys_loc: dict[str, Any] = {
-                "artifactLocation": {"uri": artifact_uri},
-                **({"region": {"startLine": item.line}} if item.line is not None else {}),
-            }
-            results.append(
-                {
-                    "ruleId": rule_id,
-                    "level": severity_to_level.get(item.severity, "warning"),
-                    "message": {
-                        "text": redact_inline_text(
-                            f"[{item.severity}/{item.confidence}] {safe_title} — {safe_evidence}",
-                            max_chars=500,
-                        )
-                    },
-                    "locations": [{"physicalLocation": phys_loc}],
-                    "partialFingerprints": {"websec/v1": item.finding_id},
-                    "properties": {
-                        "finding_id": item.finding_id,
-                        "rule_id": item.rule_id,
-                        "owasp_category": item.owasp_category,
-                        "cwe_id": item.cwe_id,
-                        "severity": item.severity,
-                        "confidence": item.confidence,
-                        "source_layers": list(item.source_layers),
-                        "location": safe_location,
-                        "parameter": safe_parameter,
-                        "remediation": safe_remediation,
-                    },
-                }
-            )
-        invocations: list[dict[str, Any]] = [
-            {
-                "executionSuccessful": not self.operational_errors,
-                "toolExecutionNotifications": [
-                    {
-                        "level": "error",
-                        "message": {"text": redact_inline_text(err, max_chars=490)},
-                    }
-                    for err in self.operational_errors
-                ],
-            }
-        ]
-        return {
-            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-            "version": "2.1.0",
-            "runs": [
-                {
-                    "tool": {
-                        "driver": {
-                            "name": "WebSecurityCheck Pre-Deploy Scanner",
-                            "version": self.schema_version,
-                            "rules": list(rules_by_id.values()),
-                        }
-                    },
-                    "invocations": invocations,
-                    "results": results,
-                }
-            ],
-        }
+        return render_predeploy_sarif(self)
 
     def to_sarif_json(self, *, indent: int = 2) -> str:
         return json.dumps(self.to_sarif(), indent=indent)
 
     def to_html(self) -> str:
         """Render a self-contained HTML security report from UnifiedFindings."""
-        safe_target = html.escape(_safe_redact_url(self.target_url))
-        sev_counts: dict[str, int] = {
-            lvl: sum(1 for f in self.findings if f.severity == lvl)
-            for lvl in ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
-        }
-        blocker_badge = ' <span class="blocker">Blocker</span>'
-        unified_rows = "".join(
-            "<tr>"
-            f"<td><b>{html.escape(f.severity)}</b>"
-            f"{blocker_badge if f.is_deploy_blocker else ''}</td>"
-            f"<td>{html.escape(f.confidence)}</td>"
-            f"<td>{html.escape(f.owasp_category)}<br><code>{html.escape(f.cwe_id)}</code></td>"
-            f"<td><code>{html.escape(', '.join(f.source_layers))}</code></td>"
-            f"<td><b>{html.escape(redact_inline_text(f.title, max_chars=240))}</b><br>"
-            f"<small>{html.escape(redact_inline_text(f.evidence_excerpt, max_chars=240))}"
-            "</small></td>"
-            f"<td><code>{html.escape(redact_endpoint(f.location))}</code></td>"
-            f"<td>{html.escape(redact_inline_text(f.remediation, max_chars=490))}</td>"
-            "</tr>"
-            for f in self.findings
-        )
-        errors_html = ""
-        if self.operational_errors:
-            err_items = "".join(
-                f"<li>{html.escape(redact_inline_text(e, max_chars=400))}</li>"
-                for e in self.operational_errors
-            )
-            errors_html = (
-                "<div style='background:#fef2f2;border:1px solid #fecaca;padding:12px;"
-                "margin-bottom:16px;color:#991b1b'><b>Operational Errors:</b>"
-                f"<ul>{err_items}</ul></div>"
-            )
-        return (
-            "<!doctype html><html><head><meta charset='utf-8'>"
-            '<meta http-equiv="Content-Security-Policy" '
-            'content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">'
-            "<title>WebSecuritySDK Scan Report</title>"
-            "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111}"
-            "table{border-collapse:collapse;width:100%;margin-bottom:20px}"
-            "th,td{border:1px solid #ddd;padding:8px;text-align:left;"
-            "font-size:14px;vertical-align:top}"
-            "th{background:#f5f5f5}code{background:#f3f4f6;padding:2px 4px}"
-            ".blocker{background:#fee2e2;color:#991b1b;padding:1px 6px;"
-            "border-radius:4px;font-size:12px}"
-            "</style>"
-            f"</head><body><h1>WebSecuritySDK Security Scan Report</h1>"
-            f"<p><b>Target:</b> <code>{safe_target}</code> | "
-            f"<b>Total Findings:</b> {len(self.findings)} "
-            f"(CRITICAL: {sev_counts['CRITICAL']}, HIGH: {sev_counts['HIGH']}, "
-            f"MEDIUM: {sev_counts['MEDIUM']}, LOW: {sev_counts['LOW']}, "
-            f"INFO: {sev_counts['INFO']}) | "
-            f"<b>Suppressed:</b> {self.suppressed_count} | "
-            f"<b>Baseline Filtered:</b> {self.baseline_filtered_count} | "
-            f"<b>Summary Gate:</b> <b>{self.gate_decision}</b> (exit={self.exit_code})</p>"
-            f"{errors_html}"
-            "<h2>Unified Security Findings</h2>"
-            "<table><thead><tr><th>Severity</th><th>Confidence</th><th>OWASP / CWE</th>"
-            "<th>Source Layers</th><th>Title &amp; Evidence</th><th>Location</th>"
-            "<th>Remediation</th></tr></thead>"
-            f"<tbody>{unified_rows or '<tr><td colspan=7>No findings detected.</td></tr>'}"
-            "</tbody></table>"
-            "</body></html>"
-        )
+        return render_predeploy_html(self)
 
 
 __all__ = [

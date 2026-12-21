@@ -95,7 +95,69 @@ _SENSITIVE_KV_RE = re.compile(
     r"([\"']?)([^&\s,;\"'\r\n]+)\2"
 )
 
+_GENERIC_WAF_RE = re.compile(r"\b(?:waf|cloudflare|mod_security|blocked by waf|403 forbidden)\b")
+_GENERIC_RATE_LIMIT_RE = re.compile(r"\b429\b|\btoo many requests\b|\brate[\s_-]*limit")
+_GENERIC_AUTH_FAILURE_RE = re.compile(
+    r"\b401\b|\bunauthorized\b|authentication required|session expired"
+)
+_SQLMAP_WAF_RE = re.compile(
+    r"(?<!checking if the )(?:target is|appears to be) protected by some kind of waf/ips"
+)
+_SQLMAP_RATE_LIMIT_RE = re.compile(
+    r"\b429\s*\(too many requests\)|\bhttp\s+error\s+429\b|\brate[\s_-]*limit"
+)
+_SQLMAP_AUTH_FAILURE_RE = re.compile(
+    r"\b401\s*\(unauthorized\)|\bhttp\s+error\s+401\b|session expired|authentication required"
+)
+_SQLMAP_SERVER_ERROR_RE = re.compile(
+    r"\b500\s*\(internal server error\)|\bhttp\s+error\s+500\b"
+)
+
 Runner = Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]]
+
+
+def detect_runtime_signals(text: str, *, sqlmap_mode: bool = False) -> dict[str, bool]:
+    """Detect WAF, HTTP 429 rate-limit, 401 auth-failure, 500, and stability signals in tool logs.
+
+    When ``sqlmap_mode=True``, tighter patterns are used to avoid false positives on
+    SQLMap's own probe announcements and embedded payload numbers.
+    """
+    lowered = text.casefold()
+    if sqlmap_mode:
+        waf_detected = bool(
+            "waf/ips identified" in lowered
+            or "heuristics detected web application firewall" in lowered
+            or _SQLMAP_WAF_RE.search(lowered)
+        )
+        rate_limited = bool(
+            "http error codes detected during run:\n429" in lowered
+            or _SQLMAP_RATE_LIMIT_RE.search(lowered)
+        )
+        auth_failure = bool(_SQLMAP_AUTH_FAILURE_RE.search(lowered))
+        server_error = bool(
+            "http error codes detected during run:\n500" in lowered
+            or _SQLMAP_SERVER_ERROR_RE.search(lowered)
+        )
+        unstable = (
+            "target url content is not stable" in lowered
+            or "target url is not stable" in lowered
+            or "responses are not consistent" in lowered
+        )
+        return {
+            "waf_detected": waf_detected,
+            "rate_limited": rate_limited,
+            "auth_failure": auth_failure,
+            "server_error": server_error,
+            "unstable": unstable,
+        }
+
+    return {
+        "waf_detected": bool(_GENERIC_WAF_RE.search(lowered)),
+        "rate_limited": bool(_GENERIC_RATE_LIMIT_RE.search(lowered)),
+        "auth_failure": bool(_GENERIC_AUTH_FAILURE_RE.search(lowered)),
+        "server_error": False,
+        "unstable": "connection reset" in lowered or "unstable" in lowered,
+    }
 
 
 def redact_sensitive_text(text: str) -> str:

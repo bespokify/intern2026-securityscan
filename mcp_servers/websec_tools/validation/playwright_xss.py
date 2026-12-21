@@ -20,10 +20,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .._browser_proxy import trusted_proxy as _trusted_proxy
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
-from ..recon.browser import _trusted_proxy
 from ._common import (
     ALLOWED_XSS_METHODS,
     build_redacted_manifest,

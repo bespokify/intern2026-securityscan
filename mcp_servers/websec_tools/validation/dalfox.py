@@ -29,6 +29,7 @@ from ._common import (
     assert_no_forbidden_flags,
     build_redacted_manifest,
     compute_per_request_timeout,
+    detect_runtime_signals,
     format_cookie_header,
     header_get_ci,
     header_set_ci,
@@ -351,9 +352,9 @@ def parse_dalfox_output(
     safe_target = redact_url_secrets(target)
     safe_probe_log = redact_sensitive_text(probe_log_text) if probe_log_text else ""
     records = _parse_json_records(json_output_text) or _parse_json_records(stdout_text)
-    lowered_logs = "\n".join(
+    raw_logs = "\n".join(
         part for part in (stdout_text, stderr_text, safe_probe_log) if part
-    ).casefold()
+    )
 
     findings: list[DalfoxFinding] = []
     seen_keys: set[tuple[str, str, str, str]] = set()
@@ -423,16 +424,11 @@ def parse_dalfox_output(
     if not contexts and reflection_detected:
         contexts.append("UNKNOWN")
 
-    waf_detected = bool(
-        re.search(r"\b(?:waf|cloudflare|mod_security|blocked by waf|403 forbidden)\b", lowered_logs)
-    )
-    rate_limited = bool(
-        re.search(r"\b429\b|\btoo many requests\b|\brate[\s_-]*limit", lowered_logs)
-    )
-    auth_failure = bool(
-        re.search(r"\b401\b|\bunauthorized\b|authentication required|session expired", lowered_logs)
-    )
-    target_stable = "connection reset" not in lowered_logs and "unstable" not in lowered_logs
+    signals = detect_runtime_signals(raw_logs)
+    waf_detected = signals["waf_detected"]
+    rate_limited = signals["rate_limited"]
+    auth_failure = signals["auth_failure"]
+    target_stable = not signals["unstable"]
 
     warnings: list[str] = []
     if waf_detected:

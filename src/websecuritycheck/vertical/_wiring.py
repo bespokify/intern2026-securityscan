@@ -45,15 +45,17 @@ class CategorySpec:
 
 
 def _import_lab_factories():
-    """Import the lab's tactic fixtures from ``tests/`` (transitional).
+    """Import the lab's tactic fixtures from ``tests/`` without mutating sys.path permanently.
 
     Raises a clear error if the test suite is not on disk (installed wheel),
     pointing the caller at the ``wiring=`` escape hatch.
     """
+    added: list[str] = []
     for extra in (_REPO_ROOT / "tests", _REPO_ROOT / "tests" / "test_tactic_planning"):
         p = str(extra)
         if extra.is_dir() and p not in sys.path:
             sys.path.insert(0, p)
+            added.append(p)
     try:
         from test_tactic_planning._factories import (  # type: ignore
             WSTG_DIR,
@@ -72,6 +74,10 @@ def _import_lab_factories():
             "checkout, or pass InjectionScanner.scan(..., wiring=<your specs>). "
             "Milestone 2 removes this coupling."
         ) from exc
+    finally:
+        for p in added:
+            if p in sys.path:
+                sys.path.remove(p)
     return (
         WSTG_DIR,
         enabled_safe_http_policy,
