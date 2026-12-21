@@ -359,3 +359,22 @@ def test_js_ts_a05_ruleset_includes_legacy_nosql_update_and_member_eval() -> Non
     raw = js_path.read_text(encoding="utf-8")
     assert "$COL.update($FILTER, ...)" in raw
     assert "$OBJ.eval($CODE)" in raw
+
+
+def test_a05_rulesets_include_vm_sandbox_and_python_dict_render_patterns() -> None:
+    js_path = DEFAULT_A05_RULESETS_DIR / "a05-js-ts-injection.yml"
+    py_path = DEFAULT_A05_RULESETS_DIR / "a05-python-injection.yml"
+    js_doc = yaml.safe_load(js_path.read_text(encoding="utf-8"))
+    py_doc = yaml.safe_load(py_path.read_text(encoding="utf-8"))
+
+    js_code = next(r for r in js_doc["rules"] if r["id"] == "websec.js.a05.code-injection")
+    js_sinks_raw = yaml.safe_dump(js_code["pattern-sinks"])
+    assert "focus-metavariable: $SANDBOX" in js_sinks_raw
+    assert "vm.runInContext($CODE, $SANDBOX, ...)" in js_sinks_raw
+
+    py_xss = next(r for r in py_doc["rules"] if r["id"] == "websec.py.a05.xss-html-output")
+    assert "pattern-propagators" in py_xss
+    py_prop_raw = yaml.safe_dump(py_xss["pattern-propagators"])
+    assert "$DICT[$KEY] = $VAL" in py_prop_raw
+    py_sinks_raw = yaml.safe_dump(py_xss["pattern-sinks"])
+    assert "render($REQ, $TPL, {..., $K: $HTML, ...}, ...)" in py_sinks_raw

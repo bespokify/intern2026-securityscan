@@ -281,6 +281,13 @@ rules:
           - metavariable-regex:
               metavariable: $FORM
               regex: (?i)^(form|formdata|form_data|fd)$
+    pattern-propagators:
+      - pattern: $OBJ.$PROP = $VAL
+        from: $VAL
+        to: $OBJ
+      - pattern: $OBJ[$PROP] = $VAL
+        from: $VAL
+        to: $OBJ
     pattern-sanitizers:
       - pattern: parseInt(...)
       - pattern: Number(...)
@@ -290,7 +297,13 @@ rules:
       - pattern: $OBJ.eval($CODE)
       - pattern: new Function($CODE)
       - pattern: vm.runInNewContext($CODE, ...)
+      - patterns:
+          - pattern: vm.runInNewContext($CODE, $SANDBOX, ...)
+          - focus-metavariable: $SANDBOX
       - pattern: vm.runInContext($CODE, ...)
+      - patterns:
+          - pattern: vm.runInContext($CODE, $SANDBOX, ...)
+          - focus-metavariable: $SANDBOX
       - pattern: vm.runInThisContext($CODE, ...)
       - pattern: $VM.run($CODE, ...)
       - pattern: new VM(...).run($CODE, ...)

@@ -386,6 +386,10 @@ rules:
       - pattern: request.POST[...]
       - pattern: request.query_params.get(...)
       - pattern: request.query_params[...]
+    pattern-propagators:
+      - pattern: $DICT[$KEY] = $VAL
+        from: $VAL
+        to: $DICT
     pattern-sanitizers:
       - pattern: html.escape(...)
       - pattern: escape(...)
@@ -400,6 +404,9 @@ rules:
       - pattern: make_response($HTML, ...)
       - patterns:
           - pattern: render($REQ, $TPL, $HTML, ...)
+          - focus-metavariable: $HTML
+      - patterns:
+          - pattern: "render($REQ, $TPL, {..., $K: $HTML, ...}, ...)"
           - focus-metavariable: $HTML
       - patterns:
           - pattern: render($REQ, $TPL, context=$HTML, ...)
