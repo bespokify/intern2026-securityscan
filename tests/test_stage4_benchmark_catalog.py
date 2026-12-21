@@ -10,11 +10,11 @@ from scripts.eval_m3_benchmarks import _build_handoff, build_m3_target_specs
 BENCHMARKS_DIR = Path(__file__).parents[1] / "test-targets" / "benchmarks"
 
 
-def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
+def test_expanded_m3_target_specs_cover_12_multi_capability_cases() -> None:
     specs = build_m3_target_specs("127.0.0.1")
     assert set(specs) == {"juiceshop", "pygoat", "dvna"}
     total_cases = sum(len(s["cases"]) for s in specs.values())
-    assert total_cases == 11
+    assert total_cases == 12
 
     capabilities = {c["capability_id"] for s in specs.values() for c in s["cases"]}
     assert capabilities == {
@@ -22,6 +22,7 @@ def test_expanded_m3_target_specs_cover_11_multi_capability_cases() -> None:
         "XSS_DETECTION",
         "SAFE_HTTP_VERIFY",
         "UNAUTH_ACCESS_CHECK",
+        "CVE_SAFE_CHECK",
     }
 
     for target_name, spec in specs.items():

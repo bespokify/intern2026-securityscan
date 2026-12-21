@@ -436,8 +436,9 @@ def test_stage4_review_important_3_and_5_per_case_error_isolation_and_negative_c
             skip_preflight=True,
         )
     )
-    # Case 1 errored cleanly without aborting Case 2!
+    # Case 1 errored cleanly without aborting remaining cases!
+    expected_remaining = len(specs["juiceshop"]["cases"]) - 1
     assert len(res["cases"]) == len(specs["juiceshop"]["cases"])
     assert res["cases"][0]["outcome"] == "ERROR"
     assert res["cases"][1]["outcome"] == "CONFIRMED"
-    assert res["score"]["tp"] == 1
+    assert res["score"]["tp"] == expected_remaining
