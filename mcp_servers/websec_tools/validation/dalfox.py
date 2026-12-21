@@ -56,6 +56,9 @@ DEFAULT_PER_REQUEST_TIMEOUT = 10
 MIN_PER_REQUEST_TIMEOUT = 2
 MAX_PER_REQUEST_TIMEOUT = 30
 MAX_FINDINGS = 20
+TIGHT_BUDGET_THRESHOLD = 50
+MIN_PACING_DELAY_MS = 25
+MAX_PACING_DELAY_MS = 250
 
 ALLOWED_LOCATIONS = frozenset({"QUERY", "FORM", "HEADER"})
 VALID_REFLECTION_CONTEXTS = frozenset(
@@ -656,6 +659,29 @@ async def _run_canary_and_header_probes(
     return csp_observed, reflected, ctx, unencoded_chars, findings, probe_log
 
 
+def _compute_dalfox_pacing(
+    validated_budget: int, validated_timeout: float
+) -> tuple[float, int]:
+    """Compute bounded Dalfox timeout and pacing delay from budget and timeout.
+
+    Standard scan budgets (>= 50 requests) run with zero artificial sleep because
+    Dalfox already executes serially (--worker=1 / --workers=1); dividing
+    ``effective_timeout / budget`` previously injected >1s/req delays that
+    caused Dalfox v2 to self-timeout on normal 100-request plans. Tight budgets
+    (< 50 requests) apply a small bounded delay derived solely from the budget
+    deficit so pacing stays independent of long timeouts.
+    """
+    effective_timeout = min(validated_timeout, max(5.0, float(validated_budget) * 2.0))
+    if validated_budget < TIGHT_BUDGET_THRESHOLD:
+        delay_ms = min(
+            MAX_PACING_DELAY_MS,
+            max(MIN_PACING_DELAY_MS, (TIGHT_BUDGET_THRESHOLD - validated_budget) * 5),
+        )
+    else:
+        delay_ms = 0
+    return effective_timeout, delay_ms
+
+
 async def detect_xss(
     target: str,
     parameter_name: str,
@@ -777,17 +803,12 @@ async def detect_xss(
         default=DEFAULT_DALFOX_PATH,
         label="Dalfox",
     )
-    effective_timeout = min(validated_timeout, max(5.0, float(validated_budget) * 2.0))
+    effective_timeout, delay_ms = _compute_dalfox_pacing(validated_budget, validated_timeout)
     per_req_timeout = compute_per_request_timeout(
         effective_timeout,
         default=DEFAULT_PER_REQUEST_TIMEOUT,
         min_s=MIN_PER_REQUEST_TIMEOUT,
         max_s=MAX_PER_REQUEST_TIMEOUT,
-    )
-    delay_ms = (
-        min(2000, max(50, int((effective_timeout * 1000) / validated_budget)))
-        if validated_budget < 150
-        else 0
     )
     if dalfox_major_version is not None:
         major_version = dalfox_major_version

@@ -94,6 +94,18 @@ def test_resolve_source_snapshot_hardens_git_flags_env_and_ignores_node_modules_
     nested_no_git.mkdir()
     assert _find_git_root(nested_no_git, stop_at=nested_no_git) is None
     assert resolve_source_snapshot(nested_no_git).source_revision is None
+    assert resolve_source_snapshot(nested_no_git).git_head is None
+
+    # A non-empty subdir without .git (e.g. monorepo service or unpacked source) must NOT climb
+    # to parent .git, yet still receives a deterministic tree:<sha256> source_revision.
+    nested_with_code = outer / "service_no_git"
+    nested_with_code.mkdir()
+    (nested_with_code / "app.js").write_text("const ok = true;\n", encoding="utf-8")
+    snap_sub = resolve_source_snapshot(nested_with_code)
+    assert snap_sub.error is None
+    assert snap_sub.git_head is None
+    assert snap_sub.tree_sha256 is not None
+    assert snap_sub.source_revision == f"tree:{snap_sub.tree_sha256}"
 
     # Simulate a symlink inside node_modules/.bin (must be pruned before symlink rejection).
     nm_bin = repo / "node_modules" / ".bin"
