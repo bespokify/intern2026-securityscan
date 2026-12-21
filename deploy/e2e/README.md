@@ -1,11 +1,11 @@
 # deploy/e2e — self-contained runtime for the injection vertical
 
-A container that bundles everything the M1→M3 A05 injection vertical needs —
-`opengrep`, `sqlmap`, `dalfox`, Chromium, the SDK's Python deps **and the SDK
-itself** — so a scan is one `docker run`, not a day of installing
-version-sensitive tools. The entry point is the real CLI
-(`python -m websecuritycheck scan …`), so a user mounts only **their** source
-and output directory; the image carries the rest.
+A container that bundles everything the WebSecuritySDK needs —
+`opengrep`, `sqlmap`, `dalfox`, `nuclei`, Chromium, the SDK's Python deps **and
+the SDK itself** — so `predeploy`, `scan`, or `doctor` is one `docker run`, not
+a day of installing version-sensitive tools. The entry point is the real CLI
+(`python -m websecuritycheck <command> …`), so a user mounts only **their**
+source and output directory; the image carries the rest.
 
 This is the "reproducible runtime" layer from
 [`docs/WRAP_SDK_STRATEGY.md`](../../docs/WRAP_SDK_STRATEGY.md).
@@ -54,8 +54,8 @@ confirmed vulnerability or deploy-blocking secret/misconfig).
 
 ## Build
 
-Build context is the **repo root** (the image COPYs `src/ tests/ examples/
-config/ tactics/`):
+Build context is the **repo root** (the image COPYs `src/ mcp_servers/ config/
+tactics/ tests/`):
 
 ```bash
 docker build -t websec-injection -f deploy/e2e/Dockerfile .
@@ -88,7 +88,7 @@ model (no key needed; XSS still confirms, SQLi stays INCONCLUSIVE).
 > `doctor` / fail-closed milestone). Mount the repo root, then point `--source`
 > at it or a subdirectory within it.
 
-`docker run websec-injection` with no args prints `scan --help`.
+`docker run websec-injection` with no args prints `websecuritycheck --help`.
 
 ## Run against the bundled A05 labs (development)
 
@@ -109,7 +109,7 @@ docker run --rm \
     --source /src/test-targets/a05-labs/express-lab \
     --header "Authorization: Bearer lab-demo-token" \
     --categories sqli,xss,code,crlf \
-    --report /out/Week9/lab_a05_report.html
+    --report /out/lab_a05_report.html
 ```
 
 Expected (LLM planner): 3 CONFIRMED — SQLi `/products`, SQLi `/admin/audit`,

@@ -22,7 +22,7 @@ PackageChecker = Callable[[str], str | None]
 ChromiumLocator = Callable[[], str | None]
 
 _SEMVER_RE = re.compile(r"\bv?(\d+\.\d+(?:\.\d+)?)\b")
-_MIN_PYTHON = (3, 12)
+_MIN_PYTHON = (3, 11)
 _DEFAULT_TIMEOUT_SECONDS = 8.0
 
 _SAFE_ENV_KEYS = (
@@ -40,14 +40,23 @@ _SAFE_ENV_KEYS = (
     "COMSPEC",
 )
 
-_PACKAGE_SPECS: tuple[tuple[str, bool, str], ...] = (
-    ("pydantic", True, "pip install 'pydantic>=2.11'"),
-    ("httpx", True, "pip install 'httpx>=0.28'"),
-    ("pyyaml", True, "pip install 'pyyaml>=6'"),
-    ("tree-sitter", True, "pip install 'tree-sitter>=0.23'"),
-    ("playwright", True, "pip install playwright && playwright install chromium"),
-    ("strands-agents", False, "pip install 'strands-agents>=1.58' (required for LLM agent mode)"),
-    ("openai", False, "pip install 'openai>=1.0' (required for OpenAI LLM planner)"),
+_PACKAGE_SPECS: tuple[tuple[str, tuple[int, int] | None, bool, str], ...] = (
+    ("pydantic", (2, 11), True, "pip install 'pydantic>=2.11'"),
+    ("httpx", (0, 28), True, "pip install 'httpx>=0.28'"),
+    ("pyyaml", (6, 0), True, "pip install 'pyyaml>=6'"),
+    ("mcp", (2, 1), True, "pip install 'mcp>=2.1'"),
+    ("cryptography", (46, 0), True, "pip install 'cryptography>=46'"),
+    ("tree-sitter", (0, 23), True, "pip install 'tree-sitter>=0.23'"),
+    ("tree-sitter-javascript", (0, 23), True, "pip install 'tree-sitter-javascript>=0.23'"),
+    ("tree-sitter-typescript", (0, 23), True, "pip install 'tree-sitter-typescript>=0.23'"),
+    ("playwright", None, True, "pip install playwright && playwright install chromium"),
+    (
+        "strands-agents",
+        (1, 58),
+        False,
+        "pip install 'strands-agents>=1.58' (required for LLM agent mode)",
+    ),
+    ("openai", (1, 0), False, "pip install 'openai>=1.0' (required for OpenAI LLM planner)"),
 )
 
 
@@ -89,7 +98,7 @@ _BINARY_SPECS: tuple[_BinarySpec, ...] = (
     _BinarySpec(
         name="nuclei",
         env_var="WEBSEC_NUCLEI_PATH",
-        version_args=(("-version",),),
+        version_args=(("-version", "-duc"), ("-version",)),
         min_major=3,
         required=True,
         install_hint="Install nuclei v3.x (https://github.com/projectdiscovery/nuclei/releases)",
@@ -233,6 +242,15 @@ def _parse_version(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _major_minor_of(version: str | None) -> tuple[int, int] | None:
+    if not version:
+        return None
+    parts = version.split(".")
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    return int(parts[0]), int(parts[1])
+
+
 def _major_of(version: str | None) -> int | None:
     if not version:
         return None
@@ -283,7 +301,7 @@ def _check_binary(
 
         combined = f"{stdout}\n{stderr}"
         ver = _parse_version(combined)
-        if rc == 0 or ver is not None:
+        if rc == 0:
             if spec.min_major is not None:
                 major = _major_of(ver)
                 if major is None or major < spec.min_major:
@@ -352,21 +370,35 @@ def run_doctor(
             status="OK" if py_ok else "VERSION_MISMATCH",
             version=py_ver,
             path=sys.executable,
-            install_hint=None if py_ok else "Install Python >=3.12",
+            install_hint=None if py_ok else "Install Python >=3.11",
         )
     )
 
-    for dist_name, required, hint in _PACKAGE_SPECS:
+    for dist_name, min_ver, required, hint in _PACKAGE_SPECS:
         ver = package_checker(dist_name)
+        if ver is None:
+            pkg_status: CheckStatus = "MISSING"
+            pkg_hint: str | None = hint
+        elif min_ver is not None:
+            parsed = _major_minor_of(_parse_version(ver))
+            if parsed is None or parsed < min_ver:
+                pkg_status = "VERSION_MISMATCH"
+                pkg_hint = f"Requires >={min_ver[0]}.{min_ver[1]}. {hint}"
+            else:
+                pkg_status = "OK"
+                pkg_hint = None
+        else:
+            pkg_status = "OK"
+            pkg_hint = None
         checks.append(
             ToolCheckResult(
                 name=dist_name,
                 kind="package",
                 required=required,
-                status="OK" if ver is not None else "MISSING",
+                status=pkg_status,
                 version=ver,
                 path=None,
-                install_hint=None if ver is not None else hint,
+                install_hint=pkg_hint,
             )
         )
 

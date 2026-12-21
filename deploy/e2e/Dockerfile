@@ -77,7 +77,8 @@ COPY tactics/     /app/tactics/
 COPY tests/       /app/tests/
 
 RUN useradd -m -u 10001 -s /bin/sh websec \
-    && chmod -R a+rX /app
+    && chmod -R a+rX /app \
+    && su -s /bin/sh websec -c "git config --global --add safe.directory /src && git config --global --add safe.directory /work"
 
 ENV WEBSEC_OPENGREP_PATH=/usr/local/bin/opengrep \
     WEBSEC_SQLMAP_PATH=/usr/local/bin/sqlmap \

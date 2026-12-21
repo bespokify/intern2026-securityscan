@@ -22,6 +22,22 @@ def _fake_all_present_runner(argv: list[str], timeout_seconds: float) -> tuple[i
     return 1, "", "unknown"
 
 
+def _valid_pkg_version(pkg: str) -> str:
+    return {
+        "pydantic": "2.14.0",
+        "httpx": "0.29.0",
+        "pyyaml": "6.0.4",
+        "mcp": "2.1.0",
+        "cryptography": "46.0.0",
+        "tree-sitter": "0.27.0",
+        "tree-sitter-javascript": "0.25.0",
+        "tree-sitter-typescript": "0.23.2",
+        "playwright": "1.52.0",
+        "strands-agents": "1.69.0",
+        "openai": "1.50.0",
+    }.get(pkg, "99.0.0")
+
+
 def test_doctor_reports_all_ok_for_valid_v3_and_v2_dalfox(tmp_path: Path) -> None:
     fake_bins = {
         "opengrep": str(tmp_path / "opengrep"),
@@ -39,7 +55,7 @@ def test_doctor_reports_all_ok_for_valid_v3_and_v2_dalfox(tmp_path: Path) -> Non
         env={},
         which_fn=lambda name: fake_bins.get(name),
         version_runner=_fake_all_present_runner,
-        package_checker=lambda pkg: "1.0.0",
+        package_checker=_valid_pkg_version,
         chromium_locator=lambda: str(fake_chromium),
     )
     assert isinstance(report, DoctorReport)
@@ -65,7 +81,7 @@ def test_doctor_reports_all_ok_for_valid_v3_and_v2_dalfox(tmp_path: Path) -> Non
         env={},
         which_fn=lambda name: fake_bins.get(name),
         version_runner=_v2_dalfox_runner,
-        package_checker=lambda pkg: "1.0.0",
+        package_checker=_valid_pkg_version,
         chromium_locator=lambda: str(fake_chromium),
     )
     assert report_v2.all_required_ok is True
@@ -79,7 +95,7 @@ def test_doctor_reports_missing_binaries_and_install_hints(tmp_path: Path) -> No
         env={},
         which_fn=lambda _name: None,
         version_runner=_fake_all_present_runner,
-        package_checker=lambda _pkg: "1.0.0",
+        package_checker=_valid_pkg_version,
         chromium_locator=lambda: None,
     )
     assert report.all_required_ok is False
@@ -110,20 +126,23 @@ def test_doctor_detects_version_mismatch_and_handles_runner_errors(tmp_path: Pat
             raise TimeoutError("timed out")
         if "opengrep" in exe:
             raise OSError("cannot execute binary")
-        return 0, "v3.3.0\n", ""
+        # Non-zero exit code with x.y digits in stderr must NOT be treated as OK!
+        return 2, "", "error: failed to start runtime 3.3.0\n"
 
     report = run_doctor(
         env={},
         which_fn=lambda name: fake_bins.get(name),
         version_runner=_bad_runner,
-        package_checker=lambda _pkg: "1.0.0",
+        package_checker=lambda pkg: "1.10.0" if pkg == "pydantic" else _valid_pkg_version(pkg),
         chromium_locator=lambda: str(tmp_path / "missing-chrome"),
     )
     assert report.all_required_ok is False
     by_name = {c.name: c for c in report.checks}
+    assert by_name["pydantic"].status == "VERSION_MISMATCH"
     assert by_name["nuclei"].status == "VERSION_MISMATCH"
     assert by_name["sqlmap"].status == "ERROR"
     assert by_name["opengrep"].status == "ERROR"
+    assert by_name["dalfox"].status == "ERROR"
 
 
 def test_doctor_cli_json_and_strict_exit_codes(monkeypatch, capsys) -> None:
