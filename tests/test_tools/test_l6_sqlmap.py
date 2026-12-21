@@ -609,3 +609,38 @@ async def test_detect_sqli_preflight_prefers_post_form_over_get_and_checks_final
     assert "xorigin_tok" not in captured_req_http[-1]
 
 
+def test_parse_sqlmap_output_keeps_verified_finding_repeatable_despite_dynamic_csrf_instability():
+    stdout_with_finding = (
+        "[WARNING] target URL content is not stable (i.e. content differs)\n"
+        "Parameter: name (POST)\n"
+        "    Type: boolean-based blind\n"
+        "    Title: AND boolean-based blind - WHERE or HAVING clause\n"
+        "    Payload: name=admin' AND 1234=1234 AND 'a'='a\n"
+    )
+    parsed_hit = sqlmap.parse_sqlmap_output(
+        stdout_text=stdout_with_finding,
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["BOOLEAN"],
+    )
+    assert len(parsed_hit.findings) == 1
+    assert parsed_hit.target_stable is True
+
+    parsed_miss = sqlmap.parse_sqlmap_output(
+        stdout_text="[WARNING] target URL content is not stable (i.e. content differs)\n",
+        session_log_text="",
+        stderr_text="",
+        target="http://lab.local/injection_sql_lab",
+        method="POST",
+        parameter_name="name",
+        parameter_location="FORM",
+        requested_techniques=["BOOLEAN"],
+    )
+    assert parsed_miss.findings == []
+    assert parsed_miss.target_stable is False
+
+

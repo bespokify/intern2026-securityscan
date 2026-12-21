@@ -548,11 +548,14 @@ def parse_sqlmap_output(
         re.search(r"heuristic \(basic\) test shows that .* might be injectable", lowered_all)
         or "sql error" in lowered_all
     )
-    target_stable = not (
+    unstable_warning_matched = (
         "target url content is not stable" in lowered_all
         or "target url is not stable" in lowered_all
         or "responses are not consistent" in lowered_all
     )
+    # Concrete verified SQLMap proofs (Parameter: blocks) remain valid even when
+    # dynamic CSRF tokens emit an earlier instability notice.
+    target_stable = bool(findings) or not unstable_warning_matched
     waf_detected = bool(
         "waf/ips identified" in lowered_all
         or "heuristics detected web application firewall" in lowered_all

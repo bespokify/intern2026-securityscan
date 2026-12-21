@@ -156,7 +156,11 @@ class SqlmapDetectionAdapter:
         should_escalate = (
             not (data.get("findings") or [])
             and not pass1_anomalies
-            and (pass1_heuristic or pass1_server_error)
+            and (
+                pass1_heuristic
+                or pass1_server_error
+                or request.parameter_location in {InputLocation.FORM, InputLocation.JSON_BODY}
+            )
             and pass1_level < _ESCALATION_BOUNDARY_LEVEL
             and request.parameter_location != InputLocation.HEADER
             and request.max_requests >= _ESCALATION_MIN_BUDGET

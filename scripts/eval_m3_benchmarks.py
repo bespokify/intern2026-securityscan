@@ -81,7 +81,10 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "location": InputLocation.JSON_BODY.value,
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
-                    "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "capability_arguments": {
+                        "techniques": ["ERROR", "BOOLEAN", "UNION"],
+                        "dbms_hint": "SQLite",
+                    },
                     "seed_raw_request": (
                         f"POST /rest/user/login HTTP/1.1\r\n"
                         f"Host: {host}:3000\r\n"
@@ -133,7 +136,10 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "location": InputLocation.FORM.value,
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
-                    "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "capability_arguments": {
+                        "techniques": ["ERROR", "BOOLEAN", "UNION"],
+                        "dbms_hint": "SQLite",
+                    },
                 },
                 {
                     "id": "PG-M3-03",
@@ -172,12 +178,15 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "location": InputLocation.FORM.value,
                     "category": "SQL_INJECTION",
                     "capability_id": "SQLI_DETECTION",
-                    "capability_arguments": {"techniques": ["ERROR", "BOOLEAN", "UNION"]},
+                    "capability_arguments": {
+                        "techniques": ["ERROR", "BOOLEAN", "UNION"],
+                        "dbms_hint": "SQLite",
+                    },
                     "seed_raw_request": (
                         f"POST /app/usersearch HTTP/1.1\r\n"
                         f"Host: {host}:9090\r\n"
                         "Content-Type: application/x-www-form-urlencoded\r\n\r\n"
-                        "login=admin"
+                        "login={auth_username}"
                     ),
                 },
                 {
@@ -361,8 +370,14 @@ async def evaluate_m3_target(
         _preflight_target(target_name, origin, str(spec.get("health_path") or "/"))
 
     auth_headers: dict[str, str] | None = None
+    auth_username = "admin"
     if auth_config_path is not None:
         cfg = load_auth_config(auth_config_path)
+        auth_username = (
+            cfg.form_fields.get("username")
+            or cfg.form_fields.get("login")
+            or "admin"
+        )
         mgr = AuthSessionManager(cfg, target_url=origin, authorized_scope=[origin])
         boot = await mgr.bootstrap()
         auth_headers = boot.headers
@@ -380,10 +395,11 @@ async def evaluate_m3_target(
         seed_ref: str | None = None
         seed_raw = case.get("seed_raw_request")
         if isinstance(seed_raw, str) and seed_raw.strip():
+            rendered_seed = seed_raw.replace("{auth_username}", auth_username)
             seed_ref = f"art-seed-{str(case['id']).lower()}"
             mat = getattr(executor, "materializer", None)
             if mat is not None and hasattr(mat, "register_raw_request"):
-                mat.register_raw_request(seed_ref, seed_raw)
+                mat.register_raw_request(seed_ref, rendered_seed)
         handoff = _build_handoff(
             origin, case, auth_ref=auth_ref, request_artifact_ref=seed_ref
         )

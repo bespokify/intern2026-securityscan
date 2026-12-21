@@ -114,3 +114,57 @@ def test_milestone_report_renders_known_upstream_tp_and_pass_gate(tmp_path) -> N
     assert "Known Upstream TP" in md
     assert "| `fastapi-template` | 0 | 0 | 0 | 0 | 0 | PASS (0 CRIT/HIGH FP) |" in md
     assert "| `realworld-express` | 0 | 0 | 0 | 0 | 1 | PASS (0 CRIT/HIGH FP) |" in md
+
+
+def test_m3_benchmark_substitutes_auth_username_and_escalates_form_sqli() -> None:
+    import asyncio
+
+    from scripts.eval_m3_benchmarks import build_m3_target_specs
+
+    from websecuritycheck.domain.enums import InputLocation
+    from websecuritycheck.validation.models import SqliDetectionCapabilityInput
+    from websecuritycheck.validation.sqlmap_adapter import SqlmapDetectionAdapter
+
+    specs = build_m3_target_specs("127.0.0.1")
+    dv_case = next(c for c in specs["dvna"]["cases"] if c["id"] == "DV-M3-01")
+    assert "{auth_username}" in dv_case["seed_raw_request"]
+    assert dv_case["capability_arguments"].get("dbms_hint") == "SQLite"
+
+    calls: list[int | None] = []
+
+    async def fake_detect_sqli(target_url, param_name, **kwargs):
+        calls.append(kwargs.get("boundary_level"))
+        return {
+            "data": {
+                "target": target_url,
+                "method": "POST",
+                "parameter_name": param_name,
+                "parameter_location": "FORM",
+                "requested_techniques": ["ERROR", "BOOLEAN", "UNION"],
+                "findings": [],
+                "heuristic_signal_detected": False,
+                "server_error_detected": False,
+                "level_used": kwargs.get("boundary_level") or 1,
+                "target_stable": True,
+                "auth_failure_detected": False,
+                "rate_limited": False,
+                "waf_or_filter_detected": False,
+                "artifact_manifests": [],
+            }
+        }
+
+    adapter = SqlmapDetectionAdapter(
+        authorized_scope=["http://127.0.0.1:9090"],
+        detect_fn=fake_detect_sqli,
+    )
+    req = SqliDetectionCapabilityInput(
+        target_url="http://127.0.0.1:9090/app/usersearch",
+        method="POST",
+        parameter_name="login",
+        parameter_location=InputLocation.FORM,
+        baseline_artifact_refs=["art-base-1"],
+        max_requests=100,
+        timeout_seconds=60,
+    )
+    asyncio.run(adapter.execute(req))
+    assert calls == [None, 3]
