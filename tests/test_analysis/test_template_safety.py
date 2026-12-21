@@ -92,3 +92,34 @@ def test_multiline_focus_line_dynamic_template_and_self_request_fail_closed(tmp_
     assert check_template_render_safety(tmp_path, "views.py", 10) == (True, "SAFE_ESCAPED_TEMPLATE")
     assert check_template_render_safety(tmp_path, "app.js", 4) == (True, "SAFE_ESCAPED_TEMPLATE")
 
+
+def test_django_app_local_template_takes_precedence_over_root_escaped_template(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates" / "login.html").write_text("<p>{{ msg }}</p>", encoding="utf-8")
+    app_tpl = tmp_path / "authentication" / "templates" / "login.html"
+    app_tpl.parent.mkdir(parents=True)
+    app_tpl.write_text("<div>{{ msg|safe }}</div>", encoding="utf-8")
+    view_py = tmp_path / "authentication" / "views.py"
+    view_py.write_text(
+        "def login_lab(request):\n"
+        "    return render(request, 'login.html', {'msg': request.POST.get('u')})\n",
+        encoding="utf-8",
+    )
+    assert check_template_render_safety(tmp_path, "authentication/views.py", 2) == (False, None)
+
+
+def test_django_template_script_block_interpolation_is_flagged_unescaped(tmp_path: Path) -> None:
+    tpl = tmp_path / "introduction" / "templates" / "Lab" / "XSS" / "xss_lab.html"
+    tpl.parent.mkdir(parents=True)
+    tpl.write_text("<script>const userQuery = '{{ query }}';</script>", encoding="utf-8")
+    view_py = tmp_path / "introduction" / "views.py"
+    view_py.parent.mkdir(parents=True, exist_ok=True)
+    view_py.write_text(
+        "def xss_lab(request):\n"
+        "    return render(request, 'Lab/XSS/xss_lab.html', {'query': request.GET.get('q')})\n",
+        encoding="utf-8",
+    )
+    assert check_template_render_safety(tmp_path, "introduction/views.py", 2) == (False, None)
+

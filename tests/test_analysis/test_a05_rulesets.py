@@ -377,4 +377,11 @@ def test_a05_rulesets_include_vm_sandbox_and_python_dict_render_patterns() -> No
     py_prop_raw = yaml.safe_dump(py_xss["pattern-propagators"])
     assert "$DICT[$KEY] = $VAL" in py_prop_raw
     py_sinks_raw = yaml.safe_dump(py_xss["pattern-sinks"])
-    assert "render($REQ, $TPL, {..., $K: $HTML, ...}, ...)" in py_sinks_raw
+    assert "render($REQ, $TPL, {$K: $HTML, ...}, ...)" in py_sinks_raw
+
+
+def test_python_xss_rule_avoids_invalid_double_dict_ellipsis() -> None:
+    py_raw = (DEFAULT_A05_RULESETS_DIR / "a05-python-injection.yml").read_text(encoding="utf-8")
+    assert "{...," not in py_raw
+    policy = build_reviewed_a05_trust_policy()
+    assert policy.approved_rulesets

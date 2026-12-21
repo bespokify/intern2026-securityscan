@@ -19,7 +19,8 @@ _PY_RENDER_LITERAL_RE = re.compile(
 )
 _EJS_UNESCAPED_RE = re.compile(r"<%-")
 _DJANGO_UNESCAPED_RE = re.compile(
-    r"\{\{[^}]*\|\s*safe\b|\{%\s*autoescape\s+off\s*%\}",
+    r"\{\{[^}]*\|\s*safe\b|\{%\s*autoescape\s+off\s*%\}|"
+    r"<script\b[^>]*>(?:(?!</script>)[\s\S])*\{\{[^}]+\}\}",
     re.IGNORECASE,
 )
 _MAX_TEMPLATE_BYTES = 512 * 1024
@@ -34,7 +35,13 @@ def _is_jailed_file(repo_root: Path, candidate: Path) -> bool:
         return False
 
 
-def _find_template_file(repo_root: Path, raw_name: str, *, is_js: bool) -> Path | None:
+def _find_template_file(
+    repo_root: Path,
+    raw_name: str,
+    *,
+    is_js: bool,
+    source_file: Path | None = None,
+) -> Path | None:
     cleaned = raw_name.strip().lstrip("/")
     if not cleaned or ".." in Path(cleaned).parts or "\\" in cleaned:
         return None
@@ -42,10 +49,23 @@ def _find_template_file(repo_root: Path, raw_name: str, *, is_js: bool) -> Path 
     direct_candidates: list[Path] = []
     if is_js:
         names = [cleaned] if cleaned.endswith(".ejs") else [f"{cleaned}.ejs", cleaned]
+        if source_file is not None:
+            resolved_root = repo_root.resolve()
+            for anc in source_file.resolve().parents:
+                for nm in names:
+                    direct_candidates.append(anc / "views" / nm)
+                if anc == resolved_root:
+                    break
         for nm in names:
             direct_candidates.append(repo_root / "views" / nm)
             direct_candidates.append(repo_root / nm)
     else:
+        if source_file is not None:
+            resolved_root = repo_root.resolve()
+            for anc in source_file.resolve().parents:
+                direct_candidates.append(anc / "templates" / cleaned)
+                if anc == resolved_root:
+                    break
         direct_candidates.append(repo_root / "templates" / cleaned)
         direct_candidates.append(repo_root / cleaned)
 
@@ -138,7 +158,7 @@ def check_template_render_safety(
         return True, SAFE_ESCAPED_TEMPLATE_REASON
 
     tpl_name = match.group(2)
-    tpl_path = _find_template_file(repo_root, tpl_name, is_js=is_js)
+    tpl_path = _find_template_file(repo_root, tpl_name, is_js=is_js, source_file=src_file)
     if tpl_path is None:
         return True, SAFE_ESCAPED_TEMPLATE_REASON
 
