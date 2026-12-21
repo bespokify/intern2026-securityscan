@@ -948,7 +948,7 @@ def test_predeploy_redacts_secret_findings_and_blocks_junction_and_bad_baseline(
         title="Scan Bearer titlesecret99",
     )
     assert "titlesecret99" not in html_out
-    assert "<b>Confirmed:</b> 1" in html_out
+    assert '<div class="l">Confirmed vulnerable</div><div class="v">1</div>' in html_out
     assert html_path.read_text(encoding="utf-8") == html_out
 
     with (
