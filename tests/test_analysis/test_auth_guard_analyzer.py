@@ -169,3 +169,42 @@ def test_auth_guard_skips_fastapi_router_mounted_only_in_local_env(tmp_path: Pat
     paths = [record.path for record in result.anomalies]
     assert "/admin/users" in paths
     assert "/private/users" not in paths
+
+
+def test_auth_guard_dev_router_resolution_handles_duplicate_stems_and_venv(tmp_path: Path) -> None:
+    (tmp_path / ".venv" / "lib").mkdir(parents=True)
+    (tmp_path / ".venv" / "lib" / "private.py").write_text("# third-party\n", encoding="utf-8")
+
+    local_dir = tmp_path / "app" / "api" / "local_routes"
+    prod_dir = tmp_path / "app" / "api" / "prod_routes"
+    local_dir.mkdir(parents=True)
+    prod_dir.mkdir(parents=True)
+
+    (local_dir / "private.py").write_text(
+        "from fastapi import APIRouter\n"
+        "router = APIRouter(prefix='/local-private')\n"
+        "@router.post('/users')\n"
+        "def create_dev_user(): return {}\n",
+        encoding="utf-8",
+    )
+    (prod_dir / "private.py").write_text(
+        "from fastapi import APIRouter\n"
+        "router = APIRouter(prefix='/prod-private')\n"
+        "@router.post('/users')\n"
+        "def create_prod_user(): return {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "app" / "api" / "main.py").write_text(
+        "from fastapi import APIRouter\n"
+        "from app.api.local_routes import private as local_private\n"
+        "from app.api.prod_routes import private as prod_private\n"
+        "api_router = APIRouter()\n"
+        "api_router.include_router(prod_private.router)\n"
+        "if settings.ENVIRONMENT == 'local':\n"
+        "    api_router.include_router(local_private.router)\n",
+        encoding="utf-8",
+    )
+    res = analyze_auth_guard_surface(tmp_path)
+    paths = [a.path for a in res.anomalies]
+    assert "/prod-private/users" in paths
+    assert "/local-private/users" not in paths

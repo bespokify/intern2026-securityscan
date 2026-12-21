@@ -7,7 +7,11 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from websecuritycheck.analysis.route_binding.binder import _scan_repository_routes
+from websecuritycheck.analysis.opengrep_adapter import _IGNORED_DIRS
+from websecuritycheck.analysis.route_binding.binder import (
+    _resolve_python_import,
+    _scan_repository_routes,
+)
 
 from .models import AuthGuardScanResult, AuthGuardSurfaceRecord
 
@@ -109,44 +113,83 @@ def _is_dev_only_environment_test(test: ast.expr) -> bool:
 
 def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
     """Find Python router modules mounted only inside positive dev guards."""
-    guarded: set[str] = set()
-    unconditional: set[str] = set()
-    module_paths = {
-        path.stem: path.relative_to(repo_root).as_posix()
-        for path in repo_root.rglob("*.py")
-    }
-    for path in repo_root.rglob("*.py"):
+    known_py_files: set[str] = set()
+    stem_to_paths: dict[str, list[str]] = defaultdict(list)
+    for path in sorted(repo_root.rglob("*.py")):
+        if not path.is_file():
+            continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            rel = path.relative_to(repo_root)
+        except ValueError:
+            continue
+        if any(part in _IGNORED_DIRS for part in rel.parts):
+            continue
+        rel_posix = rel.as_posix()
+        known_py_files.add(rel_posix)
+        stem_to_paths[path.stem].append(rel_posix)
+
+    guarded_files: set[str] = set()
+    unconditional_files: set[str] = set()
+    for rel_posix in sorted(known_py_files):
+        try:
+            tree = ast.parse((repo_root / rel_posix).read_text(encoding="utf-8", errors="replace"))
         except (OSError, SyntaxError):
             continue
+
+        imports: dict[str, str] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    local = alias.asname or alias.name.split(".")[0]
+                    imports[local] = alias.name
+            elif isinstance(stmt, ast.ImportFrom):
+                prefix_dots = "." * (stmt.level or 0)
+                base_mod = f"{prefix_dots}{stmt.module or ''}"
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        continue
+                    local = alias.asname or alias.name
+                    if stmt.module is None and stmt.level:
+                        imports[local] = f"{prefix_dots}{alias.name}"
+                    elif base_mod:
+                        imports[local] = f"{base_mod}.{alias.name}"
+                    else:
+                        imports[local] = alias.name
+
         guarded_nodes: set[int] = set()
         for if_node in ast.walk(tree):
             if isinstance(if_node, ast.If) and _is_dev_only_environment_test(if_node.test):
                 guarded_nodes.update(
                     id(child) for child in ast.walk(if_node) if isinstance(child, ast.Call)
                 )
+
         for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
             fn = call.func
             if not isinstance(fn, ast.Attribute) or fn.attr != "include_router" or not call.args:
                 continue
             target = call.args[0]
-            if isinstance(target, ast.Attribute) and target.attr == "router":
-                module = target.value
-                if isinstance(module, ast.Name):
-                    module_name = module.id
-                elif isinstance(module, ast.Attribute):
-                    module_name = module.attr
-                else:
-                    module_name = ""
-                if module_name:
-                    (guarded if id(call) in guarded_nodes else unconditional).add(module_name)
-        
-    return frozenset(
-        module_paths[module]
-        for module in guarded - unconditional
-        if module in module_paths
-    )
+            if not (isinstance(target, ast.Attribute) and target.attr == "router"):
+                continue
+            module = target.value
+            if isinstance(module, ast.Name):
+                local_name = module.id
+            elif isinstance(module, ast.Attribute):
+                local_name = module.attr
+            else:
+                continue
+
+            resolved: str | None = None
+            mod_spec = imports.get(local_name)
+            if mod_spec:
+                resolved = _resolve_python_import(rel_posix, mod_spec, known_py_files)
+            if resolved is None:
+                cands = stem_to_paths.get(local_name, [])
+                if len(cands) == 1:
+                    resolved = cands[0]
+            if resolved:
+                (guarded_files if id(call) in guarded_nodes else unconditional_files).add(resolved)
+
+    return frozenset(guarded_files - unconditional_files)
 
 
 def _route_group_prefix(path: str) -> str:
