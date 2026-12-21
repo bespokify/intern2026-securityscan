@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+import hashlib
+import json
+from pathlib import Path
 from typing import Any
 
 from mcp_servers.websec_tools.errors import ToolError
@@ -34,6 +37,39 @@ from .verifier import verify_cve_safe_check_proofs
 L6CheckCveFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
+def _verify_allowlist_sha256(template_paths: Sequence[Path], allowlist_root: Path | None) -> bool:
+    """Verify normalized-LF SHA-256 of each template against allowlist.json when pinned."""
+    if allowlist_root is None:
+        return True
+    index_file = allowlist_root / "allowlist.json"
+    if not index_file.is_file():
+        return True
+    try:
+        payload = json.loads(index_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    entries = payload.get("templates") if isinstance(payload, dict) else None
+    if not isinstance(entries, dict):
+        return False
+    expected_by_file: dict[str, str] = {}
+    for meta in entries.values():
+        if isinstance(meta, dict) and isinstance(meta.get("file"), str):
+            sha = meta.get("sha256")
+            if isinstance(sha, str) and sha.strip():
+                expected_by_file[Path(meta["file"]).name] = sha.strip().lower()
+    for path in template_paths:
+        expected = expected_by_file.get(path.name)
+        if expected is None:
+            continue
+        try:
+            actual = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        except OSError:
+            return False
+        if actual != expected:
+            return False
+    return True
+
+
 class NucleiCveAdapter:
     """SDK adapter executing ``CVE_SAFE_CHECK`` via Layer 6 ``nuclei.check_cve_nuclei``."""
 
@@ -53,6 +89,30 @@ class NucleiCveAdapter:
     @property
     def materializer(self) -> RequestMaterializerProtocol:
         return self._materializer
+
+    @staticmethod
+    def resolve_refs_for_cve(cve_id: str, *, allowlist_root: Path | None = None) -> list[str]:
+        """Return opaque allowlist refs matching the given CVE ID."""
+        root = allowlist_root or (
+            Path(__file__).resolve().parents[3] / "config" / "nuclei_templates"
+        )
+        index_file = root / "allowlist.json"
+        if not index_file.is_file():
+            return []
+        try:
+            payload = json.loads(index_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        entries = payload.get("templates") if isinstance(payload, dict) else None
+        if not isinstance(entries, dict):
+            return []
+        needle = cve_id.strip().upper()
+        return sorted(
+            str(ref)
+            for ref, meta in entries.items()
+            if isinstance(meta, dict)
+            and any(str(c).strip().upper() == needle for c in (meta.get("cve_ids") or ()))
+        )
 
     def _check_preconditions(self, request: CveSafeCheckCapabilityInput) -> str | None:
         policy_err = check_scope_and_policy(
@@ -93,6 +153,12 @@ class NucleiCveAdapter:
                 execution_status=CapabilityExecutionStatus.FAILED,
                 detection_status=DetectionStatus.INCONCLUSIVE,
                 error_code="E_UNSUPPORTED_INPUT",
+            )
+        if not _verify_allowlist_sha256(template_paths, allowlist_root):
+            return CveSafeCheckCapabilityOutput(
+                execution_status=CapabilityExecutionStatus.FAILED,
+                detection_status=DetectionStatus.INCONCLUSIVE,
+                error_code="E_POLICY_BLOCKED",
             )
 
         materialized = self._materializer.resolve_request(auth_ref=request.auth_ref)

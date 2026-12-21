@@ -1,11 +1,46 @@
 {
-  "schema_version": "0.1.0",
-  "description": "Curated offline Nuclei template allowlist mapping opaque refs to safe local YAML files.",
+  "schema_version": "0.2.0",
+  "description": "Curated offline Nuclei template allowlist mapping opaque refs to SHA-256 pinned, non-destructive GET-only YAML files.",
   "templates": {
     "tpl-safe-http-reachability-check": {
       "template_id": "safe-http-reachability-check",
       "file": "safe-http-reachability-check.yaml",
+      "sha256": "1695ed2604d44c16288502d68ec4f801ee092f00dbc1099f4fb3e4220c669d03",
+      "cve_ids": [],
+      "tags": ["safe", "http", "verification"],
       "description": "Non-destructive HTTP 200 reachability and HTML/JSON check for offline and lab verification."
+    },
+    "tpl-exposed-openapi-swagger": {
+      "template_id": "exposed-openapi-swagger",
+      "file": "exposed-openapi-swagger.yaml",
+      "sha256": "2559d7cbc4d3f83ffd374a74d1524c10c1cce30950f687684c29dbb078e1783e",
+      "cve_ids": [],
+      "tags": ["safe", "http", "exposure", "api", "openapi"],
+      "description": "Non-destructive GET check detecting publicly exposed OpenAPI or Swagger documentation endpoints."
+    },
+    "tpl-exposed-public-ftp-listing": {
+      "template_id": "exposed-public-ftp-listing",
+      "file": "exposed-public-ftp-listing.yaml",
+      "sha256": "b4a0c63bfecd06d2928900380e883285924f4cb00e50f6c8fbba5238fdc88503",
+      "cve_ids": [],
+      "tags": ["safe", "http", "exposure", "misconfig"],
+      "description": "Non-destructive GET check detecting an unauthenticated exposed /ftp directory listing."
+    },
+    "tpl-geoserver-cve-2024-36401-safe-version": {
+      "template_id": "geoserver-cve-2024-36401-safe-version",
+      "file": "geoserver-cve-2024-36401-safe-version.yaml",
+      "sha256": "64b2fad0427f4fd04b1a46d8f01577084301c081e4cceceab8831342bfad0a46",
+      "cve_ids": ["CVE-2024-36401"],
+      "tags": ["safe", "http", "cve", "geoserver"],
+      "description": "Non-destructive GET-only GeoServer version check for CVE-2024-36401 without evaluation payloads."
+    },
+    "tpl-spring-cve-2022-22980-actuator-info": {
+      "template_id": "spring-cve-2022-22980-actuator-info",
+      "file": "spring-cve-2022-22980-actuator-info.yaml",
+      "sha256": "0b036d209b91953a65d81fb632fdfc642d167cbbb5de6c3b0a3231f1dc9745ed",
+      "cve_ids": ["CVE-2022-22980"],
+      "tags": ["safe", "http", "cve", "spring", "actuator"],
+      "description": "Non-destructive GET-only Spring Boot Actuator info metadata check for CVE-2022-22980."
     }
   }
 }

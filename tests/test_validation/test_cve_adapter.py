@@ -223,3 +223,57 @@ def test_verify_cve_proofs_rejects_unallowlisted_template_and_missing_evidence()
     )
     assert checked_ev.proofs[0].verified is False
     assert checked_ev.detection_status == DetectionStatus.INCONCLUSIVE
+
+
+@async_test
+async def test_nuclei_adapter_rejects_tampered_sha256_and_resolves_cve_refs(tmp_path: Path):
+    tpl = tmp_path / "safe.yaml"
+    tpl.write_text(
+        "id: safe\ninfo:\n  name: Safe\n  severity: info\nhttp:\n  - method: GET\n"
+        "    path:\n      - '{{BaseURL}}'\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "allowlist.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "0.2.0",
+                "templates": {
+                    "tpl-safe": {
+                        "template_id": "safe",
+                        "file": "safe.yaml",
+                        "sha256": "0" * 64,
+                        "cve_ids": ["CVE-2024-36401"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    materializer = InMemoryRequestMaterializer()
+    materializer.register_template_allowlist("tpl-safe", tpl, allowlist_root=tmp_path)
+
+    called = False
+
+    async def unexpected_check(*args, **kwargs):
+        nonlocal called
+        called = True
+        return envelope("unexpected", {}, False)
+
+    adapter = NucleiCveAdapter(
+        authorized_scope=["http://lab.local:3000"],
+        policy=ExecutionPolicy(),
+        materializer=materializer,
+        check_fn=unexpected_check,
+    )
+    out = await adapter.execute(
+        CveSafeCheckCapabilityInput(
+            target_url="http://lab.local:3000",
+            template_allowlist_refs=["tpl-safe"],
+        )
+    )
+    assert called is False
+    assert out.execution_status == CapabilityExecutionStatus.FAILED
+    assert out.error_code == "E_POLICY_BLOCKED"
+
+    refs = NucleiCveAdapter.resolve_refs_for_cve("CVE-2024-36401")
+    assert "tpl-geoserver-cve-2024-36401-safe-version" in refs

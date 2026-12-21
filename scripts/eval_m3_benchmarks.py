@@ -106,6 +106,21 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                         "compare_with_authenticated_baseline": False,
                     },
                 },
+                {
+                    "id": "JS-M3-05",
+                    "method": "GET",
+                    "path": "/",
+                    "path_contains": "/ftp",
+                    "parameter": None,
+                    "location": InputLocation.PATH.value,
+                    "category": "KNOWN_CVE",
+                    "capability_id": "CVE_SAFE_CHECK",
+                    "capability_arguments": {
+                        "template_allowlist_refs": ["tpl-exposed-public-ftp-listing"],
+                        "max_requests": 10,
+                        "timeout_seconds": 30,
+                    },
+                },
             ],
             "negative_controls": [
                 {"method": "GET", "path": "/rest/languages"},

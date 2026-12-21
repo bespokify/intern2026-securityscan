@@ -172,3 +172,17 @@ def test_assert_safe_argv_and_repo_starter_template():
     assert tpl_id == "safe-http-reachability-check"
     assert resolved.is_file()
     assert "check_cve_nuclei" in [tool.__name__ for tool in server.TOOLS]
+
+
+def test_all_allowlisted_templates_pass_safety_and_sha256_pin():
+    import hashlib
+
+    root = nuclei.resolve_templates_root()
+    allowlist = json.loads((root / "allowlist.json").read_text(encoding="utf-8"))
+    templates = allowlist["templates"]
+    assert len(templates) >= 5
+    for ref, meta in templates.items():
+        tpl_id, resolved = nuclei.validate_allowlisted_template(meta["file"], allowlist_root=root)
+        assert tpl_id == meta["template_id"], ref
+        actual_sha = hashlib.sha256(resolved.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        assert actual_sha == meta["sha256"], f"SHA-256 mismatch for {ref}"
