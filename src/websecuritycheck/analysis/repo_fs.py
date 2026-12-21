@@ -121,6 +121,18 @@ def iter_repo_files(
                 return
 
 
+def is_secret_artifact_path(path: Path) -> bool:
+    """Return True for credential/key artifact files (never regular source files)."""
+    from mcp_servers.websec_tools.analysis.source import SENSITIVE_NAMES, SENSITIVE_SUFFIXES
+
+    name = path.name.lower()
+    return (
+        name.startswith(".env")
+        or name in SENSITIVE_NAMES
+        or name.endswith((*SENSITIVE_SUFFIXES, ".kdbx"))
+    )
+
+
 def resolve_repo_file(
     root: Path,
     rel_path: str | Path,
@@ -285,6 +297,7 @@ __all__ = [
     "IGNORED_DIRS",
     "_read_regular_file_bytes",
     "has_symlink_or_junction_component",
+    "is_secret_artifact_path",
     "is_symlink_or_junction",
     "iter_repo_files",
     "read_repo_bytes_safe",

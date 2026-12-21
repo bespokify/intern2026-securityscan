@@ -842,3 +842,144 @@ def test_predeploy_computes_real_canonical_scope_signature_hash() -> None:
         separators=(",", ":"),
     )
     assert sig == hashlib.sha256(expected_payload.encode("utf-8")).hexdigest()
+
+
+def test_predeploy_redacts_secret_findings_and_blocks_junction_and_bad_baseline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from websecuritycheck.analysis.secrets.models import SecretFindingRecord
+    from websecuritycheck.results.export import _assert_not_symlink, safe_write_text
+    from websecuritycheck.results.filtering import has_inline_ignore, load_websecignore
+    from websecuritycheck.results.render_injection_html import (
+        render_injection_pdf,
+        write_injection_report,
+    )
+
+    # 1. secret_findings defensively redacted in _redacted_dump()
+    report = PreDeployScanReport(
+        target_url="https://app.example.com",
+        secret_findings=[
+            SecretFindingRecord(
+                secret_id="SEC-1",
+                detector_id="generic",
+                file_path="cfg.py?api_key=pathsecret",
+                line=1,
+                masked_preview="Bearer previewsecret",
+                entropy=4.2,
+                redacted_context_lines=("password=ctxsecret",),
+                severity="HIGH",
+            )
+        ],
+    )
+    dumped = report.to_json()
+    for leaked in ("pathsecret", "previewsecret", "ctxsecret"):
+        assert leaked not in dumped
+
+    # 2. Ancestor junction check before mkdir + O_NONBLOCK flag passed in _assert_not_symlink
+    nested_dir = tmp_path / "parent_junc" / "sub"
+    monkeypatch.setattr(
+        Path,
+        "is_junction",
+        lambda self: self.name == "parent_junc",
+        raising=False,
+    )
+    with pytest.raises(ValueError, match=r"symlink|junction"):
+        safe_write_text(nested_dir / "out.txt", "data")
+    assert not nested_dir.exists()
+    with pytest.raises(ValueError, match=r"symlink|junction"):
+        write_predeploy_artifacts(report, output_dir=nested_dir)
+    monkeypatch.undo()
+
+    existing_file = tmp_path / "target.txt"
+    existing_file.write_text("ok", encoding="utf-8")
+    seen_flags: list[int] = []
+    real_open = os.open
+
+    def spy_open(path, flags, *args, **kwargs):
+        if Path(path) == existing_file:
+            seen_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0x100, raising=False)
+    monkeypatch.setattr(os, "O_NONBLOCK", 0x200, raising=False)
+    _assert_not_symlink(existing_file)
+    assert seen_flags and (seen_flags[0] & 0x200)
+    monkeypatch.undo()
+
+    # 3. load_websecignore rejects symlink/junction source_dir; _read_source_lines rejects
+    #    intermediate junctions; filter_baseline_findings rejects bare str/bytes.
+    src_dir = tmp_path / "src_repo"
+    sub_dir = src_dir / "pkg"
+    sub_dir.mkdir(parents=True)
+    (src_dir / ".websecignore").write_text("*.py\n", encoding="utf-8")
+    (sub_dir / "mod.py").write_text("x = 1  # websec: ignore[*]\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        Path,
+        "is_junction",
+        lambda self: self.name in {"src_repo", "pkg"},
+        raising=False,
+    )
+    assert load_websecignore(src_dir) == ()
+    assert has_inline_ignore(src_dir, "pkg/mod.py", 1, ["SQL_INJECTION"]) is False
+    monkeypatch.undo()
+
+    for bad_baseline in ("UF-1", "", b"UF-1", b""):
+        with pytest.raises(TypeError):
+            filter_baseline_findings([], bad_baseline)  # type: ignore[arg-type]
+
+    # 4. write_injection_report unifies string outcome, redacts title, uses safe_write_text;
+    #    render_injection_pdf closes browser even if new_context raises.
+    html_path = tmp_path / "inj.html"
+    html_out = write_injection_report(
+        html_path,
+        [
+            {
+                "category": "SQL_INJECTION",
+                "result": SimpleNamespace(outcome="CONFIRMED", proofs=[]),
+                "handoff": {},
+            }
+        ],
+        target="https://app.example.com",
+        title="Scan Bearer titlesecret99",
+    )
+    assert "titlesecret99" not in html_out
+    assert "<b>Confirmed:</b> 1" in html_out
+    assert html_path.read_text(encoding="utf-8") == html_out
+
+    with (
+        patch.object(Path, "is_symlink", return_value=True),
+        pytest.raises(ValueError, match="symlink"),
+    ):
+        write_injection_report(html_path, [], target="https://app.example.com")
+
+    closed: list[str] = []
+
+    class _FakeBrowser:
+        async def new_context(self, **_kw):
+            raise RuntimeError("boom")
+
+        async def close(self):
+            closed.append("browser")
+
+    class _FakePlaywright:
+        def __init__(self):
+            self.chromium = SimpleNamespace(launch=self._launch)
+
+        async def _launch(self, **_kw):
+            return _FakeBrowser()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+    fake_mod = SimpleNamespace(async_playwright=lambda: _FakePlaywright())
+    with patch.dict("sys.modules", {"playwright.async_api": fake_mod}):
+        assert asyncio.run(render_injection_pdf("<p>x</p>", tmp_path / "out.pdf")) is False
+    assert closed == ["browser"]

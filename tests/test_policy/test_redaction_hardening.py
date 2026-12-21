@@ -107,6 +107,41 @@ class TestRedactionHardening:
             assert leaked not in serialized
         assert "[REDACTED]" in serialized
 
+    def test_extra_json_headers_hash_cookie_and_url_fragment_scrubbed(self) -> None:
+        raw_json = (
+            '{"x-api-key": "xk1", "connect.sid": "cs2", "id_token": "it3", '
+            '"auth_token": "at4", "api_secret": "as5"}'
+        )
+        cleaned_json = redact_text(raw_json, max_chars=500)
+        for leaked in ("xk1", "cs2", "it3", "at4", "as5"):
+            assert leaked not in cleaned_json
+
+        cleaned_hdr = redact_text(
+            "X-CSRF-Token: csrf123\nX-XSRF-Token: xsrf456",
+            max_chars=500,
+        )
+        assert "csrf123" not in cleaned_hdr
+        assert "xsrf456" not in cleaned_hdr
+
+        cleaned_hash = redact_text("https://example.com/cb#access_token=hash_tok_789")
+        assert "hash_tok_789" not in cleaned_hash
+
+        url_oauth = redact_url(
+            "https://example.com/cb?ok=1#access_token=oa_tok&id_token=oa_id&state=s1"
+        )
+        assert "oa_tok" not in url_oauth
+        assert "oa_id" not in url_oauth
+        assert "ok=1" in url_oauth
+        assert "state=s1" in url_oauth
+
+        url_spa = redact_url("https://example.com/#/cb?id_token=spa_tok&tab=1")
+        assert "spa_tok" not in url_spa
+        assert "tab=1" in url_spa
+
+        assert redact_url("https://example.com/docs#section-1") == (
+            "https://example.com/docs#section-1"
+        )
+
 
 class TestBoundedHttpAndYamlHardening:
     def test_read_bounded_stream_caps_bytes(self) -> None:
@@ -145,6 +180,29 @@ class TestBoundedHttpAndYamlHardening:
                 source_url="https://example.com/openapi.yaml",
             )
         assert api_exc.value.code == "E_PARSE"
+
+    def test_safe_yaml_load_no_aliases_enforces_max_depth_and_recursion_guard(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import yaml
+
+        from mcp_servers.websec_tools._http import safe_yaml_load_no_aliases
+
+        nested = "[" * 40 + "1" + "]" * 40
+        with pytest.raises(ToolError) as depth_exc:
+            safe_yaml_load_no_aliases(nested)
+        assert depth_exc.value.code == "E_PARSE"
+        assert isinstance(depth_exc.value.__cause__, yaml.YAMLError)
+
+        def raise_rec(*_args, **_kwargs):
+            raise RecursionError("simulated stack overflow")
+
+        monkeypatch.setattr(yaml, "load", raise_rec)
+        with pytest.raises(ToolError) as rec_exc:
+            safe_yaml_load_no_aliases("a: 1\n")
+        assert rec_exc.value.code == "E_PARSE"
+        assert isinstance(rec_exc.value.__cause__, yaml.YAMLError)
 
     def test_openapi_rejects_oversized_streaming_response(
         self, monkeypatch: pytest.MonkeyPatch

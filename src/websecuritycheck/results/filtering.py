@@ -7,6 +7,10 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
+from websecuritycheck.analysis.repo_fs import (
+    has_symlink_or_junction_component,
+    is_symlink_or_junction,
+)
 from websecuritycheck.results.unified import UnifiedFinding
 
 _INLINE_IGNORE_RE = re.compile(
@@ -53,9 +57,12 @@ def _glob_match(text: str, pattern: str) -> bool:
 
 def load_websecignore(source_dir: str | Path) -> tuple[str, ...]:
     """Load glob patterns from ``<source_dir>/.websecignore`` if it exists."""
-    ignore_file = Path(source_dir) / ".websecignore"
+    root = Path(source_dir)
+    if is_symlink_or_junction(root):
+        return ()
+    ignore_file = root / ".websecignore"
     try:
-        if ignore_file.is_symlink() or not ignore_file.is_file():
+        if is_symlink_or_junction(ignore_file) or not ignore_file.is_file():
             return ()
         if ignore_file.stat().st_size > _MAX_WEBSECIGNORE_BYTES:
             return ()
@@ -108,14 +115,16 @@ def matches_websecignore(file_path: str | None, patterns: Sequence[str]) -> bool
 
 def _read_source_lines(source_dir: Path, file_path: str) -> list[str] | None:
     try:
+        if is_symlink_or_junction(source_dir):
+            return None
         root = source_dir.resolve()
         raw_candidate = root / file_path
-        if raw_candidate.is_symlink():
+        if has_symlink_or_junction_component(raw_candidate, stop_at=root):
             return None
         candidate = raw_candidate.resolve()
         if root not in candidate.parents and candidate != root:
             return None
-        if candidate.is_symlink() or not candidate.is_file():
+        if is_symlink_or_junction(candidate) or not candidate.is_file():
             return None
         if candidate.stat().st_size > _MAX_SOURCE_FILE_BYTES:
             return None
@@ -291,6 +300,8 @@ def filter_baseline_findings(
     baseline: Mapping[str, str] | Collection[str],
 ) -> tuple[tuple[UnifiedFinding, ...], int]:
     """Exclude baseline findings without allowing POTENTIAL entries to suppress blockers."""
+    if isinstance(baseline, (str, bytes)):
+        raise TypeError("baseline must be a Mapping or Collection of finding IDs, not str/bytes")
     if not baseline:
         return tuple(findings), 0
     is_mapping = isinstance(baseline, Mapping)

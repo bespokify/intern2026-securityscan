@@ -486,7 +486,8 @@ def _validate_form_data_for_cli(req_body: str) -> None:
         raise ToolError("E_INVALID_ARGUMENT", "FORM body contains forbidden control characters")
     if req_body.lstrip().startswith("-"):
         raise ToolError("E_INVALID_ARGUMENT", "FORM body must not look like a CLI flag")
-    for key, _value in parse_qsl(req_body, keep_blank_values=True):
+    normalized_body = req_body.replace(";", "&")
+    for key, _value in parse_qsl(normalized_body, keep_blank_values=True):
         if _SENSITIVE_FORM_KEY_RE.search(key):
             raise ToolError(
                 "E_INVALID_ARGUMENT",

@@ -42,7 +42,7 @@ _CHILD_ENV_ALLOWLIST = (
     "TMP",
     "LANG",
     "LC_ALL",
-)
+) + (("SYSTEMROOT", "COMSPEC") if os.name == "nt" else ())
 SENSITIVE_SCAN_EXCLUDES = (
     ".env*",
     "*.der",

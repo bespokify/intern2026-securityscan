@@ -252,7 +252,7 @@ def _infer_route_path_for_sink(
     """Match an AST-inferred route header near handler_start to a known endpoint path."""
     if not endpoint_paths or not ast_res.handler_start_line:
         return None
-    text = read_repo_text_safe(repo_root, sink.file_path, check_exposure=True)
+    text = read_repo_text_safe(repo_root, sink.file_path, check_exposure=False)
     if text is None:
         return None
     lines = text.splitlines()

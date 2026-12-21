@@ -133,7 +133,7 @@ def _collect_dev_only_router_modules(repo_root: Path) -> frozenset[str]:
     guarded_files: set[str] = set()
     unconditional_files: set[str] = set()
     for rel_posix in sorted(known_py_files):
-        source_text = read_repo_text_safe(repo_root, rel_posix)
+        source_text = read_repo_text_safe(repo_root, rel_posix, check_exposure=False)
         if source_text is None:
             continue
         try:
@@ -374,7 +374,7 @@ def analyze_auth_guard_surface(repo_root: str | Path) -> AuthGuardScanResult:
         if rel.replace("\\", "/") in dev_only_modules:
             continue
         if rel not in file_lines_cache:
-            content = read_repo_text_safe(root, rel) or ""
+            content = read_repo_text_safe(root, rel, check_exposure=False) or ""
             file_lines_cache[rel] = content.splitlines()
             if rel.endswith(".py"):
                 try:

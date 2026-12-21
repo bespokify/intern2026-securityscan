@@ -559,7 +559,7 @@ def read_sink_code_window(
     returns None rather than a partial or unsafe window. Runs only at scan time,
     where ``source_root`` is a real path on disk.
     """
-    text = read_repo_text_safe(Path(source_root), file_path, check_exposure=True)
+    text = read_repo_text_safe(Path(source_root), file_path, check_exposure=False)
     if text is None:
         return None
     lines = text.splitlines()

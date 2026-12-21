@@ -45,17 +45,19 @@ _PEM_BLOCK_RE = re.compile(
 _URL_USERINFO_RE = re.compile(r"(https?://)([^/\s?#]+)@")
 _JSON_SECRET_RE = re.compile(
     r"(?i)"
-    r'("(?:password|passwd|secret|token|access_token|refresh_token|api[-_]?key|apikey|'
+    r'("(?:password|passwd|secret|token|access_token|refresh_token|id_token|auth_token|'
+    r'api_secret|api[-_]?key|apikey|x-api-key|connect\.sid|'
     r'client_secret|authorization|private[-_]?key|cookie|session_?id|jwt)"\s*:\s*)'
     r'"(?:\\.|[^"\\])*"'
 )
 _COOKIE_KV_RE = re.compile(
-    r"(?i)(?:^|(?<=[\s?&;,]))"
+    r"(?i)(?:^|(?<=[\s?&;,#]))"
     r"([A-Za-z0-9_.-]*(?:session|session_id|sessionid|sid|jwt|token|auth|api[-_]?key|apikey|secret|password|passwd))"
     r"=([^\s;,&\"']+)"
 )
 _HEADER_LINE_RE = re.compile(
-    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token)"
+    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|"
+    r"x-access-token|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)([^\r\n]+)"
 )
 _ALREADY_REDACTED_AUTH_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]$")
@@ -137,7 +139,39 @@ def redact_url(url: str) -> str:
             for k, v in parse_qsl(query, keep_blank_values=True):
                 redacted_pairs.append((k, "[REDACTED]" if is_sensitive_key(k) else v))
             query = urlencode(redacted_pairs, safe="[]")
-        return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+        fragment = parts.fragment
+        if fragment:
+            if "=" in fragment:
+                if fragment.startswith("/") and "?" in fragment:
+                    frag_path, frag_query = fragment.split("?", 1)
+                    redacted_frag_pairs = [
+                        (
+                            k,
+                            "[REDACTED]"
+                            if is_sensitive_key(k)
+                            else redact_text(v, max_chars=max(len(v), 500)),
+                        )
+                        for k, v in parse_qsl(frag_query, keep_blank_values=True)
+                    ]
+                    fragment = f"{frag_path}?{urlencode(redacted_frag_pairs, safe='[]')}"
+                else:
+                    redacted_frag_pairs = [
+                        (
+                            k,
+                            "[REDACTED]"
+                            if is_sensitive_key(k)
+                            else redact_text(v, max_chars=max(len(v), 500)),
+                        )
+                        for k, v in parse_qsl(fragment, keep_blank_values=True)
+                    ]
+                    fragment = (
+                        urlencode(redacted_frag_pairs, safe="[]")
+                        if redacted_frag_pairs
+                        else redact_text(fragment, max_chars=max(len(fragment), 500))
+                    )
+            else:
+                fragment = redact_text(fragment, max_chars=max(len(fragment), 500))
+        return urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
     except ValueError:
         return redact_text(url, max_chars=max(len(url), 500))
 

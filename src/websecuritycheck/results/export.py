@@ -69,8 +69,28 @@ FINGERPRINT_KEY = "websecuritycheck/finding/v1"
 # --------------------------------------------------------------------------
 
 
+def _is_symlink_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(callable(is_junction) and is_junction())
+    except OSError:
+        return True
+
+
+def _assert_safe_directory(directory: Path) -> None:
+    current = directory
+    while True:
+        if _is_symlink_or_junction(current):
+            raise ValueError(f"Refusing to write inside symlink/junction directory: {current}")
+        if current.parent == current:
+            break
+        current = current.parent
+
+
 def _assert_not_symlink(destination: Path) -> None:
-    if destination.is_symlink():
+    if _is_symlink_or_junction(destination):
         raise ValueError(f"Refusing to overwrite symlink: {destination}")
     try:
         st = os.lstat(destination)
@@ -85,7 +105,10 @@ def _assert_not_symlink(destination: Path) -> None:
     if nofollow:
         fd_check = -1
         try:
-            fd_check = os.open(destination, os.O_RDONLY | nofollow)
+            fd_check = os.open(
+                destination,
+                os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0),
+            )
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise ValueError(f"Refusing to overwrite symlink: {destination}") from exc
@@ -99,11 +122,9 @@ def safe_write_text(destination: Path, content: str, *, encoding: str = "utf-8")
     """Atomically write UTF-8 text while refusing to overwrite symlinks."""
     _assert_not_symlink(destination)
     parent = destination.parent
-    if parent.is_symlink():
-        raise ValueError(f"Refusing to write inside symlink directory: {parent}")
+    _assert_safe_directory(parent)
     parent.mkdir(parents=True, exist_ok=True)
-    if parent.is_symlink():
-        raise ValueError(f"Refusing to write inside symlink directory: {parent}")
+    _assert_safe_directory(parent)
     tmp_path = parent / f".{destination.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     if hasattr(os, "O_BINARY"):

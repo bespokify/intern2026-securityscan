@@ -6,8 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from mcp_servers.websec_tools.analysis.source import is_exposure_safe
-
+from ..repo_fs import is_secret_artifact_path
 from .models import is_safe_sink_path, normalize_sink_file_path
 
 _PEM_KEY_RE = re.compile(
@@ -121,7 +120,7 @@ def sanitize_sink_text(
     if text is None:
         return None, False
 
-    if not is_exposure_safe(Path(file_path)):
+    if is_secret_artifact_path(Path(file_path)):
         return None, True
 
     if _PEM_KEY_RE.search(text):

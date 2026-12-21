@@ -88,7 +88,7 @@ def scan_repository_misconfigurations(repo_root: str | Path) -> tuple[MisconfigA
             continue
         if (is_yaml or is_json) and _is_example_or_sample_config(rel):
             continue
-        text = read_repo_text_safe(root, rel, max_bytes=_MAX_FILE_BYTES, check_exposure=True)
+        text = read_repo_text_safe(root, rel, max_bytes=_MAX_FILE_BYTES, check_exposure=False)
         if text is None:
             continue
 

@@ -507,11 +507,19 @@ def _host(hostname: str) -> str:
 
 
 def _has_path_traversal(raw_path: str) -> bool:
-    """Detect literal or percent-encoded dot-dot/separator traversal sequences."""
+    """Detect literal, parameter-delimited, or encoded traversal sequences."""
     lowered = raw_path.lower()
-    if "\\" in raw_path or "%2e" in lowered or "%2f" in lowered or "%5c" in lowered:
+    if (
+        "\\" in raw_path
+        or "%2e" in lowered
+        or "%2f" in lowered
+        or "%5c" in lowered
+        or "%252e" in lowered
+        or "%252f" in lowered
+        or "%255c" in lowered
+    ):
         return True
-    return ".." in raw_path.split("/")
+    return any(seg == ".." or seg.startswith("..;") for seg in raw_path.split("/"))
 
 
 def _path(path: str) -> str:

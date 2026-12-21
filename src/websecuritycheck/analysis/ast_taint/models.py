@@ -9,9 +9,10 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from mcp_servers.websec_tools.analysis.source import is_exposure_safe
 from websecuritycheck.domain.analysis_models import SinkKind, StrictModel
 from websecuritycheck.domain.enums import InputLocation
+
+from ..repo_fs import is_secret_artifact_path, resolve_repo_file
 
 
 class TrustedTaintProducer(BaseModel):
@@ -266,27 +267,15 @@ def deduplicate_resolved_inputs(items: list[ResolvedTaintInput]) -> tuple[Resolv
 
 def _resolve_repo_file(repo_root: str | Path, file_path: str) -> Path | None:
     """Safely resolve a relative source file inside repo_root without following symlinks."""
-    try:
-        root = Path(repo_root).resolve(strict=True)
-        if not root.is_dir():
-            return None
-        candidate = root / file_path
-        if not candidate.exists() or candidate.is_symlink() or not candidate.is_file():
-            return None
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root)
-        for parent in candidate.parents:
-            if parent.is_symlink():
-                return None
-            if parent == root:
-                break
-        if not is_exposure_safe(resolved):
-            return None
-        if resolved.stat().st_size > _SAFE_FILE_LIMIT_BYTES:
-            return None
-        return resolved
-    except (OSError, RuntimeError, ValueError):
+    resolved = resolve_repo_file(
+        repo_root,
+        file_path,
+        max_bytes=_SAFE_FILE_LIMIT_BYTES,
+        check_exposure=False,
+    )
+    if resolved is None or is_secret_artifact_path(resolved):
         return None
+    return resolved
 
 
 def _route_path_params(route_path: str | None) -> list[str]:

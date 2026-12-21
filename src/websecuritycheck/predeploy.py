@@ -16,7 +16,7 @@ from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigu
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
 from .checks.misconfig_audit import run_misconfig_probes_detailed
 from .policy.redaction import redact_text
-from .results.export import _assert_not_symlink, safe_write_text
+from .results.export import _assert_not_symlink, _assert_safe_directory, safe_write_text
 from .results.filtering import (
     apply_ignore_rules,
     filter_baseline_findings,
@@ -467,9 +467,9 @@ def write_predeploy_artifacts(
     if not _SAFE_ARTIFACT_STEM_RE.fullmatch(stem) or ".." in stem:
         raise ValueError(f"Invalid artifact stem: {stem!r}")
     out_dir = Path(output_dir)
-    if out_dir.is_symlink():
-        raise ValueError(f"Refusing to write artifacts into symlink directory: {out_dir}")
+    _assert_safe_directory(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    _assert_safe_directory(out_dir)
     json_path = out_dir / f"{stem}.json"
     sarif_path = out_dir / f"{stem}.sarif.json"
     html_path = out_dir / f"{stem}.html"

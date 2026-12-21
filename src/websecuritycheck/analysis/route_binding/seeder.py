@@ -114,7 +114,7 @@ def _resolve_route_methods(
         if valid:
             return tuple(valid)
 
-    text = read_repo_text_safe(repo_root, route.file_path)
+    text = read_repo_text_safe(repo_root, route.file_path, check_exposure=False)
     if text is not None:
         lines = text.splitlines()
         snippet = "\n".join(lines[max(0, route.start_line - 1) : route.end_line])
@@ -232,13 +232,13 @@ def _extract_handler_parameters(
     found: set[tuple[InputLocation, str]] = {
         (InputLocation.PATH, p) for p in _route_path_params(normalized_path)
     }
-    resolved = resolve_repo_file(repo_root, route.file_path)
+    resolved = resolve_repo_file(repo_root, route.file_path, check_exposure=False)
     if resolved is None:
         return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
 
     suffix = resolved.suffix.lower()
     if suffix in _JS_SUFFIXES or suffix in _TS_SUFFIXES:
-        content_bytes = read_repo_bytes_safe(repo_root, route.file_path)
+        content_bytes = read_repo_bytes_safe(repo_root, route.file_path, check_exposure=False)
         if content_bytes is None:
             return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
         found.update(
@@ -251,7 +251,7 @@ def _extract_handler_parameters(
             )
         )
     elif suffix == ".py":
-        content_str = read_repo_text_safe(repo_root, route.file_path)
+        content_str = read_repo_text_safe(repo_root, route.file_path, check_exposure=False)
         if content_str is None:
             return sorted(found, key=lambda pair: (pair[0].value, pair[1]))
         found.update(

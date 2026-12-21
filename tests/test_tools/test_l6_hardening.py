@@ -648,6 +648,8 @@ async def test_dalfox_v3_uses_real_netloc_strips_host_redacts_and_uses_max_reque
         "comment=hi&secret=xyz",
         "comment=hi&api_key=123",
         "comment=hi&csrfmiddlewaretoken=tok",
+        "foo=1;password=secret",
+        "foo=1;token=abc",
         "--blind=http://evil",
     ],
 )
@@ -805,6 +807,14 @@ def test_write_ephemeral_file_atomic_exclusive_and_safe_filename(tmp_path: Path)
         with pytest.raises(ToolError) as exc_info:
             _common.write_ephemeral_file(tmp_path, bad_name, "x")
         assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+def test_opengrep_child_env_allowlist_includes_windows_vars():
+    from mcp_servers.websec_tools.analysis import opengrep
+
+    if os.name == "nt":
+        assert "SYSTEMROOT" in opengrep._CHILD_ENV_ALLOWLIST
+        assert "COMSPEC" in opengrep._CHILD_ENV_ALLOWLIST
 
 
 def test_redact_sensitive_text_covers_json_headers_jwt_userinfo_and_query_secrets():

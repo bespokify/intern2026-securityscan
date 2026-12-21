@@ -526,3 +526,14 @@ def test_python_tracer_regex_guard_rejects_multiline_and_dynamic_flags(
     if_node = ast.parse(code).body[0]
     assert isinstance(if_node, ast.If)
     assert _py_check_guard_vars(if_node) == expected
+
+
+def test_template_safety_detects_handlebars_ampersand_unescaped(tmp_path: Path) -> None:
+    views = tmp_path / "views"
+    views.mkdir()
+    (views / "hbs_amp.hbs").write_text("<div>{{& userHtml}}</div>", encoding="utf-8")
+    (tmp_path / "app.js").write_text(
+        "function handler(req, res) { res.render('hbs_amp', {}); }\n",
+        encoding="utf-8",
+    )
+    assert check_template_render_safety(tmp_path, "app.js", 1) == (False, None)

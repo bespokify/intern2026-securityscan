@@ -140,6 +140,8 @@ class PreDeployScanReport(StrictModel):
                 item["endpoint"] = redact_endpoint(str(item["endpoint"]))
             if item.get("parameter") is not None:
                 item["parameter"] = redact_inline_text(str(item["parameter"]), max_chars=240)
+            if item.get("file_path") is not None:
+                item["file_path"] = redact_inline_text(str(item["file_path"]), max_chars=490)
             item["evidence_excerpt"] = redact_inline_text(
                 str(item.get("evidence_excerpt") or ""), max_chars=490
             )
@@ -178,6 +180,18 @@ class PreDeployScanReport(StrictModel):
         for item in payload.get("auth_guard_anomalies", []):
             if item.get("path") is not None:
                 item["path"] = redact_inline_text(str(item["path"]), max_chars=490)
+        for item in payload.get("secret_findings", []):
+            if item.get("file_path") is not None:
+                item["file_path"] = redact_inline_text(str(item["file_path"]), max_chars=490)
+            if item.get("masked_preview") is not None:
+                item["masked_preview"] = redact_inline_text(
+                    str(item["masked_preview"]), max_chars=490
+                )
+            if isinstance(item.get("redacted_context_lines"), list):
+                item["redacted_context_lines"] = [
+                    redact_inline_text(str(line), max_chars=490)
+                    for line in item["redacted_context_lines"]
+                ]
         return payload
 
     def to_json(self, *, indent: int = 2) -> str:

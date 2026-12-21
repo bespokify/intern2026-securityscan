@@ -459,3 +459,106 @@ def test_mcp_source_stops_parent_walk_at_root_and_prunes_tree_depth(
     data, truncated = mcp_source._tree(repo.resolve(), ".", max_depth=1)
     assert truncated is True
     assert [f["path"] for f in data["files"]] == ["top.py"]
+
+
+def test_source_files_named_password_or_secret_are_analyzed_while_secret_artifacts_stay_protected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from websecuritycheck.analysis.ast_taint.models import (
+        _resolve_repo_file,
+        extract_handler_code_slice,
+    )
+    from websecuritycheck.analysis.ast_taint.template_safety import (
+        SAFE_ESCAPED_TEMPLATE_REASON,
+        check_template_render_safety,
+    )
+    from websecuritycheck.analysis.route_binding.binder import _scan_repository_routes
+    from websecuritycheck.analysis.sinks.trace_parser import sanitize_sink_text
+
+    repo = tmp_path / "repo"
+    (repo / "views").mkdir(parents=True)
+    py_file = repo / "password_reset.py"
+    py_file.write_text(
+        'DEBUG = True\n'
+        '@app.route("/reset-password", methods=["POST"])\n'
+        "def reset_password():\n"
+        '    api_key = "super-secret-value-123"\n'
+        "    return api_key\n",
+        encoding="utf-8",
+    )
+    ts_file = repo / "changePassword.ts"
+    ts_file.write_text(
+        "app.post('/change-password', (req, res) => {\n"
+        "  res.render('change_password', { msg: req.body.msg });\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    (repo / "views" / "change_password.ejs").write_text("<p><%= msg %></p>\n", encoding="utf-8")
+    (repo / ".env").write_text("TOKEN=topsecret\n", encoding="utf-8")
+
+    # auth_guard analyzes password_reset.py and changePassword.ts
+    ag_res = analyze_auth_guard_surface(repo)
+    ag_files = {r.file_path for r in ag_res.records}
+    assert "password_reset.py" in ag_files
+    assert "changePassword.ts" in ag_files
+
+    # route_binding analyzes password_reset.py and changePassword.ts
+    routes, _lims, _warns = _scan_repository_routes(repo.resolve())
+    route_files = {r.file_path for r in routes}
+    assert "password_reset.py" in route_files
+    assert "changePassword.ts" in route_files
+
+    # misconfig static_audit analyzes password_reset.py
+    mis_res = scan_repository_misconfigurations(repo)
+    assert any(r.target_or_file == "password_reset.py" for r in mis_res)
+
+    # ast_taint _resolve_repo_file and extract_handler_code_slice allow source files
+    # named *password* while rejecting secret artifacts (.env) and junctions/root symlinks.
+    assert _resolve_repo_file(repo, "password_reset.py") == py_file.resolve()
+    assert _resolve_repo_file(repo, "changePassword.ts") == ts_file.resolve()
+    assert _resolve_repo_file(repo, ".env") is None
+    assert extract_handler_code_slice(repo, "password_reset.py", 1, 5) is not None
+
+    # template_safety analyzes changePassword.ts and views/change_password.ejs
+    assert check_template_render_safety(repo, "changePassword.ts", 2) == (
+        True,
+        SAFE_ESCAPED_TEMPLATE_REASON,
+    )
+
+    # read_sink_code_window & sanitize_sink_text allow password_reset.py with value redaction
+    # while still suppressing .env completely.
+    window = read_sink_code_window(str(repo), "password_reset.py", 4, 4, before=1)
+    assert window is not None
+    assert "super-secret-value-123" not in window
+    assert "<redacted>" in window
+    assert read_sink_code_window(str(repo), ".env", 1, 1) is None
+
+    clean_pw, redacted_pw = sanitize_sink_text('password = "mysecretval"', "password_reset.py")
+    assert redacted_pw is True
+    assert clean_pw is not None and "mysecretval" not in clean_pw
+    assert sanitize_sink_text("TOKEN=topsecret", ".env") == (None, True)
+    assert sanitize_sink_text("PRIVATE", "id_rsa") == (None, True)
+    assert sanitize_sink_text("KEY", "vault.kdbx") == (None, True)
+
+    # Windows junction & root symlink checks inherited by ast_taint._resolve_repo_file
+    real_is_junction = getattr(Path, "is_junction", None)
+    monkeypatch.setattr(
+        Path,
+        "is_junction",
+        lambda self: self.name == "password_reset.py",
+        raising=False,
+    )
+    assert _resolve_repo_file(repo, "password_reset.py") is None
+    if real_is_junction is not None:
+        monkeypatch.setattr(Path, "is_junction", real_is_junction)
+    else:
+        monkeypatch.delattr(Path, "is_junction", raising=False)
+
+    real_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: self == repo or real_is_symlink(self),
+    )
+    assert _resolve_repo_file(repo, "password_reset.py") is None

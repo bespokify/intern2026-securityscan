@@ -50,6 +50,10 @@ class TestScopeGuardHardening:
         assert in_scope("https://example.com/api/%2E%2E/admin", scope).allowed is False
         assert in_scope("https://example.com/api/%2f../admin", scope).allowed is False
         assert in_scope("https://example.com/api/..\\admin", scope).allowed is False
+        assert in_scope("https://example.com/api/..;/admin", scope).allowed is False
+        assert in_scope("https://example.com/api/%252e%252e/admin", scope).allowed is False
+        assert in_scope("https://example.com/api/%252fadmin", scope).allowed is False
+        assert in_scope("https://example.com/api/%255cadmin", scope).allowed is False
         assert in_scope("https://example.com/api/v1/users", scope).allowed is True
 
     def test_path_traversal_rejected_for_host_wide_and_cidr_scope(self) -> None:

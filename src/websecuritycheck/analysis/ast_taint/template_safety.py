@@ -26,7 +26,7 @@ _PY_RENDER_LITERAL_RE = re.compile(
 )
 _EJS_UNESCAPED_RE = re.compile(r"<%-")
 _PUG_UNESCAPED_RE = re.compile(r"!=|!\{")
-_HBS_UNESCAPED_RE = re.compile(r"\{\{\{")
+_HBS_UNESCAPED_RE = re.compile(r"\{\{\{|\{\{&")
 _SAFE_FILTER_RE = re.compile(r"\|\s*safe\b", re.IGNORECASE)
 _AUTOESCAPE_OFF_RE = re.compile(
     r"\{%\s*autoescape\s+(?:off|false)\s*%\}",
@@ -162,7 +162,7 @@ def _find_template_rel_path(
             resolved_root,
             rel_cand,
             max_bytes=_MAX_TEMPLATE_BYTES,
-            check_exposure=True,
+            check_exposure=False,
         )
         if resolved is not None:
             return rel_cand
@@ -181,7 +181,7 @@ def _find_template_rel_path(
                 resolved_root,
                 rel_posix,
                 max_bytes=_MAX_TEMPLATE_BYTES,
-                check_exposure=True,
+                check_exposure=False,
             )
             return rel_posix if resolved is not None else None
 
@@ -200,8 +200,9 @@ def check_template_render_safety(
     Django ``render(request, ...)``) fail closed (keep finding, ``(False, None)``)
     whenever the template name is dynamic, missing, outside the repo, oversized
     (``> 512KB``), unreadable, uses an unknown engine, or contains unescaped directives
-    (EJS ``<%-``, Pug ``!=`` / ``!{}``, Handlebars ``{{{...}}}``, Nunjucks/Jinja/Django
-    ``| safe`` / ``{% autoescape off|false %}`` / ``{{ ... }}`` inside ``<script>``).
+    (EJS ``<%-``, Pug ``!=`` / ``!{}``, Handlebars ``{{{...}}}`` / ``{{&...}}``,
+    Nunjucks/Jinja/Django ``| safe`` / ``{% autoescape off|false %}`` / ``{{ ... }}``
+    inside ``<script>``).
     """
     raw_root = Path(repo_root)
     if is_symlink_or_junction(raw_root):
@@ -211,7 +212,7 @@ def check_template_render_safety(
     except (OSError, RuntimeError):
         return False, None
 
-    src_file = resolve_repo_file(resolved_root, file_path, check_exposure=True)
+    src_file = resolve_repo_file(resolved_root, file_path, check_exposure=False)
     if src_file is None:
         return False, None
 
@@ -221,7 +222,7 @@ def check_template_render_safety(
     if not (is_js or is_py):
         return False, None
 
-    src_text = read_repo_text_safe(resolved_root, file_path, check_exposure=True)
+    src_text = read_repo_text_safe(resolved_root, file_path, check_exposure=False)
     if src_text is None:
         return False, None
     lines = src_text.splitlines()
@@ -273,7 +274,7 @@ def check_template_render_safety(
         resolved_root,
         tpl_rel,
         max_bytes=_MAX_TEMPLATE_BYTES,
-        check_exposure=True,
+        check_exposure=False,
     )
     if tpl_text is None:
         return False, None

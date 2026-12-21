@@ -266,7 +266,7 @@ def _scan_repository_routes(
 
         suffix = file_path.suffix.lower()
         if suffix in {".js", ".mjs", ".cjs", ".jsx"}:
-            c_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            c_bytes = read_repo_bytes_safe(repo_root, rel_posix, check_exposure=False)
             if c_bytes is None:
                 warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
                 continue
@@ -276,7 +276,7 @@ def _scan_repository_routes(
             warnings.extend(ext.warnings)
 
         elif suffix in {".ts", ".tsx"}:
-            c_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            c_bytes = read_repo_bytes_safe(repo_root, rel_posix, check_exposure=False)
             if c_bytes is None:
                 warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
                 continue
@@ -286,7 +286,7 @@ def _scan_repository_routes(
             warnings.extend(ext.warnings)
 
         elif suffix == ".py":
-            c_str_bytes = read_repo_bytes_safe(repo_root, rel_posix)
+            c_str_bytes = read_repo_bytes_safe(repo_root, rel_posix, check_exposure=False)
             if c_str_bytes is None:
                 warnings.append(f"FAILED_READ_SOURCE_FILE:{rel_posix}")
                 continue

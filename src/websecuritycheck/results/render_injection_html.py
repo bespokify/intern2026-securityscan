@@ -6,6 +6,7 @@ import html
 from pathlib import Path
 from typing import Any
 
+from websecuritycheck.results.export import safe_write_text
 from websecuritycheck.results.render_html import REPORT_CSP_META
 from websecuritycheck.results.unified_mappers import (
     _safe_redact_url,
@@ -35,6 +36,11 @@ def _esc(value: object, *, max_chars: int | None = None) -> str:
     return html.escape(text, quote=True)
 
 
+def _outcome_str(result: object) -> str:
+    raw_outcome = getattr(result, "outcome", "")
+    return str(getattr(raw_outcome, "value", raw_outcome))
+
+
 def _render_finding_row(index: int, item: dict[str, Any]) -> str:
     handoff = item.get("handoff") or {}
     result = item.get("result")
@@ -44,8 +50,7 @@ def _render_finding_row(index: int, item: dict[str, Any]) -> str:
     sink = rt.get("sink") or {}
 
     category = item.get("category") or (handoff.get("hypothesis") or {}).get("category") or ""
-    raw_outcome = getattr(result, "outcome", "")
-    outcome = getattr(raw_outcome, "value", str(raw_outcome))
+    outcome = _outcome_str(result)
     verdict_cls = "confirmed" if outcome == "CONFIRMED" else (
         "inconclusive" if outcome == "INCONCLUSIVE" else ""
     )
@@ -102,15 +107,11 @@ def write_injection_report(
     """Render a self-contained, CSP-protected HTML report and write it to ``path``."""
     pending_items = list(pending or [])
     safe_target = html.escape(_safe_redact_url(target), quote=True)
-    safe_title = _esc(title)
+    safe_title = _esc(title, max_chars=240)
     safe_generated = _esc(generated) if generated else ""
     mode_label = "LLM-assisted" if use_llm else "Deterministic"
 
-    confirmed = sum(
-        1
-        for f in findings
-        if getattr(getattr(f.get("result"), "outcome", None), "value", None) == "CONFIRMED"
-    )
+    confirmed = sum(1 for f in findings if _outcome_str(f.get("result")) == "CONFIRMED")
     finding_rows = "".join(_render_finding_row(i, f) for i, f in enumerate(findings, 1))
     pending_html = ""
     if pending_items:
@@ -140,7 +141,7 @@ def write_injection_report(
         f"{pending_html}"
         "</body></html>"
     )
-    path.write_text(doc, encoding="utf-8")
+    safe_write_text(path, doc, encoding="utf-8")
     return doc
 
 
@@ -153,8 +154,9 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(java_script_enabled=False)
+            context = None
             try:
+                context = await browser.new_context(java_script_enabled=False)
                 page = await context.new_page()
                 await page.set_content(html_text, wait_until="load")
                 await page.emulate_media(media="print")
@@ -165,7 +167,8 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
                     margin={"top": "14px", "bottom": "14px", "left": "10px", "right": "10px"},
                 )
             finally:
-                await context.close()
+                if context is not None:
+                    await context.close()
                 await browser.close()
         return True
     except Exception:
