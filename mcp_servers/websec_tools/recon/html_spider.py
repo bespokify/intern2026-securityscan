@@ -7,7 +7,7 @@ from collections import deque
 from collections.abc import Mapping
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import httpx
 
@@ -15,7 +15,7 @@ from websecuritycheck.policy.redaction import redact_url
 from websecuritycheck.policy.scope_guard import in_scope, normalize_scope
 
 from .._http import read_bounded_stream
-from .._urls import origin_identity
+from .._urls import canonical_origin, origin_identity
 from ..errors import envelope
 
 _SKIP_PATH_TOKENS = (
@@ -122,32 +122,17 @@ class _LinkAndFormParser(HTMLParser):
             self.links.append(raw_path)
 
 
-def _canonical_origin(url: str) -> str:
-    identity = origin_identity(url)
-    if identity is None:
-        return ""
-    scheme, host, port = identity
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
-    netloc = host if is_default else f"{host}:{port}"
-    return urlunsplit((scheme, netloc, "", "", ""))
-
-
 def _normalize_crawl_url(url: str) -> str:
-    identity = origin_identity(url)
-    if identity is None:
+    origin = canonical_origin(url)
+    if not origin:
         return ""
-    scheme, host, port = identity
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
-    netloc = host if is_default else f"{host}:{port}"
     try:
         parts = urlsplit(url)
     except ValueError:
         return ""
-    return urlunsplit((scheme, netloc, parts.path or "/", parts.query, ""))
+    path = parts.path or "/"
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{origin}{path}{query}"
 
 
 def _is_safe_crawl_target(url: str, scope_entries: Any) -> bool:
@@ -177,7 +162,7 @@ async def crawl_html_surface(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Passively crawl same-origin HTML links and extract forms/query parameters."""
-    origin = _canonical_origin(target)
+    origin = canonical_origin(target)
     if not origin:
         return envelope(
             "HTML spider skipped invalid target",
@@ -265,7 +250,7 @@ async def crawl_html_surface(
                 continue
 
             final_parts = urlsplit(final_url)
-            final_origin = _canonical_origin(final_url)
+            final_origin = canonical_origin(final_url)
             q_params = sorted(
                 {k for k, _ in parse_qsl(final_parts.query, keep_blank_values=True) if k}
             )
@@ -295,7 +280,7 @@ async def crawl_html_surface(
                 if not _is_safe_crawl_target(action_url, scope_entries):
                     continue
                 act_parts = urlsplit(action_url)
-                act_origin = _canonical_origin(action_url)
+                act_origin = canonical_origin(action_url)
                 act_base_url = f"{act_origin}{act_parts.path or '/'}"
                 method = raw_form["method"]
                 inputs = list(raw_form["inputs"])

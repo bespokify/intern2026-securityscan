@@ -58,14 +58,25 @@ _HEADER_LINE_RE = re.compile(
     r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token)"
     r"(\s*:\s*)([^\r\n]+)"
 )
-_ALREADY_REDACTED_AUTH_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]")
+_ALREADY_REDACTED_AUTH_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]$")
+_ALREADY_REDACTED_AUTH_PREFIX_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]\s+(.*)$")
+_SAFE_REDACTED_TOKEN_RE = re.compile(
+    r"^(?:\[REDACTED(?:_[A-Z]+)?\]|"
+    r"https?://\[REDACTED\]@[^\s?#]+(?:\?(?:[^=&\s]+=\[REDACTED\]&?)+)?)$"
+)
 
 
 def _scrub_header_line(match: re.Match[str]) -> str:
     name, sep, value = match.group(1), match.group(2), match.group(3)
-    is_auth_header = name.casefold() in {"authorization", "proxy-authorization"}
-    if is_auth_header and _ALREADY_REDACTED_AUTH_RE.match(value.strip()):
-        return match.group(0)
+    if name.casefold() in {"authorization", "proxy-authorization"}:
+        stripped = value.strip()
+        if _ALREADY_REDACTED_AUTH_RE.fullmatch(stripped):
+            return match.group(0)
+        prefix_match = _ALREADY_REDACTED_AUTH_PREFIX_RE.match(stripped)
+        if prefix_match is not None:
+            trailing = prefix_match.group(1).split()
+            if trailing and all(_SAFE_REDACTED_TOKEN_RE.fullmatch(tok) for tok in trailing):
+                return match.group(0)
     return f"{name}{sep}[REDACTED]"
 
 

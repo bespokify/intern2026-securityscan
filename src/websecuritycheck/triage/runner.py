@@ -298,31 +298,42 @@ class CanaryProbeClient:
             ):
                 location = resp.headers.get("location")
                 if location:
-                    candidate_redirect = urljoin(resp_url, location)
-                    orig_parts = urlsplit(resp_url)
-                    redir_parts = urlsplit(candidate_redirect)
                     try:
-                        orig_port = orig_parts.port or (
-                            443 if orig_parts.scheme.lower() == "https" else 80
+                        candidate_redirect = urljoin(resp_url, location)
+                        orig_parts = urlsplit(resp_url)
+                        redir_parts = urlsplit(candidate_redirect)
+                        orig_scheme = orig_parts.scheme.lower()
+                        redir_scheme = redir_parts.scheme.lower()
+                        orig_port = (
+                            orig_parts.port
+                            if orig_parts.port is not None
+                            else (443 if orig_scheme == "https" else 80)
                         )
-                        redir_port = redir_parts.port or (
-                            443 if redir_parts.scheme.lower() == "https" else 80
+                        redir_port = (
+                            redir_parts.port
+                            if redir_parts.port is not None
+                            else (443 if redir_scheme == "https" else 80)
                         )
                     except ValueError:
-                        orig_port, redir_port = -1, -2
-                    same_origin = (
-                        orig_parts.scheme.lower() == redir_parts.scheme.lower()
-                        and (orig_parts.hostname or "").rstrip(".").lower()
-                        == (redir_parts.hostname or "").rstrip(".").lower()
-                        and orig_port == redir_port
-                    )
-                    redir_path = (redir_parts.path or "/").casefold()
+                        same_origin = False
+                        candidate_redirect = ""
+                        redir_path = ""
+                    else:
+                        same_origin = (
+                            orig_scheme in {"http", "https"}
+                            and orig_scheme == redir_scheme
+                            and (orig_parts.hostname or "").rstrip(".").lower()
+                            == (redir_parts.hostname or "").rstrip(".").lower()
+                            and orig_port == redir_port
+                        )
+                        redir_path = (redir_parts.path or "/").casefold()
                     blocked_tokens = (
                         *_PRG_BLOCKED_PATH_TOKENS,
                         *self._config.destructive_path_tokens,
                     )
                     if (
                         same_origin
+                        and candidate_redirect
                         and _is_url_allowed(
                             candidate_redirect, self._scope, self._excluded_scope
                         )

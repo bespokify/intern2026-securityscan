@@ -8,13 +8,27 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from test_analysis.fixtures import FIXED_TIME, make_endpoint, make_scope_rules
 
 from mcp_servers.websec_tools import probes
 from mcp_servers.websec_tools.errors import ToolError
 from mcp_servers.websec_tools.recon import html_spider, openapi, zap
-from websecuritycheck.domain import ToolExecutionResult, ToolExecutionStatus
+from websecuritycheck.domain import (
+    ArtifactManifest,
+    ArtifactType,
+    DiscoverySource,
+    InputLocation,
+    TargetModel,
+    TestingMode,
+    ToolExecutionResult,
+    ToolExecutionStatus,
+)
+from websecuritycheck.domain.analysis_models import InputCandidate
 from websecuritycheck.policy.redaction import redact_json, redact_text, redact_url
-from websecuritycheck.recon.observations import extract_observations
+from websecuritycheck.recon.evidence import create_evidence_records
+from websecuritycheck.recon.observations import _url_parts, extract_observations
+from websecuritycheck.triage.models import CanaryConfig
+from websecuritycheck.triage.runner import run_blackbox_canary_triage
 
 
 class TestRedactionHardening:
@@ -50,6 +64,12 @@ class TestRedactionHardening:
         for leaked in ("topsecret1", "val999", "val888", "resp777", "apikey666"):
             assert leaked not in cleaned
 
+    def test_authorization_header_trailing_secret_scrubbed(self) -> None:
+        cleaned = redact_text("Authorization: Bearer foo bar_secret")
+        assert "foo" not in cleaned
+        assert "bar_secret" not in cleaned
+        assert cleaned == "Authorization: [REDACTED]"
+
     def test_pem_block_scrubbed(self) -> None:
         raw = (
             "-----BEGIN RSA PRIVATE KEY-----\n"
@@ -73,11 +93,19 @@ class TestRedactionHardening:
         assert "ok=1" in cleaned
 
     def test_redact_json_handles_deep_nesting_safely(self) -> None:
-        payload = {"api-key": "secret1", "connect.sid": "secret2", "msg": "Bearer tok999"}
+        payload: dict = {
+            "leaf_secret": "s_leaf_999",
+            "api-key": "secret1",
+            "connect.sid": "secret2",
+            "items": [{"password": "pw_nested", "msg": "Bearer tok999"}],
+        }
+        for level in range(25):
+            payload = {f"level_{level}": payload if level % 2 == 0 else [payload]}
         cleaned = redact_json(payload)
-        assert cleaned["api-key"] == "[REDACTED]"
-        assert cleaned["connect.sid"] == "[REDACTED]"
-        assert "tok999" not in cleaned["msg"]
+        serialized = json.dumps(cleaned)
+        for leaked in ("secret1", "secret2", "pw_nested", "tok999"):
+            assert leaked not in serialized
+        assert "[REDACTED]" in serialized
 
 
 class TestBoundedHttpAndYamlHardening:
@@ -117,6 +145,22 @@ class TestBoundedHttpAndYamlHardening:
                 source_url="https://example.com/openapi.yaml",
             )
         assert api_exc.value.code == "E_PARSE"
+
+    def test_openapi_rejects_oversized_streaming_response(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(openapi, "MAX_DOCUMENT_BYTES", 32)
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text="x" * 128, request=request)
+
+        async def run() -> None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                await openapi.parse_api_spec("https://example.com/openapi.yaml", client=client)
+
+        with pytest.raises(ToolError) as exc_info:
+            asyncio.run(run())
+        assert exc_info.value.code == "E_PARSE"
 
 
 class TestProbesAndReconHygiene:
@@ -220,3 +264,126 @@ class TestProbesAndReconHygiene:
         )
         obs = extract_observations(execution, [])
         assert len(obs) == 1  # host kept, malformed service port skipped without raising
+
+    def test_observations_strips_userinfo_and_skips_malformed_redirect(self) -> None:
+        assert _url_parts("https://user:pass@Example.COM:443/api") == (
+            "https://example.com",
+            "/api",
+        )
+        execution = ToolExecutionResult(
+            execution_id="EXEC-101",
+            assessment_id="ASM-101",
+            tool_id="http",
+            target="https://example.com/",
+            result_type="HTTPProbeResult",
+            result_data={
+                "data": {
+                    "url": "https://example.com/",
+                    "method": "GET",
+                    "status": 200,
+                    "redirects": [
+                        {
+                            "from": "https://example.com/a",
+                            "to": "https://example.com/b",
+                            "status": "not-an-int",
+                        }
+                    ],
+                }
+            },
+            status=ToolExecutionStatus.COMPLETED,
+            started_at=datetime.now(UTC),
+        )
+        obs = extract_observations(execution, [])
+        assert len(obs) == 1  # endpoint kept, malformed redirect skipped
+
+    def test_evidence_metadata_uses_redact_json(self) -> None:
+        execution = ToolExecutionResult(
+            execution_id="EXEC-102",
+            assessment_id="ASM-102",
+            tool_id="http",
+            target="https://example.com/",
+            result_type="HTTPProbeResult",
+            result_data={"data": {}},
+            status=ToolExecutionStatus.COMPLETED,
+            started_at=datetime.now(UTC),
+            artifact_manifests=[
+                ArtifactManifest(
+                    artifact_ref="evd-test-001",
+                    artifact_type=ArtifactType.HTTP_RAW_EXCHANGE,
+                    content="{}",
+                    metadata={
+                        "api-key": "k999",
+                        "connect.sid": "s888",
+                        "nested": {"note": "Bearer tok777"},
+                    },
+                )
+            ],
+        )
+        records = create_evidence_records(execution)
+        meta_text = json.dumps(records[0].metadata)
+        for leaked in ("k999", "s888", "tok777"):
+            assert leaked not in meta_text
+        assert records[0].metadata["api-key"] == "[REDACTED]"
+        assert records[0].metadata["connect.sid"] == "[REDACTED]"
+
+    def test_triage_runner_declines_malformed_redirect_and_redacts_errors(self) -> None:
+        ep = make_endpoint(
+            origin="https://example.com",
+            path="/submit",
+            method="POST",
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            evidence_refs=["EVD-001"],
+        )
+        cand = InputCandidate(
+            input_id="INP-001",
+            endpoint_id=ep.endpoint_id,
+            parameter_name="q",
+            location=InputLocation.FORM,
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            evidence_refs=["EVD-001"],
+        )
+        model = TargetModel(
+            assessment_id="ASM-103",
+            target_id="TGT-103",
+            last_updated=FIXED_TIME,
+            scope_rules=make_scope_rules(
+                target="https://example.com",
+                authorized_scope=["https://example.com"],
+                testing_mode=TestingMode.BLACKBOX,
+            ),
+            endpoints=[ep],
+        )
+        cfg = CanaryConfig(
+            enable_blackbox_canary=True,
+            follow_same_origin_post_redirect=True,
+        )
+
+        def bad_redirect_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                302,
+                headers={"location": "http://[invalid"},
+                request=request,
+            )
+
+        res_redir = asyncio.run(
+            run_blackbox_canary_triage(
+                model,
+                [cand],
+                config=cfg,
+                transport=httpx.MockTransport(bad_redirect_handler),
+            )
+        )
+        assert res_redir.total_requests_sent == 1
+
+        def err_handler(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("boom Bearer runnersecret777")
+
+        res_err = asyncio.run(
+            run_blackbox_canary_triage(
+                model,
+                [cand],
+                config=cfg,
+                transport=httpx.MockTransport(err_handler),
+            )
+        )
+        assert not any("runnersecret777" in w for w in res_err.warnings)

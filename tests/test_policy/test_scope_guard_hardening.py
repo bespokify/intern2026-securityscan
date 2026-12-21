@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,6 +17,7 @@ from websecuritycheck.recon.auth_bootstrap import (
     AuthBootstrapConfig,
     AuthBootstrapError,
     AuthSessionManager,
+    _validate_header_pair,
 )
 from websecuritycheck.results.models import CheckOutput
 
@@ -48,6 +51,16 @@ class TestScopeGuardHardening:
         assert in_scope("https://example.com/api/%2f../admin", scope).allowed is False
         assert in_scope("https://example.com/api/..\\admin", scope).allowed is False
         assert in_scope("https://example.com/api/v1/users", scope).allowed is True
+
+    def test_path_traversal_rejected_for_host_wide_and_cidr_scope(self) -> None:
+        assert (
+            in_scope("https://example.com/api/%2e%2e/admin", ["https://example.com/"]).allowed
+            is False
+        )
+        assert (
+            in_scope("https://example.com/api/../admin", ["https://example.com/"]).allowed is False
+        )
+        assert in_scope("http://10.0.0.1/api/%2e%2e/admin", ["10.0.0.0/8"]).allowed is False
 
     def test_embedded_credentials_rejected(self) -> None:
         assert in_scope("https://user:pass@example.com/", ["https://example.com/"]).allowed is False
@@ -168,3 +181,59 @@ class TestAuthSessionManagerHardening:
                 target_url="http://127.0.0.1:badport",
                 authorized_scope=["http://127.0.0.1:8000"],
             )
+
+    def test_storage_state_and_html_form_reject_crlf_and_nul(self, tmp_path: Path) -> None:
+        cookie_state = tmp_path / "bad_cookie.json"
+        cookie_state.write_text(
+            json.dumps(
+                {
+                    "cookies": [
+                        {
+                            "name": "sid",
+                            "value": "bad\r\nX-Evil: 1",
+                            "domain": "127.0.0.1",
+                            "path": "/",
+                        }
+                    ],
+                    "origins": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        mgr_cookie = AuthSessionManager(
+            AuthBootstrapConfig(mode="storage_state", storage_state_path=str(cookie_state)),
+            target_url="http://127.0.0.1:8000",
+            authorized_scope=["http://127.0.0.1:8000"],
+        )
+        with pytest.raises(AuthBootstrapError):
+            asyncio.run(mgr_cookie.bootstrap())
+
+        ls_state = tmp_path / "bad_ls.json"
+        ls_state.write_text(
+            json.dumps(
+                {
+                    "cookies": [],
+                    "origins": [
+                        {
+                            "origin": "http://127.0.0.1:8000",
+                            "localStorage": [{"name": "token", "value": "tok\r\nX-Evil: 1"}],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        mgr_ls = AuthSessionManager(
+            AuthBootstrapConfig(
+                mode="storage_state",
+                storage_state_path=str(ls_state),
+                local_storage_token_key="token",
+            ),
+            target_url="http://127.0.0.1:8000",
+            authorized_scope=["http://127.0.0.1:8000"],
+        )
+        with pytest.raises(AuthBootstrapError):
+            asyncio.run(mgr_ls.bootstrap())
+
+        with pytest.raises(AuthBootstrapError):
+            _validate_header_pair("Cookie", "sid=abc\x00def")

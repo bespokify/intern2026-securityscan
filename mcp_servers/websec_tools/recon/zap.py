@@ -26,7 +26,7 @@ from .._params import (
     json_field_names,
     query_parameter_names,
 )
-from .._urls import origin_identity
+from .._urls import canonical_origin, origin_identity
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope, safe_message
 from ..probes import _validate_target
@@ -199,11 +199,7 @@ def _origin(target: str) -> tuple[str, str]:
     identity = origin_identity(target)
     if identity is None:
         return "", ""
-    scheme, host, port = identity
-    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    is_default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
-    netloc = formatted_host if is_default else f"{formatted_host}:{port}"
-    return urlunsplit((scheme, netloc, "", "", "")), host
+    return canonical_origin(target), identity[1]
 
 
 def _endpoint(url: str) -> CrawledEndpoint | None:

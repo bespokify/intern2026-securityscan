@@ -242,6 +242,12 @@ def in_scope(
 
     host = _host(hostname)
     raw_path = parts.path
+    if _has_path_traversal(raw_path):
+        return ScopeDecision(
+            False,
+            f"path {_quote(raw_path or '/')!r} contains disallowed traversal segments",
+            rule=5,
+        )
     path = _path(raw_path)
 
     best: ScopeDecision | None = None
@@ -306,20 +312,12 @@ def _match(
         )
 
     # Rule 5. "/api" covers "/api" and "/api/v1", never "/apiary".
-    # Reject traversal / encoded separators before prefix matching.
-    if entry.path:
-        if _has_path_traversal(raw_path):
-            return ScopeDecision(
-                False,
-                f"path {_quote(raw_path or '/')!r} contains disallowed traversal segments",
-                rule=5,
-            )
-        if path != entry.path and not path.startswith(f"{entry.path}/"):
-            return ScopeDecision(
-                False,
-                f"path {_quote(path or '/')!r} is outside the scope path {entry.path!r}",
-                rule=5,
-            )
+    if entry.path and path != entry.path and not path.startswith(f"{entry.path}/"):
+        return ScopeDecision(
+            False,
+            f"path {_quote(path or '/')!r} is outside the scope path {entry.path!r}",
+            rule=5,
+        )
 
     return ALLOWED
 
