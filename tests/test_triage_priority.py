@@ -88,3 +88,19 @@ def test_js_bundle_minified_angular_http_post_infers_nearby_formgroup_keys() -> 
     assert len(ping_eps) == 1
     assert ping_eps[0]["body_params"] == []
 
+
+def test_js_bundle_infers_body_keys_across_service_wrapper_call_sites() -> None:
+    filler = "/* padding */" * 200  # > 2500 chars away from http.post
+    bundle = (
+        "class LoginCmp{submit(){this.user={email:this.e.value,password:this.p.value};"
+        "this.userService.login(this.user)}}"
+        + filler
+        + 'class UserSvc{login(e){return this.http.post(this.host+"/rest/user/login",e)}'
+        'map(e){return this.http.post(this.host+"/rest/noop",e)}}'
+        "arr.map({unrelated:1});"
+    )
+    endpoints = extract_endpoints_from_js(bundle, base_origin="http://192.168.137.1:3000")
+    by_path = {ep["path"]: ep["body_params"] for ep in endpoints if ep["method"] == "POST"}
+    assert set(by_path["/rest/user/login"]) >= {"email", "password"}
+    assert by_path["/rest/noop"] == []
+

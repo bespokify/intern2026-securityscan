@@ -69,6 +69,91 @@ _JS_NON_PAYLOAD_KEYWORDS = frozenset(
     {"null", "undefined", "true", "false", "void", "this", "new", "typeof"}
 )
 _LEADING_IDENT_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)")
+_GENERIC_JS_METHOD_NAMES = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "request",
+        "fetch",
+        "send",
+        "call",
+        "apply",
+        "bind",
+        "map",
+        "filter",
+        "reduce",
+        "find",
+        "push",
+        "then",
+        "catch",
+        "next",
+        "emit",
+        "init",
+        "load",
+        "save",
+        "test",
+        "exec",
+    }
+)
+_ENCLOSING_METHOD_RE = re.compile(
+    r"([A-Za-z_$][A-Za-z0-9_$]{0,31})\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\{"
+)
+_MAX_WRAPPER_CALL_SITES = 20
+
+
+def _infer_service_wrapper_body_keys(js_text: str, call_start: int, arg_ident: str) -> list[str]:
+    """Infer JSON body keys from callers of a 1-hop JS service wrapper method."""
+    lookback = js_text[max(0, call_start - 240) : call_start]
+    method_matches = list(_ENCLOSING_METHOD_RE.finditer(lookback))
+    if not method_matches:
+        return []
+    method_name, param_name = method_matches[-1].group(1), method_matches[-1].group(2)
+    if (
+        len(method_name) < 4
+        or param_name != arg_ident
+        or method_name.casefold() in _GENERIC_JS_METHOD_NAMES
+        or method_name in _JS_NON_PAYLOAD_KEYWORDS
+    ):
+        return []
+
+    keys: list[str] = []
+    call_re = re.compile(rf"\.{re.escape(method_name)}\s*\(\s*")
+    for idx, c_match in enumerate(call_re.finditer(js_text)):
+        if idx >= _MAX_WRAPPER_CALL_SITES or len(keys) >= _MAX_FORMGROUP_KEYS:
+            break
+        arg_pos = c_match.end()
+        if arg_pos >= len(js_text):
+            continue
+        if js_text[arg_pos] == "{":
+            extracted = _extract_balanced(js_text, arg_pos, "{", "}")
+            if extracted is not None:
+                for k in _extract_object_keys(extracted[0]):
+                    if k not in keys:
+                        keys.append(k)
+        else:
+            ref_m = re.match(r"((?:this\.)?[A-Za-z_$][A-Za-z0-9_$]*)", js_text[arg_pos:])
+            if ref_m is None:
+                continue
+            ref_expr = ref_m.group(1)
+            if ref_expr in _JS_NON_PAYLOAD_KEYWORDS:
+                continue
+            assign_win = js_text[max(0, c_match.start() - 300) : c_match.start()]
+            assign_matches = list(
+                re.finditer(rf"{re.escape(ref_expr)}\s*=\s*\{{", assign_win)
+            )
+            if assign_matches:
+                last_assign = assign_matches[-1]
+                extracted = _extract_balanced(assign_win, last_assign.end() - 1, "{", "}")
+                if extracted is not None:
+                    for k in _extract_object_keys(extracted[0]):
+                        if k not in keys:
+                            keys.append(k)
+    return keys[:_MAX_FORMGROUP_KEYS]
 _FETCH_CALL_RE = re.compile(
     r"\bfetch\s*\(\s*(?:[A-Za-z0-9_$.]{1,64}\s*\+\s*)?"
     r"(?P<quote>['\"`])(?P<url>[^'\"`\r\n]{1,512})(?P=quote)",
@@ -349,6 +434,10 @@ def extract_endpoints_from_js(js_text: str, *, base_origin: str) -> list[dict[st
                     extracted = _extract_balanced(window, nearest.end() - 1, "{", "}")
                     if extracted is not None:
                         body_params.extend(_extract_object_keys(extracted[0])[:_MAX_FORMGROUP_KEYS])
+            if not body_params:
+                body_params.extend(
+                    _infer_service_wrapper_body_keys(js_text, match.start(), ident_tok)
+                )
         _record(method, path, query_params, body_params)
 
     # 2. fetch(url[, options]) calls
