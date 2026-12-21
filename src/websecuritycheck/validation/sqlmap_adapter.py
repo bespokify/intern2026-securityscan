@@ -60,6 +60,7 @@ class SqlmapDetectionAdapter:
         self._policy = policy
         self._materializer = materializer or InMemoryRequestMaterializer()
         self._detect_fn = detect_fn or l6_sqlmap.detect_sqli
+        self.last_pass_count: int = 1
 
     @property
     def materializer(self) -> RequestMaterializerProtocol:
@@ -125,6 +126,7 @@ class SqlmapDetectionAdapter:
             "raw_request": materialized.raw_request,
         }
 
+        self.last_pass_count = 1
         started = time.monotonic()
         try:
             envelope_res = await self._detect_fn(
@@ -170,6 +172,7 @@ class SqlmapDetectionAdapter:
             and remaining_timeout >= _ESCALATION_MIN_REMAINING_TIMEOUT
         )
         if should_escalate:
+            self.last_pass_count = 2
             try:
                 pass2_res = await self._detect_fn(
                     request.target_url,

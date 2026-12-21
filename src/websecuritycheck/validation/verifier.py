@@ -12,10 +12,14 @@ from .models import (
     DetectionStatus,
     HttpRequestCapabilityOutput,
     ReflectionContext,
+    SafeHttpProof,
+    SafeHttpVerifyCapabilityOutput,
     SqliDetectionCapabilityOutput,
     SQLiProof,
     SQLiTechnique,
     TemplateProof,
+    UnauthAccessCapabilityOutput,
+    UnauthAccessProof,
     XssDetectionCapabilityOutput,
     XSSProof,
 )
@@ -391,5 +395,115 @@ def verify_cve_safe_check_proofs(
         update={
             "detection_status": detection_status,
             "proofs": verified_proofs,
+        }
+    )
+
+
+def verify_safe_http_proofs(
+    output: SafeHttpVerifyCapabilityOutput,
+    *,
+    candidate_proofs: list[SafeHttpProof] | None = None,
+    artifact_refs: list[str] | None = None,
+) -> SafeHttpVerifyCapabilityOutput:
+    """Deterministically verify ``SAFE_HTTP_VERIFY`` proofs with opaque artifact backing."""
+
+    source_proofs = list(candidate_proofs if candidate_proofs is not None else output.proofs)
+    refs = list(artifact_refs if artifact_refs is not None else output.artifact_refs)
+    has_valid_refs = _are_valid_opaque_refs(refs)
+    completed_ok = (
+        output.execution_status == CapabilityExecutionStatus.COMPLETED
+        and not output.error_code
+    )
+
+    verified_proofs: list[SafeHttpProof] = []
+    for proof in source_proofs:
+        redacted_payload = redact_sensitive_text(proof.matched_payload)[:256]
+        redacted_excerpt = redact_sensitive_text(proof.evidence_excerpt)[:512]
+        can_verify = (
+            completed_ok
+            and has_valid_refs
+            and proof.verify_mode == output.verify_mode
+            and bool(redacted_payload.strip())
+            and bool(redacted_excerpt.strip())
+        )
+        verified_proofs.append(
+            proof.model_copy(
+                update={
+                    "matched_payload": redacted_payload,
+                    "evidence_excerpt": redacted_excerpt,
+                    "verified": can_verify,
+                }
+            )
+        )
+
+    if not completed_ok:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    elif any(p.verified for p in verified_proofs):
+        detection_status = DetectionStatus.CONFIRMED
+    elif source_proofs:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    elif output.requests_sent > 1:
+        detection_status = DetectionStatus.NOT_DETECTED
+    else:
+        detection_status = DetectionStatus.INCONCLUSIVE
+
+    return output.model_copy(
+        update={
+            "detection_status": detection_status,
+            "proofs": verified_proofs,
+            "artifact_refs": refs,
+        }
+    )
+
+
+def verify_unauth_access_proofs(
+    output: UnauthAccessCapabilityOutput,
+    *,
+    candidate_proofs: list[UnauthAccessProof] | None = None,
+    artifact_refs: list[str] | None = None,
+) -> UnauthAccessCapabilityOutput:
+    """Deterministically verify ``UNAUTH_ACCESS_CHECK`` proofs with opaque artifact backing."""
+
+    source_proofs = list(candidate_proofs if candidate_proofs is not None else output.proofs)
+    refs = list(artifact_refs if artifact_refs is not None else output.artifact_refs)
+    has_valid_refs = _are_valid_opaque_refs(refs)
+    completed_ok = (
+        output.execution_status == CapabilityExecutionStatus.COMPLETED
+        and not output.error_code
+    )
+
+    verified_proofs: list[UnauthAccessProof] = []
+    for proof in source_proofs:
+        redacted_excerpt = redact_sensitive_text(proof.evidence_excerpt)[:512]
+        can_verify = (
+            completed_ok
+            and has_valid_refs
+            and proof.http_status == 200
+            and 0.0 < proof.similarity_score <= 1.0
+            and bool(redacted_excerpt.strip())
+        )
+        verified_proofs.append(
+            proof.model_copy(
+                update={
+                    "evidence_excerpt": redacted_excerpt,
+                    "verified": can_verify,
+                }
+            )
+        )
+
+    if not completed_ok:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    elif any(p.verified for p in verified_proofs):
+        detection_status = DetectionStatus.CONFIRMED
+    elif source_proofs or output.detection_status == DetectionStatus.CONFIRMED:
+        detection_status = DetectionStatus.INCONCLUSIVE
+    else:
+        detection_status = output.detection_status
+
+    return output.model_copy(
+        update={
+            "detection_status": detection_status,
+            "proofs": verified_proofs,
+            "artifact_refs": refs,
         }
     )

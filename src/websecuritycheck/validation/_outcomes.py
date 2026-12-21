@@ -56,6 +56,7 @@ REFINEMENT_BLOCKED_STOPS = frozenset(
         "AUTH_FAILURE",
         "OUT_OF_SCOPE",
         "E_SCOPE",
+        "E_POLICY_BLOCKED",
         "BASELINE_NOT_READY",
     }
 )
@@ -205,7 +206,11 @@ def resolve_final_outcome(ctx: Any) -> ValidationOutcome:
         or has_verified_unauth
     ):
         return ValidationOutcome.CONFIRMED
-    if "E_SCOPE" in ctx.error_codes or ctx.stop_reason == "E_SCOPE":
+    if (
+        "E_SCOPE" in ctx.error_codes
+        or "E_POLICY_BLOCKED" in ctx.error_codes
+        or ctx.stop_reason in {"E_SCOPE", "E_POLICY_BLOCKED"}
+    ):
         return ValidationOutcome.POLICY_BLOCKED
     if "E_UNSUPPORTED_INPUT" in ctx.error_codes:
         return ValidationOutcome.UNSUPPORTED

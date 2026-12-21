@@ -13,6 +13,7 @@ from websecuritycheck.domain.models import ExecutionPolicy
 
 from ._policy import (
     check_scope_and_policy,
+    classify_anomaly_error,
     effective_timeout_seconds,
     execution_status_for_tool_error,
     record_artifact_manifests,
@@ -95,6 +96,7 @@ class NucleiCveAdapter:
     def _check_preconditions(self, request: CveSafeCheckCapabilityInput) -> str | None:
         policy_err = check_scope_and_policy(
             request.target_url,
+            method="GET",
             authorized_scope=self._scope,
             policy=self._policy,
             tool_ids=("nuclei", "check_cve_nuclei"),
@@ -174,15 +176,7 @@ class NucleiCveAdapter:
             or bool(data.get("rate_limited", False))
             or bool(data.get("waf_or_filter_detected", False))
         )
-        error_code: str | None = None
-        if data.get("auth_failure_detected"):
-            error_code = "E_AUTH_EXPIRED"
-        elif data.get("rate_limited"):
-            error_code = "E_RATE_LIMITED"
-        elif data.get("waf_or_filter_detected"):
-            error_code = "E_WAF_BLOCKED"
-        elif data.get("target_stable") is False:
-            error_code = "E_TARGET_UNSTABLE"
+        error_code = classify_anomaly_error(data)
 
         executed_ids = {
             str(item).strip()

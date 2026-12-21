@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -17,9 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .._headers import validate_http_headers
 from .._params import body_parameter_names, query_parameter_names
+from .._urls import canonical_origin
 from .._urls import same_origin as _same_origin
 from ..errors import ToolError, envelope
 from ..probes import _validate_target
+from ..validation._common import redact_sensitive_text, redact_url_secrets
 from .browser_rules import (
     MAX_TEXT,
     BrowserReconGap,
@@ -183,11 +186,25 @@ class _NetworkRecorder:
         self.request_budget = request_budget
         self.events: list[dict[str, Any]] = []
         self.redirects: list[dict[str, Any]] = []
+        self.events_truncated = False
+        self.redirects_truncated = False
         self.document_status_by_url: dict[str, int] = {}
         self.in_flight_requests: set[int] = set()
         self.dispatched_requests = 0
         self.budget_exhausted = False
         self.current_action: str | None = None
+
+    def _append_event(self, event: dict[str, Any]) -> None:
+        if len(self.events) >= MAX_EVENTS:
+            self.events_truncated = True
+            return
+        self.events.append(event)
+
+    def _append_redirect(self, redirect: dict[str, Any]) -> None:
+        if len(self.redirects) >= MAX_EVENTS:
+            self.redirects_truncated = True
+            return
+        self.redirects.append(redirect)
 
     async def attach(self, page: Any) -> None:
         await page.route("**/*", self.route_handler)
@@ -207,14 +224,15 @@ class _NetworkRecorder:
 
     async def route_handler(self, route: Any) -> None:
         request = route.request
+        safe_url = redact_url_secrets(str(request.url))
         if not _same_origin(self.target, request.url) or is_excluded(
             request.url, self.excluded_scope
         ):
             self.in_flight_requests.discard(id(request))
-            self.events.append(
+            self._append_event(
                 {
                     "event_id": f"NET-{len(self.events) + 1:04d}",
-                    "url": request.url,
+                    "url": safe_url,
                     "method": request.method,
                     "resource_type": request.resource_type,
                     "blocked": True,
@@ -227,10 +245,10 @@ class _NetworkRecorder:
         if self.dispatched_requests >= self.request_budget:
             self.in_flight_requests.discard(id(request))
             self.budget_exhausted = True
-            self.events.append(
+            self._append_event(
                 {
                     "event_id": f"NET-{len(self.events) + 1:04d}",
-                    "url": request.url,
+                    "url": safe_url,
                     "method": request.method,
                     "resource_type": request.resource_type,
                     "blocked": True,
@@ -243,10 +261,10 @@ class _NetworkRecorder:
         self.dispatched_requests += 1
         headers = await request.all_headers()
         content_type = headers.get("content-type")
-        self.events.append(
+        self._append_event(
             {
                 "event_id": f"NET-{len(self.events) + 1:04d}",
-                "url": request.url,
+                "url": safe_url,
                 "method": request.method,
                 "resource_type": request.resource_type,
                 "request_content_type": content_type,
@@ -261,21 +279,22 @@ class _NetworkRecorder:
 
     async def response_handler(self, response: Any) -> None:
         headers = await response.all_headers()
+        safe_resp_url = redact_url_secrets(str(response.url))
         if getattr(getattr(response, "request", None), "resource_type", None) == "document":
-            self.document_status_by_url[str(response.url)] = response.status
+            self.document_status_by_url[safe_resp_url] = response.status
         else:
-            self.document_status_by_url.setdefault(str(response.url), response.status)
+            self.document_status_by_url.setdefault(safe_resp_url, response.status)
         if 300 <= response.status < 400 and headers.get("location"):
-            self.redirects.append(
+            self._append_redirect(
                 {
-                    "from_url": response.url,
-                    "to_url": urljoin(response.url, headers["location"]),
+                    "from_url": safe_resp_url,
+                    "to_url": redact_url_secrets(urljoin(response.url, headers["location"])),
                     "status": response.status,
                     "followed": True,
                 }
             )
         for event in reversed(self.events):
-            if event["url"] == response.url and event.get("response_status") is None:
+            if event["url"] == safe_resp_url and event.get("response_status") is None:
                 event["response_status"] = response.status
                 event["response_content_type"] = headers.get("content-type")
                 break
@@ -644,8 +663,8 @@ async def _run_deterministic_bfs(
         )
 
         doc_status = recorder.document_status_by_url.get(
-            landed_url
-        ) or recorder.document_status_by_url.get(url)
+            redact_url_secrets(landed_url)
+        ) or recorder.document_status_by_url.get(redact_url_secrets(url))
         landed_path_lower = urlsplit(landed_url).path.lower()
         redirected_to_auth = (
             canon_landed != canon_requested
@@ -854,14 +873,15 @@ async def _run_deterministic_bfs(
 
 def _split_cookie_header_for_playwright(
     target: str,
-    headers: Mapping[str, str],
+    headers: Mapping[str, str] | None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Separate ``Cookie`` headers into origin-scoped Playwright ``add_cookies`` records."""
-    parsed = urlsplit(target)
-    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}" if parsed.netloc else target
+    if not headers:
+        return {}, []
+    origin = canonical_origin(target) or target
     clean_headers: dict[str, str] = {}
     pw_cookies: list[dict[str, Any]] = []
-    is_https = parsed.scheme.lower() == "https"
+    is_https = origin.startswith("https://")
     for k, v in headers.items():
         if k.casefold() == "cookie":
             for part in v.split(";"):
@@ -903,7 +923,7 @@ def _validate_explore_args(
     if storage_state_path is not None and not Path(storage_state_path).is_file():
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            f"storage_state_path does not exist: {storage_state_path}",
+            "storage_state_path does not exist",
         )
     if len(requested_actions) > MAX_ACTIONS:
         raise ToolError("E_INVALID_ARGUMENT", f"at most {MAX_ACTIONS} browser actions are allowed")
@@ -945,9 +965,88 @@ async def explore_browser(
         storage_state_path=storage_state_path,
     )
     validated_headers = validate_http_headers(extra_headers, label="extra_headers")
+    proxy = _trusted_proxy()
+    clean_headers, pw_cookies = _split_cookie_header_for_playwright(target, validated_headers)
+    context_kwargs: dict[str, Any] = {}
+    if proxy:
+        context_kwargs["proxy"] = proxy
+    if clean_headers:
+        context_kwargs["extra_http_headers"] = clean_headers
+    if storage_state_path is not None:
+        context_kwargs["storage_state"] = storage_state_path
 
     owns_playwright = False
     playwright: Any = None
+    browser: Any = None
+    context: Any = None
+    page: Any = None
+    launched = False
+    recorder = _NetworkRecorder(target, excluded, request_budget)
+    visited: list[str] = []
+    warnings: list[str] = []
+    gap_recorder = GapRecorder(warnings)
+    collected_forms: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
+    collected_dom_inputs: dict[tuple[str, str, str], dict[str, Any]] = {}
+    result_actions: list[BrowserActionResult] = []
+    deadline = time.monotonic() + timeout_seconds
+
+    def _build_result(
+        *, completed: bool, errors: list[str] | None = None
+    ) -> BrowserReconResult:
+        raw_final = getattr(page, "url", None) if page is not None else None
+        redacted_gaps = [
+            gap.model_copy(
+                update={
+                    "url": redact_url_secrets(gap.url),
+                    "detail": redact_sensitive_text(gap.detail)[:MAX_TEXT]
+                    if gap.detail is not None
+                    else None,
+                }
+            )
+            for gap in gap_recorder.gaps
+        ]
+        redacted_actions = [
+            action.model_copy(
+                update={
+                    "url": redact_url_secrets(action.url) if action.url is not None else None,
+                    "error": redact_sensitive_text(action.error)[:MAX_TEXT]
+                    if action.error is not None
+                    else None,
+                }
+            )
+            for action in result_actions
+        ]
+        return BrowserReconResult(
+            target=redact_url_secrets(target),
+            final_url=redact_url_secrets(str(raw_final)) if raw_final is not None else None,
+            visited_urls=sorted({redact_url_secrets(u) for u in visited}),
+            actions=redacted_actions,
+            network_events=[
+                BrowserNetworkEvent.model_validate(item) for item in recorder.events[:MAX_EVENTS]
+            ],
+            forms=[
+                BrowserForm.model_validate(item)
+                for item in list(collected_forms.values())[:MAX_FORMS]
+            ],
+            dom_inputs=[
+                BrowserDomInput.model_validate(item)
+                for item in list(collected_dom_inputs.values())[:MAX_DOM_INPUTS]
+            ],
+            redirects=[
+                BrowserRedirect.model_validate(item) for item in recorder.redirects[:MAX_EVENTS]
+            ],
+            recon_gaps=redacted_gaps,
+            completed=completed,
+            warnings=[redact_sensitive_text(w) for w in warnings],
+            errors=[redact_sensitive_text(err)[:MAX_TEXT] for err in (errors or [])],
+            truncated=(
+                recorder.budget_exhausted
+                or recorder.events_truncated
+                or recorder.redirects_truncated
+                or len(recorder.events) > MAX_EVENTS
+            ),
+        )
+
     try:
         if playwright_factory:
             playwright = await playwright_factory()
@@ -964,75 +1063,13 @@ async def explore_browser(
             playwright.chromium.launch(headless=True),
             timeout=launch_timeout,
         )
-        proxy = _trusted_proxy()
-        context_kwargs: dict[str, Any] = {}
-        if proxy:
-            context_kwargs["proxy"] = proxy
-        clean_headers, pw_cookies = _split_cookie_header_for_playwright(target, validated_headers)
-        if clean_headers:
-            context_kwargs["extra_http_headers"] = clean_headers
-        if storage_state_path is not None:
-            context_kwargs["storage_state"] = storage_state_path
         context = await browser.new_context(**context_kwargs)
-        try:
-            if pw_cookies and hasattr(context, "add_cookies"):
-                await context.add_cookies(pw_cookies)
-            page = await context.new_page()
-        except Exception:
-            await context.close()
-            await browser.close()
-            raise
-    except TimeoutError as exc:
-        if owns_playwright and playwright is not None:
-            await playwright.stop()
-        raise ToolError("E_TIMEOUT", "browser launch timed out") from exc
-    except ToolError:
-        if owns_playwright and playwright is not None:
-            await playwright.stop()
-        raise
-    except Exception as exc:
-        if owns_playwright and playwright is not None:
-            await playwright.stop()
-        raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
+        if pw_cookies and hasattr(context, "add_cookies"):
+            await context.add_cookies(pw_cookies)
+        page = await context.new_page()
+        await recorder.attach(page)
+        launched = True
 
-    recorder = _NetworkRecorder(target, excluded, request_budget)
-    await recorder.attach(page)
-    visited: list[str] = []
-    warnings: list[str] = []
-    gap_recorder = GapRecorder(warnings)
-    collected_forms: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
-    collected_dom_inputs: dict[tuple[str, str, str], dict[str, Any]] = {}
-    result_actions: list[BrowserActionResult] = []
-    deadline = time.monotonic() + timeout_seconds
-
-    def _build_result(
-        *, completed: bool, errors: list[str] | None = None
-    ) -> BrowserReconResult:
-        return BrowserReconResult(
-            target=target,
-            final_url=page.url,
-            visited_urls=sorted(set(visited)),
-            actions=result_actions,
-            network_events=[
-                BrowserNetworkEvent.model_validate(item) for item in recorder.events[:MAX_EVENTS]
-            ],
-            forms=[
-                BrowserForm.model_validate(item)
-                for item in list(collected_forms.values())[:MAX_FORMS]
-            ],
-            dom_inputs=[
-                BrowserDomInput.model_validate(item)
-                for item in list(collected_dom_inputs.values())[:MAX_DOM_INPUTS]
-            ],
-            redirects=[BrowserRedirect.model_validate(item) for item in recorder.redirects],
-            recon_gaps=gap_recorder.gaps,
-            completed=completed,
-            warnings=warnings,
-            errors=errors or [],
-            truncated=recorder.budget_exhausted or len(recorder.events) > MAX_EVENTS,
-        )
-
-    try:
         if requested_actions:
             await _run_declarative_actions(
                 page,
@@ -1066,7 +1103,9 @@ async def explore_browser(
                 max_interactions_per_page=max_interactions_per_page,
             )
         result = _build_result(completed=True)
-    except TimeoutError:
+    except TimeoutError as exc:
+        if not launched:
+            raise ToolError("E_TIMEOUT", "browser launch timed out") from exc
         gap_recorder.add(
             url=str(getattr(page, "url", None) or target),
             reason="budget_or_limit_reached",
@@ -1078,12 +1117,19 @@ async def explore_browser(
     except ToolError:
         raise
     except Exception as exc:
-        result = _build_result(completed=False, errors=[str(exc)[:MAX_TEXT]])
+        if not launched:
+            raise ToolError("E_TOOL_FAILED", "browser could not be started") from exc
+        result = _build_result(completed=False, errors=[redact_sensitive_text(str(exc))[:MAX_TEXT]])
     finally:
-        await context.close()
-        await browser.close()
-        if owns_playwright:
-            await playwright.stop()
+        if context is not None:
+            with contextlib.suppress(Exception):
+                await context.close()
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await browser.close()
+        if owns_playwright and playwright is not None:
+            with contextlib.suppress(Exception):
+                await playwright.stop()
 
     trace_metadata = {
         "visited_url_count": len(result.visited_urls),
@@ -1108,7 +1154,7 @@ async def explore_browser(
         }
     ]
     return envelope(
-        f"Browser explored {len(result.visited_urls)} URLs from {target}",
+        f"Browser explored {len(result.visited_urls)} URLs from {redact_url_secrets(target)}",
         result.model_dump(mode="json"),
         result.truncated,
     )

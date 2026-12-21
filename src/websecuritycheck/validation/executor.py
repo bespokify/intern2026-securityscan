@@ -395,12 +395,15 @@ class ValidationPlanExecutor:
         stop_conds = [str(cond) for cond in (case.get("stop_conditions") or [])]
         cap_args = dict(case.get("capability_arguments") or {})
 
+        case_max_req = max(1, int(case.get("max_requests") or 1))
+        sample_count = min(3, case_max_req, max(1, int(cap_args.get("sample_count", 2))))
+
         http_in = HttpRequestCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
             method=ctx.method,  # type: ignore[arg-type]
             auth_ref=ctx.auth_ref,
-            sample_count=min(3, max(1, int(cap_args.get("sample_count", 2)))),
+            sample_count=sample_count,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
         )
         http_out = await self._http_adapter.execute(http_in)
@@ -438,8 +441,8 @@ class ValidationPlanExecutor:
             if http_out.baseline_ready or cve_reachability_ok:
                 ctx.executed_ok.add(tc_id)
 
-        if http_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if http_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = http_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -479,7 +482,26 @@ class ValidationPlanExecutor:
         raw_techniques = cap_args.get("techniques") or (
             [case["technique"]] if case.get("technique") else ["ERROR", "BOOLEAN", "UNION"]
         )
-        assert ctx.param_location is not None
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "SQLI_DETECTION", "MISSING_RESOLVED_TARGET")
+            return True
+        clamped_case_max = max(1, case_max_req)
+        if clamped_case_max < 10:
+            ctx.stop_reason = "BUDGET_EXHAUSTED"
+            ctx.record_skip(
+                tc_id,
+                step_ref,
+                "SQLI_DETECTION",
+                "BUDGET_EXHAUSTED",
+                triggered=["BUDGET_EXHAUSTED"],
+            )
+            return True
+        clamped_sqli_max = min(
+            500,
+            clamped_case_max,
+            max(10, int(cap_args.get("max_requests", clamped_case_max))),
+        )
         sqli_in = SqliDetectionCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
@@ -493,12 +515,13 @@ class ValidationPlanExecutor:
             injection_prefix=cap_args.get("injection_prefix"),
             injection_suffix=cap_args.get("injection_suffix"),
             union_columns=cap_args.get("union_columns"),
-            max_requests=min(500, max(10, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_sqli_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 120)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
         sqli_out = await self._sqli_adapter.execute(sqli_in, baseline=ctx.baseline_output)
-        ctx.budget_used += sqli_in.max_requests
+        pass_count = max(1, int(getattr(self._sqli_adapter, "last_pass_count", 1) or 1))
+        ctx.budget_used += sqli_in.max_requests * pass_count
         _append_unique(ctx.all_artifacts, sqli_out.artifact_refs)
         _append_unique(ctx.tested_techniques, sqli_out.tested_techniques)
         _append_unique(ctx.confirmed_techniques, sqli_out.confirmed_techniques)
@@ -524,8 +547,8 @@ class ValidationPlanExecutor:
         if sqli_out.execution_status == CapabilityExecutionStatus.COMPLETED:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
-        if sqli_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if sqli_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = sqli_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -564,7 +587,26 @@ class ValidationPlanExecutor:
             )
             return True
 
-        assert ctx.param_location is not None
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "XSS_DETECTION", "MISSING_RESOLVED_TARGET")
+            return True
+        clamped_case_max = max(1, case_max_req)
+        if clamped_case_max < 10:
+            ctx.stop_reason = "BUDGET_EXHAUSTED"
+            ctx.record_skip(
+                tc_id,
+                step_ref,
+                "XSS_DETECTION",
+                "BUDGET_EXHAUSTED",
+                triggered=["BUDGET_EXHAUSTED"],
+            )
+            return True
+        clamped_xss_max = min(
+            500,
+            clamped_case_max,
+            max(10, int(cap_args.get("max_requests", clamped_case_max))),
+        )
         xss_in = XssDetectionCapabilityInput(
             request_artifact_ref=ctx.request_template_ref,
             target_url=ctx.target_url,
@@ -573,7 +615,7 @@ class ValidationPlanExecutor:
             parameter_location=ctx.param_location,
             auth_ref=ctx.auth_ref,
             baseline_artifact_refs=list(ctx.baseline_refs),
-            max_requests=min(500, max(10, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_xss_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 120)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -603,8 +645,8 @@ class ValidationPlanExecutor:
         if xss_out.execution_status == CapabilityExecutionStatus.COMPLETED:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
-        if xss_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if xss_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = xss_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -646,7 +688,10 @@ class ValidationPlanExecutor:
             ctx.record_skip(tc_id, step_ref, "BROWSER_INTERACTION", "E_UNSUPPORTED_INPUT")
             return True
 
-        assert ctx.param_location is not None
+        if ctx.param_location is None:
+            ctx.stop_reason = "MISSING_RESOLVED_TARGET"
+            ctx.record_skip(tc_id, step_ref, "BROWSER_INTERACTION", "MISSING_RESOLVED_TARGET")
+            return True
         canary_token = str(cap_args.get("canary_token") or f"wsc-{secrets.token_hex(8)}")
         candidate_payload_ref = cap_args.get(
             "candidate_payload_ref"
@@ -685,8 +730,8 @@ class ValidationPlanExecutor:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
             ctx.xss_heuristic_unresolved = False
-        if browser_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if browser_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = browser_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -712,6 +757,12 @@ class ValidationPlanExecutor:
             ctx.record_skip(tc_id, step_ref, "CVE_SAFE_CHECK", "NO_APPROVED_TEMPLATE")
             return True
 
+        case_max_req = max(1, int(case.get("max_requests") or 50))
+        clamped_cve_max = min(
+            200,
+            case_max_req,
+            max(1, int(cap_args.get("max_requests", case_max_req))),
+        )
         cve_in = CveSafeCheckCapabilityInput(
             target_url=ctx.target_url,
             cve_id=cap_args.get("cve_id") or ctx.resolved_cve.get("cve_id"),
@@ -721,7 +772,7 @@ class ValidationPlanExecutor:
             or ctx.resolved_cve.get("technology_version"),
             template_allowlist_refs=[str(ref) for ref in raw_refs],
             auth_ref=ctx.auth_ref,
-            max_requests=min(200, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_cve_max,
             timeout_seconds=min(300, max(5, int(cap_args.get("timeout_seconds", 60)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -747,8 +798,8 @@ class ValidationPlanExecutor:
         if cve_out.execution_status == CapabilityExecutionStatus.COMPLETED:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
-        if cve_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if cve_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = cve_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -765,6 +816,12 @@ class ValidationPlanExecutor:
         case_max_req = int(case.get("max_requests") or 6)
         cap_args = dict(case.get("capability_arguments") or {})
 
+        clamped_safe_max_req = max(1, case_max_req)
+        clamped_safe_max = min(
+            10,
+            clamped_safe_max_req,
+            max(1, int(cap_args.get("max_requests", clamped_safe_max_req))),
+        )
         safe_in = SafeHttpVerifyCapabilityInput(
             target_url=ctx.target_url,
             method="POST" if ctx.method == "POST" else "GET",
@@ -774,7 +831,7 @@ class ValidationPlanExecutor:
             payload_candidates=[str(p) for p in (cap_args.get("payload_candidates") or [])],
             expected_marker=cap_args.get("expected_marker"),
             auth_ref=ctx.auth_ref,
-            max_requests=min(10, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_safe_max,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -806,8 +863,8 @@ class ValidationPlanExecutor:
         if safe_out.execution_status == CapabilityExecutionStatus.COMPLETED:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
-        if safe_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if safe_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = safe_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]
@@ -831,6 +888,12 @@ class ValidationPlanExecutor:
             UnauthAccessMode.INVALID_BEARER_TOKEN.value,
         ]
         modes = [UnauthAccessMode(str(m)) for m in raw_modes]
+        clamped_unauth_max_req = max(1, case_max_req)
+        clamped_unauth_max = min(
+            4,
+            clamped_unauth_max_req,
+            max(1, int(cap_args.get("max_requests", clamped_unauth_max_req))),
+        )
         unauth_in = UnauthAccessCapabilityInput(
             target_url=ctx.target_url,
             method=ctx.method,
@@ -839,7 +902,7 @@ class ValidationPlanExecutor:
             compare_with_authenticated_baseline=bool(
                 cap_args.get("compare_with_authenticated_baseline", True)
             ),
-            max_requests=min(4, max(1, int(cap_args.get("max_requests", case_max_req)))),
+            max_requests=clamped_unauth_max,
             timeout_seconds=min(60, max(1, int(cap_args.get("timeout_seconds", 15)))),
             risk_profile=RiskProfile(str(cap_args.get("risk_profile") or "LOW")),
         )
@@ -871,8 +934,8 @@ class ValidationPlanExecutor:
         if unauth_out.execution_status == CapabilityExecutionStatus.COMPLETED:
             ctx.executed_ok.add(tc_id)
             ctx.capabilities_executed += 1
-        if unauth_out.error_code == "E_SCOPE":
-            ctx.stop_reason = "E_SCOPE"
+        if unauth_out.error_code in {"E_SCOPE", "E_POLICY_BLOCKED"}:
+            ctx.stop_reason = unauth_out.error_code
             return True
         if triggered:
             ctx.stop_reason = triggered[0]

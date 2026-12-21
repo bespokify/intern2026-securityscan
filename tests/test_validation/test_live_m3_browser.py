@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from websecuritycheck.domain.enums import InputLocation
-from websecuritycheck.domain.models import ExecutionPolicy
+from websecuritycheck.domain.models import BrowserExecutionPolicy, ExecutionPolicy
 from websecuritycheck.validation import (
     HttpBaselineAdapter,
     InMemoryRequestMaterializer,
@@ -98,18 +98,19 @@ def _build_live_executor(origin: str) -> tuple[ValidationPlanExecutor, str]:
         auth_ref,
         ResolvedAuthContext(headers={"Authorization": f"Bearer {token}"}),
     )
+    enabled_policy = ExecutionPolicy(browser_policy=BrowserExecutionPolicy(enabled=True))
     executor = ValidationPlanExecutor(
         authorized_scope=[origin],
-        policy=ExecutionPolicy(),
+        policy=enabled_policy,
         materializer=materializer,
         http_adapter=HttpBaselineAdapter(
             authorized_scope=[origin],
-            policy=ExecutionPolicy(),
+            policy=enabled_policy,
             materializer=materializer,
         ),
         browser_adapter=PlaywrightXssAdapter(
             authorized_scope=[origin],
-            policy=ExecutionPolicy(),
+            policy=enabled_policy,
             materializer=materializer,
         ),
     )
@@ -156,19 +157,20 @@ async def test_browser_handoff_contract_offline_positive_and_negative() -> None:
         "AUTH-TEST",
         ResolvedAuthContext(headers={"Authorization": "Bearer lab-demo-token"}),
     )
+    enabled_policy = ExecutionPolicy(browser_policy=BrowserExecutionPolicy(enabled=True))
     executor = ValidationPlanExecutor(
         authorized_scope=[origin],
-        policy=ExecutionPolicy(),
+        policy=enabled_policy,
         materializer=materializer,
         http_adapter=HttpBaselineAdapter(
             authorized_scope=[origin],
-            policy=ExecutionPolicy(),
+            policy=enabled_policy,
             materializer=materializer,
             probe_fn=fake_http_probe,
         ),
         browser_adapter=PlaywrightXssAdapter(
             authorized_scope=[origin],
-            policy=ExecutionPolicy(),
+            policy=enabled_policy,
             materializer=materializer,
             verify_fn=fake_verify_xss,
         ),
