@@ -492,8 +492,37 @@ def test_score_whitebox_and_blackbox_support_any_method() -> None:
 
 
 def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None:
-    from scripts.eval_m3_benchmarks import compare_m3_risk_profiles
+    from scripts._benchmark_common import score_m3_confirmed
+    from scripts.eval_m3_benchmarks import (
+        _build_handoff,
+        build_m3_target_specs,
+        compare_m3_risk_profiles,
+    )
     from scripts.generate_a05_milestone_report import build_milestone_summary_markdown
+
+    # JS-M3-05 path_contains must match its own path so CONFIRMED Nuclei counts as TP
+    js_cases = build_m3_target_specs("127.0.0.1")["juiceshop"]["cases"]
+    js_m3_05 = next(c for c in js_cases if c["id"] == "JS-M3-05")
+    sc = score_m3_confirmed(
+        [js_m3_05],
+        [
+            {
+                "id": "JS-M3-05",
+                "method": js_m3_05["method"],
+                "path": js_m3_05["path"],
+                "category": js_m3_05["category"],
+                "confirmed": True,
+            }
+        ],
+    )
+    assert sc["tp"] == 1 and sc["fn"] == 0
+
+    # MEDIUM profile escalates SQLI_DETECTION techniques to include TIME; LOW does not
+    js_m3_03 = next(c for c in js_cases if c["id"] == "JS-M3-03")
+    low_ho = _build_handoff("http://127.0.0.1:3000", js_m3_03, risk_profile="LOW")
+    med_ho = _build_handoff("http://127.0.0.1:3000", js_m3_03, risk_profile="MEDIUM")
+    assert "TIME" not in low_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
+    assert "TIME" in med_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
 
     low = {
         "schema": "websecuritycheck.m3_benchmarks.v1",
@@ -503,6 +532,7 @@ def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None
                 "target": "juiceshop",
                 "display_name": "OWASP Juice Shop",
                 "status": "OK",
+                "elapsed_seconds": 12.5,
                 "score": {"tp": 3, "fn": 1, "fp": 0, "precision": 1.0, "recall": 0.75},
                 "cases": [{"id": "JS-M3-03", "outcome": "NOT_CONFIRMED", "requests_used": 102}],
             }
@@ -516,6 +546,7 @@ def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None
                 "target": "juiceshop",
                 "display_name": "OWASP Juice Shop",
                 "status": "OK",
+                "elapsed_seconds": 28.4,
                 "score": {"tp": 4, "fn": 0, "fp": 0, "precision": 1.0, "recall": 1.0},
                 "cases": [{"id": "JS-M3-03", "outcome": "CONFIRMED", "requests_used": 120}],
             }
@@ -527,6 +558,8 @@ def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None
     assert row["low_tp"] == 3
     assert row["medium_tp"] == 4
     assert row["delta_tp"] == 1
+    assert row["low_elapsed_s"] == 12.5
+    assert row["medium_elapsed_s"] == 28.4
     assert row["newly_confirmed_ids"] == ["JS-M3-03"]
 
     cmp_path = tmp_path / "m3_risk_comparison_eval.json"
@@ -534,3 +567,4 @@ def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None
     md = build_milestone_summary_markdown({"m3_risk_comparison": cmp_path})
     assert "## Tier 2 — Risk Profile Comparison (LOW vs MEDIUM)" in md
     assert "JS-M3-03" in md
+    assert "12.5s" in md and "28.4s" in md

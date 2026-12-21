@@ -140,7 +140,7 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
                 "",
                 "## Tier 2 — Risk Profile Comparison (LOW vs MEDIUM)",
                 "",
-                "| Target | LOW TP (Reqs) | MEDIUM TP (Reqs) | Delta TP | Delta FP "
+                "| Target | LOW TP (Time) | MEDIUM TP (Time) | Delta TP | Delta FP "
                 "| Newly Confirmed |",
                 "| :--- | :---: | :---: | :---: | :---: | :--- |",
             ]
@@ -148,10 +148,14 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
         for row in cmp_payload.get("targets", []):
             total = row.get("total_cases", 0)
             new_ids = ", ".join(row.get("newly_confirmed_ids") or []) or "-"
+            low_t = row.get("low_elapsed_s")
+            med_t = row.get("medium_elapsed_s")
+            low_meta = f"{low_t}s" if low_t is not None else f"{row.get('low_requests', 0)} reqs"
+            med_meta = f"{med_t}s" if med_t is not None else f"{row.get('medium_requests', 0)} reqs"
             lines.append(
                 f"| {row.get('display_name', row.get('target'))} | "
-                f"{row.get('low_tp', 0)}/{total} ({row.get('low_requests', 0)}) | "
-                f"{row.get('medium_tp', 0)}/{total} ({row.get('medium_requests', 0)}) | "
+                f"{row.get('low_tp', 0)}/{total} ({low_meta}) | "
+                f"{row.get('medium_tp', 0)}/{total} ({med_meta}) | "
                 f"{row.get('delta_tp', 0):+d} | {row.get('delta_fp', 0):+d} | {new_ids} |"
             )
 

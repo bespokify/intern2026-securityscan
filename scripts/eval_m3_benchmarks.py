@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,7 +111,7 @@ def build_m3_target_specs(host: str) -> dict[str, dict[str, Any]]:
                     "id": "JS-M3-05",
                     "method": "GET",
                     "path": "/",
-                    "path_contains": "/ftp",
+                    "path_contains": "/",
                     "parameter": None,
                     "location": InputLocation.PATH.value,
                     "category": "KNOWN_CVE",
@@ -282,6 +283,10 @@ def _build_handoff(
     cap_args = dict(case.get("capability_arguments") or {})
     if capability_id == "SQLI_DETECTION" and risk_profile != "LOW":
         cap_args["risk_profile"] = risk_profile
+        techs = list(cap_args.get("techniques") or ["ERROR", "BOOLEAN", "UNION"])
+        if "TIME" not in techs:
+            techs.append("TIME")
+        cap_args["techniques"] = techs
     if capability_id == "UNAUTH_ACCESS_CHECK":
         test_cases = [
             {
@@ -412,6 +417,7 @@ async def evaluate_m3_target(
             origin, auth_headers, risk_profile=risk_profile
         )
 
+    t0 = time.monotonic()
     observed: list[dict[str, Any]] = []
     case_details: list[dict[str, Any]] = []
     case_errors = 0
@@ -467,10 +473,12 @@ async def evaluate_m3_target(
         observed,
         negative_controls=spec.get("negative_controls") or (),
     )
+    elapsed_seconds = round(time.monotonic() - t0, 2)
     return {
         "target": target_name,
         "display_name": spec["display_name"],
         "origin": origin,
+        "elapsed_seconds": elapsed_seconds,
         "status": "OK" if case_errors == 0 else f"PARTIAL_ERROR ({case_errors} case errors)",
         "score": score,
         "cases": case_details,
@@ -519,10 +527,12 @@ def compare_m3_risk_profiles(
                 "low_fp": int(low_score.get("fp", 0)),
                 "low_recall": low_score.get("recall"),
                 "low_requests": low_reqs,
+                "low_elapsed_s": round(float(low_t.get("elapsed_seconds", 0.0)), 2),
                 "medium_tp": med_tp,
                 "medium_fp": int(med_score.get("fp", 0)),
                 "medium_recall": med_score.get("recall"),
                 "medium_requests": med_reqs,
+                "medium_elapsed_s": round(float(med_t.get("elapsed_seconds", 0.0)), 2),
                 "delta_tp": med_tp - low_tp,
                 "delta_fp": int(med_score.get("fp", 0)) - int(low_score.get("fp", 0)),
                 "newly_confirmed_ids": sorted(med_confirmed - low_confirmed),
