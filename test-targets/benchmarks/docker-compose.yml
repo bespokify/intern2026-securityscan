@@ -43,3 +43,19 @@ services:
     ports:
       - "0.0.0.0:9090:9090"
     restart: unless-stopped
+
+  cve-geoserver:
+    image: vulhub/geoserver:${GEOSERVER_IMAGE_TAG:-2.23.2}
+    container_name: a05-bench-cve-geoserver
+    profiles: ["cve-bench"]
+    ports:
+      - "0.0.0.0:8085:8080"
+    restart: unless-stopped
+
+  cve-django:
+    image: vulhub/django:${DJANGO_CVE_IMAGE_TAG:-4.0.3}
+    container_name: a05-bench-cve-django
+    profiles: ["cve-bench"]
+    ports:
+      - "0.0.0.0:8086:8000"
+    restart: unless-stopped

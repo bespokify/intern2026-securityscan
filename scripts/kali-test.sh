@@ -114,6 +114,27 @@ case "$cmd" in
     RUN_LIVE_M3=1 "$PYTHON_BIN" -m pytest tests/test_validation/test_live_m3_sqli.py -v -s "$@"
     ;;
 
+  m3-compare-risk)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    pg_auth="${PYGOAT_AUTH_CONFIG:-.websec/auth/pygoat-auth.yaml}"
+    dv_auth="${DVNA_AUTH_CONFIG:-.websec/auth/dvna-auth.yaml}"
+    m3_args=(--host "$host" --targets juiceshop,pygoat,dvna --compare-risk)
+    [ -f "$pg_auth" ] && m3_args+=(--auth-config "pygoat=$pg_auth")
+    [ -f "$dv_auth" ] && m3_args+=(--auth-config "dvna=$dv_auth")
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_m3_benchmarks.py" "${m3_args[@]}" "$@"
+    "$0" milestone-report
+    ;;
+
+  cve-bench)
+    cd "$REPO_ROOT"
+    host="${WEBSEC_LAB_HOST:-192.168.137.1}"
+    cb_args=(--host "$host")
+    [ "${WEBSEC_LIVE_OSV:-0}" = "1" ] && cb_args+=(--live-osv)
+    "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_cve_nuclei_benchmarks.py" "${cb_args[@]}" "$@"
+    "$0" milestone-report
+    ;;
+
   milestone-report)
     cd "$REPO_ROOT"
     "$PYTHON_BIN" "$REPO_ROOT/scripts/generate_a05_milestone_report.py" "$@"

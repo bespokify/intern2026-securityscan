@@ -155,6 +155,38 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
                 f"{row.get('delta_tp', 0):+d} | {row.get('delta_fp', 0):+d} | {new_ids} |"
             )
 
+    cve_nuc_path = report_paths.get("cve_nuclei")
+    if cve_nuc_path is not None and cve_nuc_path.is_file():
+        cn_payload = json.loads(cve_nuc_path.read_text(encoding="utf-8"))
+        sc = cn_payload.get("offline_manifest_score") or {}
+        tp = sc.get("tp", 0)
+        fn = sc.get("fn", 0)
+        lines.extend(
+            [
+                "",
+                "## Tier 2B — CVE Intelligence & Nuclei Safe-Check Benchmark",
+                "",
+                "| Suite | TP/Expected | FP | Precision | Recall |",
+                "| :--- | :---: | :---: | :---: | :---: |",
+                f"| Offline Manifest CVE Fixtures | {tp}/{tp + fn} | {sc.get('fp', 0)} | "
+                f"{_fmt_pct(sc.get('precision'))} | {_fmt_pct(sc.get('recall'))} |",
+            ]
+        )
+        live_nuc = cn_payload.get("live_nuclei") or []
+        if live_nuc:
+            lines.extend(
+                [
+                    "",
+                    "| Nuclei Check ID | Status | Matched | Expected |",
+                    "| :--- | :---: | :---: | :---: |",
+                ]
+            )
+            for nr in live_nuc:
+                lines.append(
+                    f"| `{nr.get('id')}` | {nr.get('status')} | "
+                    f"{nr.get('matched', '-')} | {nr.get('expected', '-')} |"
+                )
+
     tier3_path = report_paths.get("tier3_clean_repos")
     if tier3_path is not None and tier3_path.is_file():
         t3_payload = json.loads(tier3_path.read_text(encoding="utf-8"))
@@ -214,6 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "dvna": reports_dir / "dvna_a05_eval.json",
         "m3_benchmarks": reports_dir / "m3_benchmarks_eval.json",
         "m3_risk_comparison": reports_dir / "m3_risk_comparison_eval.json",
+        "cve_nuclei": reports_dir / "cve_nuclei_eval.json",
         "tier3_clean_repos": reports_dir / "tier3_clean_repos_eval.json",
     }
     markdown = build_milestone_summary_markdown(report_paths)

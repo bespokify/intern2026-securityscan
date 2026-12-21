@@ -510,7 +510,6 @@ def compare_m3_risk_profiles(
         low_tp = int(low_score.get("tp", 0))
         low_fn = int(low_score.get("fn", 0))
         med_tp = int(med_score.get("tp", 0))
-        med_fn = int(med_score.get("fn", 0))
         compared.append(
             {
                 "target": name,
