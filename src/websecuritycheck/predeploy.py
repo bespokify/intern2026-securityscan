@@ -44,7 +44,14 @@ from .triage.models import CanaryRunResult
 from .validation.models import PlanExecutionResult, ValidationOutcome
 
 _SAFE_ARTIFACT_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_TLS_ERROR_MARKERS = ("sslerror", "ssl:", "tls", "certificate_verify_failed", "certificate verify")
+_TLS_ERROR_MARKERS = (
+    "sslerror",
+    "sslcertverificationerror",
+    "ssl:",
+    "tls",
+    "certificate_verify_failed",
+    "certificate verify",
+)
 
 
 def _compute_scope_signature_hash(authorized_scope: Sequence[str], approved_by: str) -> str:
