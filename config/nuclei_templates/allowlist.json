@@ -21,7 +21,7 @@
     "tpl-exposed-public-ftp-listing": {
       "template_id": "exposed-public-ftp-listing",
       "file": "exposed-public-ftp-listing.yaml",
-      "sha256": "ef0b8e27f9b73f3cf8a3b5ebcbd2d097db33443ae4431323aa0b1f747374c8eb",
+      "sha256": "3b7b5cb1e1b3d0754748ae4d946f54e4a06873a3f44d769f9897075da828012a",
       "cve_ids": [],
       "tags": ["safe", "http", "exposure", "misconfig"],
       "description": "Non-destructive GET check detecting an unauthenticated exposed /ftp directory listing."

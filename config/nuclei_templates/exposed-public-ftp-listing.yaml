@@ -12,7 +12,7 @@ http:
     path:
       - "{{BaseURL}}/ftp"
     headers:
-      Accept: "application/json, text/html"
+      Accept: "text/html"
 
     matchers-condition: and
     matchers:
