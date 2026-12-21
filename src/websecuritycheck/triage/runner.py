@@ -113,8 +113,9 @@ class CanaryHttpResponse:
         self.status_code = status_code
         self.headers = headers
         self.body_text = body_text
-        self.body_length = len(body_text.encode("utf-8", errors="replace"))
-        self.body_sha256 = hashlib.sha256(body_text.encode("utf-8", errors="replace")).hexdigest()
+        encoded_body = body_text.encode("utf-8", errors="replace")
+        self.body_length = len(encoded_body)
+        self.body_sha256 = hashlib.sha256(encoded_body).hexdigest()
         self.evidence = evidence
 
 
@@ -215,6 +216,7 @@ class CanaryProbeClient:
         self._input_sent = 0
         self._consecutive_auth_failures = 0
         self._evd_seq = 0
+        self._baseline_bodies: dict[tuple[str, str, str], str] = {}
 
     @property
     def total_requests_sent(self) -> int:
@@ -230,6 +232,19 @@ class CanaryProbeClient:
 
     def reset_input_budget(self) -> None:
         self._input_sent = 0
+        self._baseline_bodies.clear()
+
+    def record_baseline_body(self, baseline: CanaryBaseline, body_text: str) -> None:
+        """Store bounded in-memory baseline match text outside serialized models."""
+        if len(self._baseline_bodies) >= 16:
+            self._baseline_bodies.clear()
+        key = (baseline.method, baseline.url, baseline.body_sha256)
+        self._baseline_bodies[key] = body_text[:MAX_CANARY_RESPONSE_BYTES]
+
+    def get_baseline_body(self, baseline: CanaryBaseline) -> str:
+        """Return bounded in-memory baseline match text, falling back to body_excerpt."""
+        key = (baseline.method, baseline.url, baseline.body_sha256)
+        return self._baseline_bodies.get(key, baseline.body_excerpt)
 
     async def send_probe(
         self,
@@ -422,7 +437,7 @@ async def _capture_baseline(
         kwargs["json_body"] = {candidate.parameter_name: "wsc_baseline_1"}
 
     resp = await client.send_probe(method=method, url=base_url, **kwargs)
-    return CanaryBaseline(
+    baseline = CanaryBaseline(
         url=resp.evidence.url,
         method=resp.method,
         status_code=resp.status_code,
@@ -432,6 +447,8 @@ async def _capture_baseline(
         headers=resp.evidence.response_headers,
         body_excerpt=resp.evidence.body_excerpt,
     )
+    client.record_baseline_body(baseline, resp.body_text)
+    return baseline
 
 
 async def run_blackbox_canary_triage(

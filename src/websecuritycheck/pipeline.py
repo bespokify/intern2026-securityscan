@@ -487,44 +487,44 @@ async def run_pipeline(
 def build_default_recon_steps(url: str, *, specialized_tool: str) -> list[ReconStep]:
     """Build the standard recon steps: probe the origin, then one deep tool.
 
-    Mirrors the live harness: `probe_http` first (required), then the one
-    specialized tool for the target shape. For `parse_api_spec` the spec URL
-    is not known ahead of time, so each candidate path is an optional step and
-    the 404s are skipped. Reaches for the Layer 6 tool package lazily so this
-    module imports without it.
+    Delegates to `build_multi_source_recon_steps` so tool wiring lives in one
+    place. Reaches for the Layer 6 tool package lazily so this module imports
+    without it.
     """
-    from mcp_servers.websec_tools import probes
-    from mcp_servers.websec_tools.recon import browser, openapi, zap
-
-    steps: list[ReconStep] = [
-        ReconStep("probe_http", "HTTPProbeResult", url, lambda: probes.probe_http(url)),
-    ]
     if specialized_tool == "crawl_web":
-        steps.append(ReconStep("crawl_web", "ZAP_CRAWL", url, lambda: zap.crawl_web(url)))
-    elif specialized_tool == "explore_browser":
-        steps.append(
-            ReconStep(
-                "explore_browser",
-                "BROWSER_FLOW",
-                url,
-                lambda: browser.explore_browser(url, actions=[]),
-            )
+        steps = build_multi_source_recon_steps(
+            url,
+            profile=ReconProfile.API,
+            include_whatweb=False,
+            include_openapi=False,
+            include_browser=False,
+            include_zap_crawl=True,
         )
-    elif specialized_tool == "parse_api_spec":
-        for suffix in OPENAPI_PATHS:
-            candidate = url.rstrip("/") + suffix
-            steps.append(
-                ReconStep(
-                    "parse_api_spec",
-                    "OPENAPI_SPEC",
-                    candidate,
-                    lambda c=candidate: openapi.parse_api_spec(c),
-                    optional=True,
-                )
-            )
-    else:
-        raise ValueError(f"unknown specialized tool: {specialized_tool!r}")
-    return steps
+        return [
+            ReconStep(s.tool_id, s.result_type, s.target, s.call, optional=False)
+            if s.tool_id == "crawl_web"
+            else s
+            for s in steps
+        ]
+    if specialized_tool == "explore_browser":
+        return build_multi_source_recon_steps(
+            url,
+            profile=ReconProfile.SPA,
+            include_whatweb=False,
+            include_openapi=False,
+            include_browser=True,
+            include_zap_crawl=False,
+        )
+    if specialized_tool == "parse_api_spec":
+        return build_multi_source_recon_steps(
+            url,
+            profile=ReconProfile.API,
+            include_whatweb=False,
+            include_openapi=True,
+            include_browser=False,
+            include_zap_crawl=False,
+        )
+    raise ValueError(f"unknown specialized tool: {specialized_tool!r}")
 
 
 _PROFILE_DEFAULTS: dict[ReconProfile, tuple[bool, bool, bool]] = {
@@ -688,13 +688,13 @@ def build_multi_source_recon_steps(
     return steps
 
 
-def _extract_json_dot_path(payload: Any, path: str) -> str | None:
-    current: Any = payload
-    for segment in path.split("."):
-        if not segment or not isinstance(current, Mapping):
-            return None
-        current = current.get(segment)
-    return str(current) if isinstance(current, (str, int, float)) and str(current).strip() else None
+def _parse_cookie_header(cookie_header: str) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    for part in cookie_header.split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name.strip():
+            cookies[name.strip()] = value
+    return cookies
 
 
 async def bootstrap_recon_auth(
@@ -709,45 +709,74 @@ async def bootstrap_recon_auth(
     timeout_seconds: float = 15.0,
     transport: Any = None,
 ) -> ReconAuthConfig:
-    """Authenticate against an in-scope login endpoint and return in-memory ReconAuthConfig."""
-    import httpx
+    """Authenticate against an in-scope login endpoint via AuthSessionManager."""
+    import json
 
-    from .policy.scope_guard import in_scope, normalize_scope
+    from .recon.auth_bootstrap import (
+        MAX_AUTH_RESPONSE_BYTES,
+        AuthBootstrapConfig,
+        AuthBootstrapError,
+        AuthSessionManager,
+        _extract_json_path,
+        _read_bounded_bytes,
+        _validate_header_pair,
+    )
 
-    scope_entries = normalize_scope(list(authorized_scope))
-    if not in_scope(login_url, scope_entries).allowed:
-        raise ValueError(f"login_url {login_url!r} is outside authorized_scope")
+    if json_body is None and form_body is None:
+        raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
 
-    client_kwargs: dict[str, Any] = {
-        "timeout": timeout_seconds,
-        "follow_redirects": False,
-    }
-    if transport is not None:
-        client_kwargs["transport"] = transport
+    use_json = json_body is not None
+    cfg = AuthBootstrapConfig(
+        mode="json_api" if use_json else "html_form",
+        login_url=login_url,
+        payload=dict(json_body) if json_body is not None else {},
+        form_fields=dict(form_body) if form_body is not None else {},
+        token_path=token_json_path or "token",
+        header_name=token_header_name,
+        header_prefix=token_prefix,
+        timeout_seconds=timeout_seconds,
+    )
 
-    async with httpx.AsyncClient(**client_kwargs) as client:
-        if json_body is not None:
-            resp = await client.post(login_url, json=dict(json_body))
-        elif form_body is not None:
-            resp = await client.post(login_url, data=dict(form_body))
-        else:
-            raise ValueError("bootstrap_recon_auth requires either json_body or form_body")
+    try:
+        mgr = AuthSessionManager(
+            cfg,
+            target_url=login_url,
+            authorized_scope=authorized_scope,
+            transport=transport,
+        )
+        if (use_json and token_json_path) or (not use_json and not token_json_path):
+            result = await mgr.bootstrap()
+            headers = dict(result.headers)
+            cookie_hdr = headers.pop("Cookie", "")
+            cookies = _parse_cookie_header(cookie_hdr) if cookie_hdr else {}
+            return ReconAuthConfig(headers=headers, cookies=cookies)
 
-    if resp.status_code >= 400:
-        raise ValueError(f"login endpoint rejected credentials (HTTP {resp.status_code})")
+        resolved_url = mgr._resolve_in_scope_url(login_url)
+        post_kwargs: dict[str, Any] = (
+            {"json": dict(json_body)} if json_body is not None else {"data": dict(form_body or {})}
+        )
+        async with (
+            mgr._build_client() as client,
+            client.stream("POST", resolved_url, **post_kwargs) as resp,
+        ):
+            status_code = resp.status_code
+            raw_body = await _read_bounded_bytes(resp, MAX_AUTH_RESPONSE_BYTES)
+            cookies = dict(resp.cookies.items())
+        if status_code >= 400:
+            raise ValueError(f"login endpoint rejected credentials (HTTP {status_code})")
 
-    headers: dict[str, str] = {}
-    cookies: dict[str, str] = dict(resp.cookies.items())
-
-    if token_json_path:
-        try:
-            body_json = resp.json()
-        except Exception as exc:
-            msg = f"login response was not valid JSON (status {resp.status_code})"
-            raise ValueError(msg) from exc
-        token = _extract_json_dot_path(body_json, token_json_path)
-        if not token:
-            raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
-        headers[token_header_name] = f"{token_prefix}{token}"
-
-    return ReconAuthConfig(headers=headers, cookies=cookies)
+        headers = {}
+        if token_json_path:
+            try:
+                body_json = json.loads(raw_body.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                msg = f"login response was not valid JSON (status {status_code})"
+                raise ValueError(msg) from exc
+            token = _extract_json_path(body_json, token_json_path)
+            if not token:
+                raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
+            h_name, h_val = _validate_header_pair(token_header_name, f"{token_prefix}{token}")
+            headers[h_name] = h_val
+        return ReconAuthConfig(headers=headers, cookies=cookies)
+    except AuthBootstrapError as exc:
+        raise ValueError(str(exc)) from exc

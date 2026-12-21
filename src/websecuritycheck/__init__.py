@@ -23,7 +23,6 @@ this package is internal and may change without notice.
 #: yet when the chain asks for it.
 __version__ = "0.1.0"
 
-from .checker import SecurityChecker
 from .memory import SQLiteTargetStore, TargetStore
 from .results.models import (
     CheckResult,
@@ -48,12 +47,17 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    """Lazy export of the injection vertical.
+    """Lazy exports for heavy/optional-dependency entry points.
 
-    ``InjectionScanner`` pulls in the full M1->M3 pipeline (and heavy optional
-    deps: strands, tree-sitter, opengrep adapters). Importing the package for
-    the passive checks must not pay that cost, so it is resolved on first use.
+    ``SecurityChecker`` and ``InjectionScanner`` pull in optional runtime
+    dependencies (such as ``strands``). Resolving them on first access keeps
+    lightweight imports (e.g. ``websecuritycheck.results.predeploy``) free of
+    those dependencies.
     """
+    if name == "SecurityChecker":
+        from .checker import SecurityChecker
+
+        return SecurityChecker
     if name == "InjectionScanner":
         from .vertical import InjectionScanner
 

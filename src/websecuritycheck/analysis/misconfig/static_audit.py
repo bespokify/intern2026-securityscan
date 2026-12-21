@@ -14,6 +14,8 @@ from websecuritycheck.analysis.ast_taint.js_ts_ast_utils import (
     _js_parse,
     _js_text,
     _js_unwrap_parens,
+    iter_ts_nodes,
+    ts_string_literal,
 )
 from websecuritycheck.analysis.repo_fs import (
     IGNORED_DIRS,
@@ -322,35 +324,6 @@ def _audit_python_file(
     return findings, seq
 
 
-def _walk_ts_nodes(root: Any) -> list[Any]:
-    nodes: list[Any] = []
-    stack = [root]
-    while stack:
-        curr = stack.pop()
-        nodes.append(curr)
-        stack.extend(reversed(curr.named_children))
-    return nodes
-
-
-def _js_static_string_value(node: Any, content_bytes: bytes) -> str | None:
-    """Return string content if node is a pure static string/template literal (no ${...})."""
-    unwrapped = _js_unwrap_parens(node)
-    if unwrapped is None:
-        return None
-    if unwrapped.type == "string":
-        raw = _js_text(unwrapped, content_bytes)
-        if len(raw) >= 2 and raw[0] in {"'", '"'} and raw[-1] == raw[0]:
-            return raw[1:-1]
-        return None
-    if unwrapped.type == "template_string":
-        if any(ch.type == "template_substitution" for ch in unwrapped.named_children):
-            return None
-        raw = _js_text(unwrapped, content_bytes)
-        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
-            return raw[1:-1]
-    return None
-
-
 def _js_root_identifier(node: Any, content_bytes: bytes) -> str:
     curr = _js_unwrap_parens(node)
     while curr is not None:
@@ -366,7 +339,7 @@ def _js_root_identifier(node: Any, content_bytes: bytes) -> str:
 
 
 def _js_has_err_stack_expr(node: Any, content_bytes: bytes) -> bool:
-    for sub in _walk_ts_nodes(node):
+    for sub in iter_ts_nodes(node):
         if sub.type == "member_expression":
             obj = sub.child_by_field_name("object")
             prop = sub.child_by_field_name("property")
@@ -478,7 +451,7 @@ def _audit_js_file(
         return ""
 
     seen_cookie_lines: set[int] = set()
-    for node in _walk_ts_nodes(tree.root_node):
+    for node in iter_ts_nodes(tree.root_node):
         if node.type != "call_expression":
             continue
         fn = node.child_by_field_name("function")
@@ -528,14 +501,14 @@ def _audit_js_file(
                 secret_node: Any = arg2
                 is_fallback = False
 
-                pure_val = _js_static_string_value(arg2, content_bytes)
+                pure_val = ts_string_literal(arg2, content_bytes)
                 if pure_val is not None and len(pure_val) >= 6:
                     raw_secret = pure_val
                 elif arg2 is not None and arg2.type == "binary_expression":
                     op = arg2.child_by_field_name("operator")
                     right = arg2.child_by_field_name("right")
                     if op is not None and _js_text(op, content_bytes) in {"||", "??"}:
-                        fb_val = _js_static_string_value(right, content_bytes)
+                        fb_val = ts_string_literal(right, content_bytes)
                         if fb_val is not None and len(fb_val) >= 4:
                             raw_secret = fb_val
                             secret_node = right

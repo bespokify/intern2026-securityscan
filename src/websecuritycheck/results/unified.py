@@ -15,6 +15,12 @@ from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
 from websecuritycheck.policy.redaction import redact_text, redact_url
+from websecuritycheck.results.taxonomy import (
+    CATEGORY_ALIASES,
+    CATEGORY_TAXONOMY,
+    lookup_category_taxonomy,
+    normalize_category,
+)
 
 if TYPE_CHECKING:
     from websecuritycheck.results.predeploy import (
@@ -41,96 +47,51 @@ CONFIDENCE_RANK: dict[str, int] = {
     "LOW": 3,
 }
 
+_A05_CATEGORIES: tuple[str, ...] = (
+    "SQL_INJECTION",
+    "XSS",
+    "OS_COMMAND_INJECTION",
+    "CODE_INJECTION",
+    "CRLF_INJECTION",
+    "SSTI",
+    "NOSQL_INJECTION",
+    "LDAP_XPATH_ORM_INJECTION",
+)
+_MISCONFIG_CATEGORIES: tuple[str, ...] = (
+    "DEBUG_MODE_ENABLED",
+    "JWT_WEAK_CONFIG",
+    "JWT_HARDCODED_SECRET",
+    "STACKTRACE_EXPOSED",
+    "EXPRESS_STACKTRACE_LEAK",
+    "VERBOSE_ERROR",
+    "INSECURE_SESSION_COOKIE",
+    "CORS_WILDCARD_CREDENTIALS",
+    "CORS_CREDENTIAL_REFLECTION",
+    "CORS_MISCONFIGURATION",
+    "EXPOSED_ENV_FILE",
+    "EXPOSED_GIT_DIR",
+    "EXPOSED_GIT_HEAD",
+    "EXPOSED_API_DOCS",
+    "GRAPHQL_INTROSPECTION_ENABLED",
+)
+
 _A05_CWE_MAP: dict[str, str] = {
-    "SQL_INJECTION": "CWE-89",
-    "SQLI": "CWE-89",
-    "XSS": "CWE-79",
-    "REFLECTED_XSS": "CWE-79",
-    "DOM_XSS": "CWE-79",
-    "OS_COMMAND_INJECTION": "CWE-78",
-    "COMMAND_INJECTION": "CWE-78",
-    "CMDI": "CWE-78",
-    "CODE_INJECTION": "CWE-94",
-    "CRLF_INJECTION": "CWE-93",
-    "SSTI": "CWE-1336",
-    "NOSQL_INJECTION": "CWE-943",
-    "NOSQLI": "CWE-943",
+    **{cat: CATEGORY_TAXONOMY[cat].cwe_id for cat in _A05_CATEGORIES},
+    **{alias: CATEGORY_TAXONOMY[target].cwe_id for alias, target in CATEGORY_ALIASES.items()},
 }
 
 _A05_REMEDIATION_MAP: dict[str, str] = {
-    "SQL_INJECTION": (
-        "Use parameterized queries / prepared statements instead of string concatenation."
-    ),
-    "XSS": (
-        "Apply context-aware output encoding and avoid injecting untrusted input into HTML/DOM."
-    ),
-    "OS_COMMAND_INJECTION": (
-        "Avoid invoking a shell with user input; use argv arrays "
-        "(e.g. subprocess.run([...], shell=False))."
-    ),
-    "CODE_INJECTION": (
-        "Never pass untrusted input to eval/exec/Function; use safe parsers or allowlists."
-    ),
-    "CRLF_INJECTION": (
-        "Strip CR (\\r) and LF (\\n) characters before setting HTTP response headers."
-    ),
-    "SSTI": (
-        "Pass user input as template context variables rather than rendering it as a template."
-    ),
-    "NOSQL_INJECTION": (
-        "Validate and cast input types (e.g. str) and reject MongoDB operator keys ($ne, $gt)."
-    ),
+    cat: CATEGORY_TAXONOMY[cat].remediation for cat in _A05_CATEGORIES
 }
 
 _MISCONFIG_CWE_MAP: dict[str, str] = {
-    "DEBUG_MODE_ENABLED": "CWE-489",
-    "JWT_WEAK_CONFIG": "CWE-347",
-    "JWT_HARDCODED_SECRET": "CWE-347",
-    "STACKTRACE_EXPOSED": "CWE-209",
-    "EXPRESS_STACKTRACE_LEAK": "CWE-209",
-    "VERBOSE_ERROR": "CWE-209",
-    "INSECURE_SESSION_COOKIE": "CWE-614",
-    "CORS_WILDCARD_CREDENTIALS": "CWE-942",
-    "CORS_CREDENTIAL_REFLECTION": "CWE-942",
-    "CORS_MISCONFIGURATION": "CWE-942",
-    "EXPOSED_ENV_FILE": "CWE-538",
-    "EXPOSED_GIT_DIR": "CWE-538",
-    "EXPOSED_GIT_HEAD": "CWE-538",
-    "EXPOSED_API_DOCS": "CWE-538",
-    "GRAPHQL_INTROSPECTION_ENABLED": "CWE-538",
+    cat: CATEGORY_TAXONOMY[cat].cwe_id for cat in _MISCONFIG_CATEGORIES
 }
 
 _MISCONFIG_REMEDIATION_MAP: dict[str, str] = {
-    "DEBUG_MODE_ENABLED": (
-        "Disable debug mode in production and default DEBUG env flags to False."
-    ),
-    "JWT_WEAK_CONFIG": (
-        "Enforce signature verification with an explicit strong algorithm (HS256/RS256) "
-        "and an env-loaded secret."
-    ),
-    "JWT_HARDCODED_SECRET": "Move JWT signing secrets to environment variables / secret manager.",
-    "STACKTRACE_EXPOSED": (
-        "Return generic error responses to clients and log stack traces server-side only."
-    ),
-    "EXPRESS_STACKTRACE_LEAK": (
-        "Return generic error responses to clients and log stack traces server-side only."
-    ),
-    "INSECURE_SESSION_COOKIE": (
-        "Set HttpOnly=True, Secure=True, and SameSite=Lax/Strict on session cookies."
-    ),
-    "CORS_WILDCARD_CREDENTIALS": (
-        "Restrict Access-Control-Allow-Origin to an explicit allowlist when credentials are on."
-    ),
-    "CORS_CREDENTIAL_REFLECTION": (
-        "Restrict Access-Control-Allow-Origin to an explicit allowlist when credentials are on."
-    ),
-    "EXPOSED_ENV_FILE": (
-        "Block access to dotfiles (/.env*) in web server config and rotate exposed credentials."
-    ),
-    "EXPOSED_GIT_DIR": "Deny HTTP access to /.git/ in reverse proxy / web server configuration.",
-    "EXPOSED_GIT_HEAD": "Deny HTTP access to /.git/ in reverse proxy / web server configuration.",
-    "EXPOSED_API_DOCS": "Disable or protect Swagger/OpenAPI documentation endpoints in production.",
-    "GRAPHQL_INTROSPECTION_ENABLED": "Disable GraphQL introspection in production environments.",
+    cat: CATEGORY_TAXONOMY[cat].remediation
+    for cat in _MISCONFIG_CATEGORIES
+    if cat not in {"VERBOSE_ERROR", "CORS_MISCONFIGURATION"}
 }
 
 _SENSITIVE_AUTH_PATH_TOKENS: tuple[str, ...] = (
@@ -190,19 +151,6 @@ def normalize_endpoint_parts(endpoint: str | None) -> tuple[str, str]:
         path = target.split("?", 1)[0]
     path = "/" + path.strip("/") if path.strip("/") else "/"
     return (method, path.casefold())
-
-
-def normalize_category(category: str | None) -> str:
-    raw = (category or "UNKNOWN").strip().upper().replace("-", "_").replace(" ", "_")
-    aliases = {
-        "SQLI": "SQL_INJECTION",
-        "REFLECTED_XSS": "XSS",
-        "DOM_XSS": "XSS",
-        "COMMAND_INJECTION": "OS_COMMAND_INJECTION",
-        "CMDI": "OS_COMMAND_INJECTION",
-        "NOSQLI": "NOSQL_INJECTION",
-    }
-    return aliases.get(raw, raw)
 
 
 def compute_finding_id(
@@ -316,27 +264,24 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     cat = normalize_category(item.category)
     is_unauth = item.source.upper() == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
     if is_unauth:
+        tax = CATEGORY_TAXONOMY["BROKEN_ACCESS_CONTROL"]
         source_layer = "AUTH_M3_UNAUTH"
-        owasp = "OWASP A01:2025 Broken Access Control"
-        cwe = "CWE-306"
-        remediation = (
-            "Enforce authentication middleware/dependencies on this endpoint and deny "
-            "unauthenticated or invalid-token requests with HTTP 401/403."
-        )
+        owasp = tax.owasp_category
+        cwe = tax.cwe_id
+        remediation = tax.remediation
         rule_id = "UNAUTH_ACCESS_CHECK"
     else:
+        tax = lookup_category_taxonomy(cat)
         source_layer = "M3_CONFIRMED"
         owasp = "OWASP A05:2025 Injection"
         explicit_cwe = (item.cwe or "").strip().upper()
         if _VALID_CWE_RE.fullmatch(explicit_cwe) and explicit_cwe != "CWE-74":
             cwe = explicit_cwe
+        elif cat in CATEGORY_TAXONOMY:
+            cwe = tax.cwe_id
         else:
-            cwe = _A05_CWE_MAP.get(
-                cat, explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else "CWE-74"
-            )
-        remediation = _A05_REMEDIATION_MAP.get(
-            cat, "Validate, sanitize, and parameterize all untrusted inputs before reaching sinks."
-        )
+            cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
+        remediation = tax.remediation
         rule_id = cat
 
     method, norm_path = normalize_endpoint_parts(item.endpoint)
@@ -388,7 +333,8 @@ def map_potential_to_unified(item: PotentialFinding) -> UnifiedFinding:
         layer = src_upper or "POTENTIAL"
         conf = normalize_confidence(item.confidence, default="LOW")
 
-    cwe = _A05_CWE_MAP.get(cat, "CWE-74")
+    tax = lookup_category_taxonomy(cat)
+    cwe = tax.cwe_id
     method, norm_path = normalize_endpoint_parts(item.endpoint)
     loc_key = f"{method}:{norm_path}" if norm_path else (item.file_path or item.endpoint)
     safe_ep = redact_endpoint(item.endpoint)

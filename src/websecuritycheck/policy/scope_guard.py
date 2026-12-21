@@ -28,12 +28,13 @@ import ipaddress
 import posixpath
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from strands.hooks import BeforeToolCallEvent, HookRegistry
-
 from ..results.models import ErrorInfo
+
+if TYPE_CHECKING:
+    from strands.hooks import BeforeToolCallEvent, HookRegistry
 
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 
@@ -446,6 +447,8 @@ class ScopeGuard:
         self.exempt = frozenset(self.exempt)
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        from strands.hooks import BeforeToolCallEvent
+
         registry.add_callback(BeforeToolCallEvent, self.before_tool_call, order=SCOPE_GUARD_ORDER)
 
     def before_tool_call(self, event: BeforeToolCallEvent) -> None:
