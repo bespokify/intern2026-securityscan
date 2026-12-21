@@ -29,3 +29,15 @@ def test_cve_nuclei_suite_offline_manifest_and_milestone_markdown(tmp_path: Path
     md = build_milestone_summary_markdown({"cve_nuclei": out_path})
     assert "## Tier 2B — CVE Intelligence & Nuclei Safe-Check Benchmark" in md
     assert "8/8" in md
+
+
+def test_credential_submission_endpoint_segment_boundaries() -> None:
+    from websecuritycheck.triage.runner import _is_credential_submission_endpoint
+
+    assert _is_credential_submission_endpoint("http://lab.local/rest/user/login") is True
+    assert _is_credential_submission_endpoint("http://lab.local/login/") is True
+    assert _is_credential_submission_endpoint("http://lab.local/token") is True
+    assert _is_credential_submission_endpoint("http://lab.local/api/oauth/token") is True
+    assert _is_credential_submission_endpoint("http://lab.local/login-history") is False
+    assert _is_credential_submission_endpoint("http://lab.local/api/login-sessions") is False
+    assert _is_credential_submission_endpoint("http://lab.local/oauth/token/revoke") is False

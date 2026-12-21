@@ -141,7 +141,7 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
                 "## Tier 2 — Risk Profile Comparison (LOW vs MEDIUM)",
                 "",
                 "| Target | LOW TP (Time) | MEDIUM TP (Time) | Delta TP | Delta FP "
-                "| Newly Confirmed |",
+                "| Changed (New / Lost) |",
                 "| :--- | :---: | :---: | :---: | :---: | :--- |",
             ]
         )

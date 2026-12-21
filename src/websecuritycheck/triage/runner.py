@@ -29,20 +29,24 @@ from .models import (
 
 _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
-_PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
-_AUTH_HEADER_NAMES = frozenset({"authorization", "cookie", "x-api-key", "x-auth-token"})
-_CREDENTIAL_ENDPOINT_TOKENS = ("/login", "/signin", "/sign-in", "/authenticate", "/oauth/token")
-
-
-def _has_configured_auth_credentials(headers: Mapping[str, str]) -> bool:
-    """Return True when session or API credentials are present in headers."""
-    return any(k.casefold() in _AUTH_HEADER_NAMES and str(v).strip() for k, v in headers.items())
+_PRG_BLOCKED_PATH_TOKENS = (
+    "/login",
+    "/signin",
+    "/sign-in",
+    "/authenticate",
+    "/oauth/token",
+    "/logout",
+    "/signout",
+)
+_CREDENTIAL_ENDPOINT_SUFFIXES = ("/login", "/signin", "/sign-in", "/authenticate", "/oauth/token")
 
 
 def _is_credential_submission_endpoint(url: str) -> bool:
     """Return True for login/token endpoints where HTTP 401 signals invalid credentials."""
     path_low = urlsplit(url).path.casefold().rstrip("/")
-    return path_low == "/token" or any(tok in path_low for tok in _CREDENTIAL_ENDPOINT_TOKENS)
+    return path_low == "/token" or any(
+        path_low.endswith(suffix) for suffix in _CREDENTIAL_ENDPOINT_SUFFIXES
+    )
 
 
 class CanaryBudgetExhaustedError(RuntimeError):

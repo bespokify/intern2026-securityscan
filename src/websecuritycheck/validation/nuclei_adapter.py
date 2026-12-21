@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -37,14 +38,17 @@ from .verifier import verify_cve_safe_check_proofs
 L6CheckCveFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
-_SHA256_HEX_RE = __import__("re").compile(r"^[a-f0-9]{64}$")
+_SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _verify_allowlist_sha256(template_paths: Sequence[Path], allowlist_root: Path | None) -> bool:
     """Fail-closed normalized-LF SHA-256 verification against allowlist.json."""
     if allowlist_root is None:
         return False
-    root_resolved = allowlist_root.resolve()
+    try:
+        root_resolved = allowlist_root.resolve()
+    except OSError:
+        return False
     index_file = root_resolved / "allowlist.json"
     if not index_file.is_file():
         return False

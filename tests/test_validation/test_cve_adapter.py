@@ -322,6 +322,7 @@ async def test_nuclei_adapter_rejects_tampered_sha256_and_resolves_cve_refs(tmp_
 
 def test_curated_nuclei_templates_sha256_and_re2_compat():
     import hashlib
+    import re
 
     root = Path("config/nuclei_templates")
     allowlist = json.loads((root / "allowlist.json").read_text(encoding="utf-8"))
@@ -337,3 +338,6 @@ def test_curated_nuclei_templates_sha256_and_re2_compat():
             assert forbidden not in text, (
                 f"Template {ref} uses non-RE2 Perl lookaround {forbidden!r}"
             )
+        assert not re.search(r"(?m)^\s*redirects\s*:\s*true\b", text), (
+            f"Template {ref} uses cross-host redirects: true instead of host-redirects: true"
+        )

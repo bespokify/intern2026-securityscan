@@ -39,6 +39,7 @@ from websecuritycheck.domain import (  # noqa: E402
 from websecuritycheck.domain.analysis_models import Module2AnalysisRequest  # noqa: E402
 from websecuritycheck.domain.models import ExecutionPolicy  # noqa: E402
 from websecuritycheck.validation import (  # noqa: E402
+    CapabilityExecutionStatus,
     CveSafeCheckCapabilityInput,
     DetectionStatus,
     InMemoryRequestMaterializer,
@@ -157,15 +158,24 @@ async def evaluate_cve_nuclei_suite(
                     timeout_seconds=30,
                 )
             )
+            expected_match = bool(item.get("expect_match"))
             matched_flag = out.detection_status == DetectionStatus.CONFIRMED
-            passed = out.error_code is None and (matched_flag == bool(item.get("expect_match")))
+            expected_status = (
+                DetectionStatus.CONFIRMED if expected_match else DetectionStatus.NOT_DETECTED
+            )
+            passed = (
+                out.execution_status == CapabilityExecutionStatus.COMPLETED
+                and out.error_code is None
+                and out.detection_status == expected_status
+            )
             nuclei_results.append(
                 {
                     "id": item["id"],
                     "status": "PASS" if passed else "FAIL",
+                    "execution_status": out.execution_status.value,
                     "detection_status": out.detection_status.value,
                     "matched": matched_flag,
-                    "expected": bool(item.get("expect_match")),
+                    "expected": expected_match,
                     "error_code": out.error_code,
                 }
             )
@@ -191,6 +201,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--host", default=os.getenv("WEBSEC_LAB_HOST", "192.168.137.1"))
     parser.add_argument("--live-osv", action="store_true")
     parser.add_argument("--live-nuclei", action="store_true")
+    parser.add_argument(
+        "--allow-unreachable",
+        action="store_true",
+        help="Do not fail exit code when a live Nuclei benchmark container is unreachable.",
+    )
     parser.add_argument("--output", type=Path, default=DEFAULT_REPORT_PATH)
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -208,7 +223,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"CVE manifest suite: TP={sc['tp']}/{sc['tp'] + sc['fn']} FP={sc['fp']} "
         f"Recall={sc['recall']} -> {args.output}"
     )
-    has_nuclei_fail = any(r.get("status") == "FAIL" for r in report.get("live_nuclei", ()))
+    failing_statuses = {"FAIL"} if args.allow_unreachable else {"FAIL", "UNREACHABLE"}
+    has_nuclei_fail = any(
+        r.get("status") in failing_statuses for r in report.get("live_nuclei", ())
+    )
     return 0 if (sc["fp"] == 0 and sc["fn"] == 0 and not has_nuclei_fail) else 1
 
 
