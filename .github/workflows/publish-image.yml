@@ -67,5 +67,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test the pushed image (CLI boots)
-        run: docker run --rm "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}" --help
+      - name: Smoke test the pushed image (CLI boots & doctor passes)
+        run: |
+          docker run --rm "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}" --help
+          docker run --rm "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}" doctor --strict

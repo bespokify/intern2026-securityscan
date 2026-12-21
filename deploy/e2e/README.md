@@ -15,15 +15,42 @@ This is the "reproducible runtime" layer from
 
 ## Tool versions (a contract, not a convenience)
 
-| Tool | Version | Why pinned |
+| Tool | Version | Purpose |
 |---|---|---|
 | opengrep | 2.1.0 | M2 static taint |
-| dalfox | **2.13.1** | adapter targets the dalfox **v2** CLI; v3 renamed flags and breaks it |
-| sqlmap | **1.10.12** | M3 SQLi, pinned to a release tag |
-| chromium | playwright-bundled | PDF render |
+| sqlmap | **1.10.12** | M3 SQLi detection |
+| dalfox | **2.13.1** | M3 XSS detection (adapter auto-detects both v2.13+ and v3.x) |
+| nuclei | **3.3.9** | M3 CVE safe-check (offline SHA-256 allowlisted templates) |
+| chromium | playwright-bundled | M1 browser recon, M3 browser XSS verification, PDF render |
 
-Bumping dalfox to v3 without updating
-`mcp_servers/websec_tools/validation/dalfox.py` will make every XSS check ERROR.
+The container runs as non-root user `websec` (`UID 10001`). On Linux hosts, ensure
+mounted output directories (e.g. `/out`) are writable by UID `10001`.
+
+## Verify the runtime (`doctor`)
+
+```bash
+docker run --rm websec-injection doctor --strict
+```
+
+## Run pre-deploy checklist (`predeploy`)
+
+Runs deterministic static + dynamic checks (secrets, auth-guard, misconfig,
+optional `--with-canary` M1/A05 triage, `--auth-config`, `--baseline`) and emits
+JSON, SARIF 2.1.0, and HTML reports:
+
+```bash
+docker run --rm \
+  -v "$PWD:/src:ro" \
+  -v "$PWD/out:/out" \
+  websec-injection predeploy \
+    --target http://host.docker.internal:4101 \
+    --source /src \
+    --with-canary \
+    --output-dir /out
+```
+
+Exit codes: `0` (`PASS`/`WARN`), `1` (operational/config error), `2` (`BLOCK` —
+confirmed vulnerability or deploy-blocking secret/misconfig).
 
 ## Build
 
@@ -90,10 +117,9 @@ XSS `/search` — and code `/calc` + crlf `/redirect` as NOT_VALIDATED.
 
 ## Transitional notes
 
-- The image still COPYs `tests/` and `examples/` because the default category
-  wiring (`vertical/_wiring.py`) borrows tactic docs from
-  `tests/_factories`, and the HTML/PDF renderer still lives in
-  `examples/lab_report.py`. Milestones 2–3 move both into `src/`, after which
-  those two `COPY` lines (and the extra image weight) drop.
+- The image still COPYs `tests/` because the default category wiring
+  (`vertical/_wiring.py`) borrows tactic docs from `tests/_factories`. HTML/PDF
+  rendering has been moved into `src/websecuritycheck/results/render_injection_html.py`
+  so `examples/` is no longer copied into the image.
 - `launch_e2e.py` / `launch_scan.py` are earlier launchers kept for reference;
   the CLI entry point supersedes them.
