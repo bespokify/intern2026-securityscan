@@ -132,6 +132,29 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
                 f"{target_entry.get('status', 'OK')} |"
             )
 
+    cmp_path = report_paths.get("m3_risk_comparison")
+    if cmp_path is not None and cmp_path.is_file():
+        cmp_payload = json.loads(cmp_path.read_text(encoding="utf-8"))
+        lines.extend(
+            [
+                "",
+                "## Tier 2 — Risk Profile Comparison (LOW vs MEDIUM)",
+                "",
+                "| Target | LOW TP (Reqs) | MEDIUM TP (Reqs) | Delta TP | Delta FP "
+                "| Newly Confirmed |",
+                "| :--- | :---: | :---: | :---: | :---: | :--- |",
+            ]
+        )
+        for row in cmp_payload.get("targets", []):
+            total = row.get("total_cases", 0)
+            new_ids = ", ".join(row.get("newly_confirmed_ids") or []) or "-"
+            lines.append(
+                f"| {row.get('display_name', row.get('target'))} | "
+                f"{row.get('low_tp', 0)}/{total} ({row.get('low_requests', 0)}) | "
+                f"{row.get('medium_tp', 0)}/{total} ({row.get('medium_requests', 0)}) | "
+                f"{row.get('delta_tp', 0):+d} | {row.get('delta_fp', 0):+d} | {new_ids} |"
+            )
+
     tier3_path = report_paths.get("tier3_clean_repos")
     if tier3_path is not None and tier3_path.is_file():
         t3_payload = json.loads(tier3_path.read_text(encoding="utf-8"))
@@ -190,6 +213,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "pygoat": reports_dir / "pygoat_a05_eval.json",
         "dvna": reports_dir / "dvna_a05_eval.json",
         "m3_benchmarks": reports_dir / "m3_benchmarks_eval.json",
+        "m3_risk_comparison": reports_dir / "m3_risk_comparison_eval.json",
         "tier3_clean_repos": reports_dir / "tier3_clean_repos_eval.json",
     }
     markdown = build_milestone_summary_markdown(report_paths)

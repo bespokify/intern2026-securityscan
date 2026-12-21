@@ -489,3 +489,48 @@ def test_score_whitebox_and_blackbox_support_any_method() -> None:
     assert wb["tp"] == 1
     assert wb["fn"] == 0
     assert wb["fp"] == 0
+
+
+def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None:
+    from scripts.eval_m3_benchmarks import compare_m3_risk_profiles
+    from scripts.generate_a05_milestone_report import build_milestone_summary_markdown
+
+    low = {
+        "schema": "websecuritycheck.m3_benchmarks.v1",
+        "risk_profile": "LOW",
+        "targets": [
+            {
+                "target": "juiceshop",
+                "display_name": "OWASP Juice Shop",
+                "status": "OK",
+                "score": {"tp": 3, "fn": 1, "fp": 0, "precision": 1.0, "recall": 0.75},
+                "cases": [{"id": "JS-M3-03", "outcome": "NOT_CONFIRMED", "requests_used": 102}],
+            }
+        ],
+    }
+    med = {
+        "schema": "websecuritycheck.m3_benchmarks.v1",
+        "risk_profile": "MEDIUM",
+        "targets": [
+            {
+                "target": "juiceshop",
+                "display_name": "OWASP Juice Shop",
+                "status": "OK",
+                "score": {"tp": 4, "fn": 0, "fp": 0, "precision": 1.0, "recall": 1.0},
+                "cases": [{"id": "JS-M3-03", "outcome": "CONFIRMED", "requests_used": 120}],
+            }
+        ],
+    }
+    cmp_report = compare_m3_risk_profiles(low, med)
+    assert cmp_report["schema"] == "websecuritycheck.m3_risk_comparison.v1"
+    row = cmp_report["targets"][0]
+    assert row["low_tp"] == 3
+    assert row["medium_tp"] == 4
+    assert row["delta_tp"] == 1
+    assert row["newly_confirmed_ids"] == ["JS-M3-03"]
+
+    cmp_path = tmp_path / "m3_risk_comparison_eval.json"
+    cmp_path.write_text(json.dumps(cmp_report), encoding="utf-8")
+    md = build_milestone_summary_markdown({"m3_risk_comparison": cmp_path})
+    assert "## Tier 2 — Risk Profile Comparison (LOW vs MEDIUM)" in md
+    assert "JS-M3-03" in md

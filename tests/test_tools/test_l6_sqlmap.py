@@ -708,3 +708,48 @@ async def test_detect_sqli_merges_caller_body_with_preflight_csrf_token():
     assert "pass=" in raw
 
 
+@async_test
+async def test_detect_sqli_supports_medium_risk_and_still_blocks_risk3():
+    seen_argvs: list[list[str]] = []
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        seen_argvs.append(list(argv))
+        return 0, b"", b""
+
+    await sqlmap.detect_sqli(
+        "http://lab.local:3000/rest/products/search?q=apple",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        risk_profile="MEDIUM",
+        runner=fake_runner,
+        executable="/usr/bin/sqlmap",
+    )
+    assert seen_argvs and "--risk=2" in seen_argvs[0]
+    assert "--risk=3" not in seen_argvs[0]
+
+    with pytest.raises(ToolError) as exc_info:
+        await sqlmap.detect_sqli(
+            "http://lab.local:3000/rest/products/search?q=apple",
+            "q",
+            parameter_location="QUERY",
+            method="GET",
+            risk_profile="HIGH",
+            runner=fake_runner,
+            executable="/usr/bin/sqlmap",
+        )
+    assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+    with pytest.raises(ToolError):
+        sqlmap._assert_safe_argv(
+            [
+                "/usr/bin/sqlmap",
+                "--batch",
+                "--risk=3",
+                "--flush-session",
+                "--technique=EBU",
+            ],
+            risk_profile="MEDIUM",
+        )
+
+

@@ -109,6 +109,7 @@ class ExecutionPolicy(StrictModel):
     browser_policy: BrowserExecutionPolicy = Field(default_factory=BrowserExecutionPolicy)
     allowed_tool_ids: list[str] = Field(default_factory=list)
     blocked_tool_ids: list[str] = Field(default_factory=list)
+    max_risk_profile: Literal["LOW", "MEDIUM"] = "LOW"
 
 
 class AssessmentConfig(StrictModel):

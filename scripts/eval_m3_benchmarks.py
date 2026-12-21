@@ -247,6 +247,7 @@ def _build_handoff(
     *,
     auth_ref: str | None = None,
     request_artifact_ref: str | None = None,
+    risk_profile: str = "LOW",
 ) -> dict[str, Any]:
     url = f"{origin.rstrip('/')}/{str(case['path']).lstrip('/')}"
     resolved: dict[str, Any] = {
@@ -263,6 +264,9 @@ def _build_handoff(
         resolved["request_template_ref"] = request_artifact_ref
 
     capability_id = str(case["capability_id"])
+    cap_args = dict(case.get("capability_arguments") or {})
+    if capability_id == "SQLI_DETECTION" and risk_profile != "LOW":
+        cap_args["risk_profile"] = risk_profile
     if capability_id == "UNAUTH_ACCESS_CHECK":
         test_cases = [
             {
@@ -322,7 +326,7 @@ def _build_handoff(
                 "dependencies": ["TC-001"],
                 "stop_conditions": ["VERIFIED_PROOF_FOUND", "AUTH_FAILURE", "RATE_LIMITED"],
                 "max_requests": primary_budget,
-                "capability_arguments": dict(case.get("capability_arguments") or {}),
+                "capability_arguments": cap_args,
             },
         ]
         agg_budget = primary_budget + 20
@@ -342,6 +346,8 @@ def _build_handoff(
 def _default_executor_factory(
     origin: str,
     auth_headers: Mapping[str, str] | None = None,
+    *,
+    risk_profile: str = "LOW",
 ) -> tuple[ValidationPlanExecutor, str | None]:
     materializer = InMemoryRequestMaterializer()
     auth_ref: str | None = None
@@ -350,7 +356,7 @@ def _default_executor_factory(
         materializer.register_auth(auth_ref, ResolvedAuthContext(headers=dict(auth_headers)))
     executor = ValidationPlanExecutor(
         authorized_scope=[origin],
-        policy=ExecutionPolicy(),
+        policy=ExecutionPolicy(max_risk_profile="MEDIUM" if risk_profile == "MEDIUM" else "LOW"),
         materializer=materializer,
     )
     return executor, auth_ref
@@ -363,6 +369,7 @@ async def evaluate_m3_target(
     auth_config_path: str | Path | None = None,
     executor_factory: Callable[[str, str | None], Any] | None = None,
     skip_preflight: bool = False,
+    risk_profile: str = "LOW",
 ) -> dict[str, Any]:
     """Run live Module 3 confirmation cases for a single benchmark target."""
     origin = str(spec["origin"])
@@ -386,7 +393,9 @@ async def evaluate_m3_target(
         auth_ref = "AUTH-M3-BENCH" if auth_headers else None
         executor = executor_factory(origin, auth_ref)
     else:
-        executor, auth_ref = _default_executor_factory(origin, auth_headers)
+        executor, auth_ref = _default_executor_factory(
+            origin, auth_headers, risk_profile=risk_profile
+        )
 
     observed: list[dict[str, Any]] = []
     case_details: list[dict[str, Any]] = []
@@ -401,7 +410,11 @@ async def evaluate_m3_target(
             if mat is not None and hasattr(mat, "register_raw_request"):
                 mat.register_raw_request(seed_ref, rendered_seed)
         handoff = _build_handoff(
-            origin, case, auth_ref=auth_ref, request_artifact_ref=seed_ref
+            origin,
+            case,
+            auth_ref=auth_ref,
+            request_artifact_ref=seed_ref,
+            risk_profile=risk_profile,
         )
         try:
             res = await executor.execute_handoff(handoff)
@@ -459,6 +472,100 @@ def _parse_auth_map(raw: Sequence[str] | None) -> dict[str, str]:
     return mapping
 
 
+def compare_m3_risk_profiles(
+    low_report: Mapping[str, Any],
+    medium_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a side-by-side LOW vs MEDIUM risk profile delta report."""
+    med_by_target = {str(t["target"]): t for t in medium_report.get("targets", [])}
+    compared: list[dict[str, Any]] = []
+    for low_t in low_report.get("targets", []):
+        name = str(low_t["target"])
+        med_t = med_by_target.get(name, {})
+        low_score = low_t.get("score") or {}
+        med_score = med_t.get("score") or {}
+        low_confirmed = {
+            str(c["id"]) for c in low_t.get("cases", []) if c.get("outcome") == "CONFIRMED"
+        }
+        med_confirmed = {
+            str(c["id"]) for c in med_t.get("cases", []) if c.get("outcome") == "CONFIRMED"
+        }
+        low_reqs = sum(int(c.get("requests_used", 0)) for c in low_t.get("cases", []))
+        med_reqs = sum(int(c.get("requests_used", 0)) for c in med_t.get("cases", []))
+        low_tp = int(low_score.get("tp", 0))
+        low_fn = int(low_score.get("fn", 0))
+        med_tp = int(med_score.get("tp", 0))
+        med_fn = int(med_score.get("fn", 0))
+        compared.append(
+            {
+                "target": name,
+                "display_name": low_t.get("display_name", name),
+                "total_cases": low_tp + low_fn,
+                "low_tp": low_tp,
+                "low_fp": int(low_score.get("fp", 0)),
+                "low_recall": low_score.get("recall"),
+                "low_requests": low_reqs,
+                "medium_tp": med_tp,
+                "medium_fp": int(med_score.get("fp", 0)),
+                "medium_recall": med_score.get("recall"),
+                "medium_requests": med_reqs,
+                "delta_tp": med_tp - low_tp,
+                "delta_fp": int(med_score.get("fp", 0)) - int(low_score.get("fp", 0)),
+                "newly_confirmed_ids": sorted(med_confirmed - low_confirmed),
+            }
+        )
+    return {
+        "schema": "websecuritycheck.m3_risk_comparison.v1",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "targets": compared,
+    }
+
+
+def _run_suite_for_risk(
+    *,
+    host: str,
+    selected: Sequence[str],
+    auth_map: Mapping[str, str],
+    risk_profile: str,
+) -> dict[str, Any]:
+    specs = build_m3_target_specs(host)
+    results: list[dict[str, Any]] = []
+    for name in selected:
+        if name not in specs:
+            raise SystemExit(f"Unknown target {name!r}; expected one of {sorted(specs)}")
+        try:
+            entry = asyncio.run(
+                evaluate_m3_target(
+                    name,
+                    specs[name],
+                    auth_config_path=auth_map.get(name),
+                    risk_profile=risk_profile,
+                )
+            )
+        except Exception as exc:
+            entry = {
+                "target": name,
+                "display_name": specs[name]["display_name"],
+                "origin": specs[name]["origin"],
+                "status": f"ERROR: {exc}",
+                "score": {
+                    "tp": 0,
+                    "fn": len(specs[name]["cases"]),
+                    "fp": 0,
+                    "precision": None,
+                    "recall": 0.0,
+                },
+                "cases": [],
+            }
+        results.append(entry)
+    return {
+        "schema": "websecuritycheck.m3_benchmarks.v1",
+        "risk_profile": risk_profile,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "targets": results,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run Live Module 3 Confirm benchmarks on Juice Shop, PyGoat, and DVNA"
@@ -480,6 +587,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional per-target auth.yaml (e.g. juiceshop=/tmp/juice.yaml)",
     )
     parser.add_argument(
+        "--risk-profile",
+        choices=["LOW", "MEDIUM"],
+        default="LOW",
+        help="SQLMap risk profile (default: LOW; MEDIUM enables --risk=2 OR checks)",
+    )
+    parser.add_argument(
+        "--compare-risk",
+        action="store_true",
+        help="Run both LOW and MEDIUM profiles and emit m3_risk_comparison_eval.json",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=DEFAULT_REPORT_PATH,
@@ -487,48 +605,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    specs = build_m3_target_specs(args.host)
     auth_map = _parse_auth_map(args.auth_config)
     selected = [t.strip().lower() for t in args.targets.split(",") if t.strip()]
 
-    results: list[dict[str, Any]] = []
-    for name in selected:
-        if name not in specs:
-            raise SystemExit(f"Unknown target {name!r}; expected one of {sorted(specs)}")
-        try:
-            entry = asyncio.run(
-                evaluate_m3_target(
-                    name,
-                    specs[name],
-                    auth_config_path=auth_map.get(name),
-                )
-            )
-        except Exception as exc:
-            entry = {
-                "target": name,
-                "display_name": specs[name]["display_name"],
-                "origin": specs[name]["origin"],
-                "status": f"ERROR: {exc}",
-                "score": {
-                    "tp": 0,
-                    "fn": len(specs[name]["cases"]),
-                    "fp": 0,
-                    "precision": None,
-                    "recall": 0.0,
-                },
-                "cases": [],
-            }
-        results.append(entry)
+    if args.compare_risk:
+        low_payload = _run_suite_for_risk(
+            host=args.host, selected=selected, auth_map=auth_map, risk_profile="LOW"
+        )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(low_payload, indent=2), encoding="utf-8")
+        med_payload = _run_suite_for_risk(
+            host=args.host, selected=selected, auth_map=auth_map, risk_profile="MEDIUM"
+        )
+        cmp_payload = compare_m3_risk_profiles(low_payload, med_payload)
+        cmp_path = args.output.parent / "m3_risk_comparison_eval.json"
+        cmp_path.write_text(json.dumps(cmp_payload, indent=2), encoding="utf-8")
+        print(f"Live M3 LOW report written to: {args.output}")
+        print(f"Live M3 risk comparison written to: {cmp_path}")
+        has_errors = any(
+            str(r.get("status", "")) != "OK"
+            for r in (*low_payload["targets"], *med_payload["targets"])
+        )
+        return 1 if has_errors else 0
 
-    payload = {
-        "schema": "websecuritycheck.m3_benchmarks.v1",
-        "generated_at": datetime.now(UTC).isoformat(),
-        "targets": results,
-    }
+    payload = _run_suite_for_risk(
+        host=args.host, selected=selected, auth_map=auth_map, risk_profile=args.risk_profile
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Live M3 benchmark report written to: {args.output}")
-    has_errors = any(str(r.get("status", "")) != "OK" for r in results)
+    has_errors = any(str(r.get("status", "")) != "OK" for r in payload["targets"])
     return 1 if has_errors else 0
 
 

@@ -76,7 +76,10 @@ class SqlmapDetectionAdapter:
         if policy_err is not None:
             return policy_err
 
-        if request.risk_profile != RiskProfile.LOW:
+        if request.risk_profile == RiskProfile.MEDIUM:
+            if getattr(self._policy, "max_risk_profile", "LOW") != "MEDIUM":
+                return "E_POLICY_BLOCKED"
+        elif request.risk_profile != RiskProfile.LOW:
             return "E_INVALID_ARGUMENT"
 
         if request.parameter_location not in SUPPORTED_SQLI_LOCATIONS:

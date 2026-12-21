@@ -406,13 +406,22 @@ def _build_request_and_profile(
     return raw_http, level, p_flag
 
 
-def _assert_safe_argv(argv: list[str]) -> None:
-    """Enforce hard safety guardrails on the constructed SQLMap CLI arguments."""
+_RISK_FLAG_MAP = {
+    "LOW": "--risk=1",
+    "MEDIUM": "--risk=2",
+}
 
-    if "--batch" not in argv or "--risk=1" not in argv or "--flush-session" not in argv:
+
+def _assert_safe_argv(argv: list[str], *, risk_profile: str = "LOW") -> None:
+    """Enforce hard safety guardrails on the constructed SQLMap CLI arguments."""
+    expected_risk_flag = _RISK_FLAG_MAP.get(risk_profile)
+    if expected_risk_flag is None:
+        raise ToolError("E_INVALID_ARGUMENT", f"unsupported risk_profile {risk_profile!r}")
+
+    if "--batch" not in argv or expected_risk_flag not in argv or "--flush-session" not in argv:
         raise ToolError(
             "E_INVALID_ARGUMENT",
-            "SQLMap argv must enforce --batch, --risk=1, and --flush-session",
+            f"SQLMap argv must enforce --batch, {expected_risk_flag}, and --flush-session",
         )
 
     tech_args = [arg for arg in argv if arg.startswith("--technique=")]
@@ -432,8 +441,8 @@ def _assert_safe_argv(argv: list[str]) -> None:
         )
         if lowered in FORBIDDEN_FLAGS or has_forbidden_prefix:
             raise ToolError("E_INVALID_ARGUMENT", f"forbidden SQLMap flag {arg!r}")
-        if lowered.startswith("--risk=") and lowered != "--risk=1":
-            raise ToolError("E_INVALID_ARGUMENT", "only --risk=1 is permitted")
+        if lowered.startswith("--risk=") and lowered != expected_risk_flag:
+            raise ToolError("E_INVALID_ARGUMENT", f"only {expected_risk_flag} is permitted")
         if lowered.startswith("--level=") and lowered not in {
             "--level=1",
             "--level=2",
@@ -827,8 +836,12 @@ async def detect_sqli(
             f"parameter_location {parameter_location!r} is unsupported for SQLMap",
         )
 
-    if risk_profile != "LOW":
-        raise ToolError("E_INVALID_ARGUMENT", "Only risk_profile=LOW is permitted in v0.1")
+    normalized_risk = risk_profile.strip().upper()
+    if normalized_risk not in _RISK_FLAG_MAP:
+        raise ToolError(
+            "E_INVALID_ARGUMENT",
+            "Only risk_profile=LOW or risk_profile=MEDIUM is permitted",
+        )
 
     safe_param = _validate_parameter_name(parameter_name)
     requested_techniques, technique_codes = _normalize_techniques(techniques)
@@ -911,7 +924,7 @@ async def detect_sqli(
             "-r",
             str(req_file),
             "--batch",
-            "--risk=1",
+            _RISK_FLAG_MAP[normalized_risk],
             f"--level={level}",
             f"--technique={technique_codes}",
             f"--timeout={per_req_timeout}",
@@ -933,7 +946,7 @@ async def detect_sqli(
         if safe_union_cols is not None:
             argv.append(f"--union-cols={safe_union_cols}")
 
-        _assert_safe_argv(argv)
+        _assert_safe_argv(argv, risk_profile=normalized_risk)
 
         try:
             returncode, stdout_bytes, stderr_bytes = await (runner or _default_runner)(
