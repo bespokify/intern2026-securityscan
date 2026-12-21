@@ -93,7 +93,8 @@ def _is_dev_only_environment_test(test: ast.expr) -> bool:
         name = left.id
     else:
         return False
-    if name.casefold() not in {"environment", "env"}:
+    low_name = name.casefold()
+    if low_name not in {"environment", "env"} and not low_name.endswith(("_env", "_environment")):
         return False
     literal = test.comparators[0]
     if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
