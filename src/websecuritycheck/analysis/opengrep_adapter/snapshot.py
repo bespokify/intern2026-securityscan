@@ -347,8 +347,9 @@ def resolve_source_snapshot(target_root: str | Path, subpath: str = ".") -> Sour
             except (OSError, subprocess.TimeoutExpired):
                 pass
 
+    resolved_revision = git_head or (f"tree:{tree_sha256}" if tree_sha256 else None)
     return SourceSnapshotInfo(
-        source_revision=git_head,
+        source_revision=resolved_revision,
         git_head=git_head,
         tree_sha256=tree_sha256,
         is_dirty=is_dirty,
