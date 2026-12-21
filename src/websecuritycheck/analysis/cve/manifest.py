@@ -414,15 +414,17 @@ def _parse_pipfile_lock(text: str) -> tuple[list[ManifestDependency], list[str]]
 
 
 _YARN_HEADER_RE = re.compile(r'^"?((?:@[^/@\s]+/)?[^@\s,"]+)@[^"]+?"?:\s*$')
-_YARN_VERSION_RE = re.compile(r'^\s+version\s+"?([^"\s]+)"?\s*$')
+_YARN_VERSION_RE = re.compile(r'^\s+version(?:\s+|:\s*)"?([^"\s]+)"?\s*$')
 
 
 def _parse_yarn_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
     deps: list[ManifestDependency] = []
+    warnings: list[str] = []
     current_pkg: str | None = None
     count = 0
     for line in text.splitlines():
         if count >= _MAX_LOCKFILE_ENTRIES:
+            warnings.append("yarn.lock entries truncated at safety limit")
             break
         if line and not line[0].isspace() and not line.startswith("#"):
             first_selector = line.split(",", 1)[0].strip()
@@ -446,7 +448,7 @@ def _parse_yarn_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
                 )
                 count += 1
                 current_pkg = None
-    return deps, []
+    return deps, warnings
 
 
 def extract_dependency_manifests(

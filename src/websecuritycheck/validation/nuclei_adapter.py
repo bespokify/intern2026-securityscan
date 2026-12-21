@@ -37,13 +37,17 @@ from .verifier import verify_cve_safe_check_proofs
 L6CheckCveFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
+_SHA256_HEX_RE = __import__("re").compile(r"^[a-f0-9]{64}$")
+
+
 def _verify_allowlist_sha256(template_paths: Sequence[Path], allowlist_root: Path | None) -> bool:
-    """Verify normalized-LF SHA-256 of each template against allowlist.json when pinned."""
+    """Fail-closed normalized-LF SHA-256 verification against allowlist.json."""
     if allowlist_root is None:
-        return True
-    index_file = allowlist_root / "allowlist.json"
+        return False
+    root_resolved = allowlist_root.resolve()
+    index_file = root_resolved / "allowlist.json"
     if not index_file.is_file():
-        return True
+        return False
     try:
         payload = json.loads(index_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -51,18 +55,30 @@ def _verify_allowlist_sha256(template_paths: Sequence[Path], allowlist_root: Pat
     entries = payload.get("templates") if isinstance(payload, dict) else None
     if not isinstance(entries, dict):
         return False
-    expected_by_file: dict[str, str] = {}
+    expected_by_path: dict[Path, str] = {}
     for meta in entries.values():
-        if isinstance(meta, dict) and isinstance(meta.get("file"), str):
-            sha = meta.get("sha256")
-            if isinstance(sha, str) and sha.strip():
-                expected_by_file[Path(meta["file"]).name] = sha.strip().lower()
-    for path in template_paths:
-        expected = expected_by_file.get(path.name)
-        if expected is None:
+        if not isinstance(meta, dict) or not isinstance(meta.get("file"), str):
+            continue
+        sha = meta.get("sha256")
+        if not isinstance(sha, str) or not _SHA256_HEX_RE.fullmatch(sha.strip().lower()):
             continue
         try:
-            actual = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            resolved_entry = (root_resolved / meta["file"]).resolve()
+            if not resolved_entry.is_relative_to(root_resolved):
+                continue
+        except OSError:
+            continue
+        expected_by_path[resolved_entry] = sha.strip().lower()
+    for path in template_paths:
+        try:
+            resolved_tpl = path.resolve(strict=True)
+        except OSError:
+            return False
+        expected = expected_by_path.get(resolved_tpl)
+        if expected is None:
+            return False
+        try:
+            actual = hashlib.sha256(resolved_tpl.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         except OSError:
             return False
         if actual != expected:

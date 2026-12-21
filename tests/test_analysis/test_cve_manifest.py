@@ -285,7 +285,7 @@ def test_extract_dependency_manifests_supports_poetry_pipfile_and_yarn_lock(tmp_
     )
     (tmp_path / "yarn.lock").write_text(
         'ejs@^2.5.6:\n  version "2.7.4"\n'
-        '"@scope/pkg@npm:^1.0.0":\n  version "1.2.3"\n',
+        '"@scope/pkg@npm:^1.0.0":\n  version: 1.2.3\n',
         encoding="utf-8",
     )
 
@@ -324,7 +324,7 @@ def test_bounded_semver_subset_matching_zero_fp_and_curated_cache(tmp_path: Path
     assert status2 == VersionApplicability.UNKNOWN
 
     (tmp_path / "package.json").write_text(
-        '{"dependencies": {"ejs": "^2.5.6", "express": "^4.15.4", "sanitize-html": "1.4.2"}}',
+        '{"dependencies": {"ejs": "^2.5.6", "express": "^4.15.4", "sequelize": "6.19.0"}}',
         encoding="utf-8",
     )
     req = _make_manifest_request(tmp_path)
@@ -332,5 +332,5 @@ def test_bounded_semver_subset_matching_zero_fp_and_curated_cache(tmp_path: Path
     result = extract_cve_candidates(seeded.seeded_request, provider=CachedOSVCVEProvider())
     cve_ids = {c.cve_id for c in result.cve_candidates}
     assert "CVE-2022-29078" in cve_ids
-    assert "CVE-2021-26539" in cve_ids
+    assert "CVE-2023-25813" in cve_ids
     assert "CVE-2024-29041" not in cve_ids

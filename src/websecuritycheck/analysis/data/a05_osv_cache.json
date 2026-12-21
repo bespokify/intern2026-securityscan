@@ -119,15 +119,6 @@
       "exact_names": ["pyyaml"],
       "aliases": ["yaml"],
       "allowed_categories": ["FRAMEWORK", "OTHER"]
-    },
-    {
-      "ecosystem": "npm",
-      "vendor": "apostrophecms",
-      "product": "sanitize-html",
-      "cpe_prefix": "cpe:2.3:a:apostrophecms:sanitize-html",
-      "exact_names": ["sanitize-html"],
-      "aliases": ["sanitize_html"],
-      "allowed_categories": ["FRAMEWORK", "OTHER"]
     }
   ],
   "vulnerabilities": [
@@ -712,37 +703,7 @@
       ]
     },
     {
-      "id": "GHSA-c79p-2999-6g94",
-      "aliases": ["CVE-2021-26539"],
-      "summary": "sanitize-html Cross-Site Scripting bypass via malformed HTML attributes",
-      "published": "2021-02-18T00:00:00Z",
-      "database_specific": {
-        "cwe_ids": ["CWE-79"],
-        "cvss_score": 6.1,
-        "environmental_preconditions": [
-          "Application relies on sanitize-html to filter untrusted HTML."
-        ]
-      },
-      "affected": [
-        {
-          "package": {"ecosystem": "npm", "name": "sanitize-html"},
-          "ranges": [
-            {
-              "type": "SEMVER",
-              "events": [
-                {"introduced": "0.1.0"},
-                {"fixed": "2.3.1"}
-              ]
-            }
-          ]
-        }
-      ],
-      "references": [
-        {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2021-26539"}
-      ]
-    },
-    {
-      "id": "GHSA-6863-52f8-7f6x",
+      "id": "PYSEC-2021-109",
       "aliases": ["CVE-2021-35042"],
       "summary": "Django SQL Injection in QuerySet.order_by() via crafted column references",
       "published": "2021-07-02T00:00:00Z",
@@ -774,7 +735,7 @@
       ]
     },
     {
-      "id": "GHSA-q573-6782-6c76",
+      "id": "GHSA-wrh9-cjv3-2hpw",
       "aliases": ["CVE-2023-25813"],
       "summary": "Sequelize SQL Injection via unescaped parameter replacements in queries",
       "published": "2023-02-20T00:00:00Z",
@@ -793,14 +754,14 @@
               "type": "SEMVER",
               "events": [
                 {"introduced": "6.0.0"},
-                {"fixed": "6.29.0"}
+                {"fixed": "6.19.1"}
               ]
             }
           ]
         }
       ],
       "references": [
-        {"type": "ADVISORY", "url": "https://nvd.nist.gov/vuln/detail/CVE-2023-25813"}
+        {"type": "ADVISORY", "url": "https://github.com/advisories/GHSA-wrh9-cjv3-2hpw"}
       ]
     }
   ]

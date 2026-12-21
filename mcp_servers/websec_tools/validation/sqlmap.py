@@ -933,6 +933,8 @@ async def detect_sqli(
             "--flush-session",
             f"--output-dir={out_dir}",
         ]
+        if "T" in technique_codes:
+            argv.append("--time-sec=2")
         if urlsplit(target).scheme == "https":
             argv.append("--force-ssl")
         if p_flag is not None:

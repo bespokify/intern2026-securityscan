@@ -21,7 +21,7 @@
     "tpl-exposed-public-ftp-listing": {
       "template_id": "exposed-public-ftp-listing",
       "file": "exposed-public-ftp-listing.yaml",
-      "sha256": "b4a0c63bfecd06d2928900380e883285924f4cb00e50f6c8fbba5238fdc88503",
+      "sha256": "ef0b8e27f9b73f3cf8a3b5ebcbd2d097db33443ae4431323aa0b1f747374c8eb",
       "cve_ids": [],
       "tags": ["safe", "http", "exposure", "misconfig"],
       "description": "Non-destructive GET check detecting an unauthenticated exposed /ftp directory listing."
@@ -29,7 +29,7 @@
     "tpl-geoserver-cve-2024-36401-safe-version": {
       "template_id": "geoserver-cve-2024-36401-safe-version",
       "file": "geoserver-cve-2024-36401-safe-version.yaml",
-      "sha256": "64b2fad0427f4fd04b1a46d8f01577084301c081e4cceceab8831342bfad0a46",
+      "sha256": "2513effa444566d4540912c2e91acb8251069c0c0e516ce86249bb0aeb94b001",
       "cve_ids": ["CVE-2024-36401"],
       "tags": ["safe", "http", "cve", "geoserver"],
       "description": "Non-destructive GET-only GeoServer version check for CVE-2024-36401 without evaluation payloads."
@@ -37,10 +37,10 @@
     "tpl-spring-cve-2022-22980-actuator-info": {
       "template_id": "spring-cve-2022-22980-actuator-info",
       "file": "spring-cve-2022-22980-actuator-info.yaml",
-      "sha256": "0b036d209b91953a65d81fb632fdfc642d167cbbb5de6c3b0a3231f1dc9745ed",
-      "cve_ids": ["CVE-2022-22980"],
-      "tags": ["safe", "http", "cve", "spring", "actuator"],
-      "description": "Non-destructive GET-only Spring Boot Actuator info metadata check for CVE-2022-22980."
+      "sha256": "424de8877ae0055c796b88ff1ce5913a946046aa054d5a1c5c3716c335146b24",
+      "cve_ids": [],
+      "tags": ["safe", "http", "exposure", "spring", "actuator"],
+      "description": "Non-destructive GET-only Spring Boot Actuator info metadata exposure check."
     }
   }
 }

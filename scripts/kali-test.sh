@@ -129,7 +129,7 @@ case "$cmd" in
   cve-bench)
     cd "$REPO_ROOT"
     host="${WEBSEC_LAB_HOST:-192.168.137.1}"
-    cb_args=(--host "$host")
+    cb_args=(--host "$host" --live-nuclei)
     [ "${WEBSEC_LIVE_OSV:-0}" = "1" ] && cb_args+=(--live-osv)
     "$PYTHON_BIN" "$REPO_ROOT/scripts/eval_cve_nuclei_benchmarks.py" "${cb_args[@]}" "$@"
     "$0" milestone-report

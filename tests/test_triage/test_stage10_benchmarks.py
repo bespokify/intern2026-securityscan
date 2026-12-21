@@ -517,12 +517,15 @@ def test_compare_m3_risk_profiles_and_milestone_markdown(tmp_path: Path) -> None
     )
     assert sc["tp"] == 1 and sc["fn"] == 0
 
-    # MEDIUM profile escalates SQLI_DETECTION techniques to include TIME; LOW does not
+    # MEDIUM profile sets risk_profile=MEDIUM while keeping identical techniques for fair comparison
     js_m3_03 = next(c for c in js_cases if c["id"] == "JS-M3-03")
     low_ho = _build_handoff("http://127.0.0.1:3000", js_m3_03, risk_profile="LOW")
     med_ho = _build_handoff("http://127.0.0.1:3000", js_m3_03, risk_profile="MEDIUM")
-    assert "TIME" not in low_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
-    assert "TIME" in med_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
+    assert med_ho["plan"]["test_cases"][-1]["capability_arguments"]["risk_profile"] == "MEDIUM"
+    assert (
+        low_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
+        == med_ho["plan"]["test_cases"][-1]["capability_arguments"]["techniques"]
+    )
 
     low = {
         "schema": "websecuritycheck.m3_benchmarks.v1",

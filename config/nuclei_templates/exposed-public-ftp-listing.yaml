@@ -24,6 +24,6 @@ http:
         part: body
         condition: or
         words:
-          - "acquisitions.md"
           - "Index of /ftp"
-          - "ftp/"
+          - "listing directory /ftp"
+          - "<ul id=\"files\""

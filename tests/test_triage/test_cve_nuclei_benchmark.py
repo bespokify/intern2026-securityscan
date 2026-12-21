@@ -22,10 +22,10 @@ def test_cve_nuclei_suite_offline_manifest_and_milestone_markdown(tmp_path: Path
     score = report["offline_manifest_score"]
     assert score["fp"] == 0
     assert score["recall"] == 1.0
-    assert score["tp"] == 9
+    assert score["tp"] == 8
 
     out_path = tmp_path / "cve_nuclei_eval.json"
     out_path.write_text(json.dumps(report), encoding="utf-8")
     md = build_milestone_summary_markdown({"cve_nuclei": out_path})
     assert "## Tier 2B — CVE Intelligence & Nuclei Safe-Check Benchmark" in md
-    assert "9/9" in md
+    assert "8/8" in md

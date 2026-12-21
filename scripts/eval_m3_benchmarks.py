@@ -283,10 +283,6 @@ def _build_handoff(
     cap_args = dict(case.get("capability_arguments") or {})
     if capability_id == "SQLI_DETECTION" and risk_profile != "LOW":
         cap_args["risk_profile"] = risk_profile
-        techs = list(cap_args.get("techniques") or ["ERROR", "BOOLEAN", "UNION"])
-        if "TIME" not in techs:
-            techs.append("TIME")
-        cap_args["techniques"] = techs
     if capability_id == "UNAUTH_ACCESS_CHECK":
         test_cases = [
             {
@@ -323,7 +319,7 @@ def _build_handoff(
                 "dependencies": [],
                 "stop_conditions": ["VERIFIED_PROOF_FOUND", "RATE_LIMITED"],
                 "max_requests": primary_budget,
-                "capability_arguments": dict(case.get("capability_arguments") or {}),
+                "capability_arguments": cap_args,
             }
         ]
         agg_budget = primary_budget + 10
@@ -536,6 +532,7 @@ def compare_m3_risk_profiles(
                 "delta_tp": med_tp - low_tp,
                 "delta_fp": int(med_score.get("fp", 0)) - int(low_score.get("fp", 0)),
                 "newly_confirmed_ids": sorted(med_confirmed - low_confirmed),
+                "lost_confirmed_ids": sorted(low_confirmed - med_confirmed),
             }
         )
     return {

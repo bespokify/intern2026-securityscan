@@ -116,7 +116,7 @@ async def evaluate_cve_nuclei_suite(
             forbidden = set(fx.get("forbidden_cves") or ())
             matched = sorted(expected & found)
             missed = sorted(expected - found)
-            bad_fp = sorted(forbidden & found)
+            bad_fp = sorted((forbidden & found) | (found - expected if not expected else set()))
             tp += len(matched)
             fn += len(missed)
             fp += len(bad_fp)
@@ -208,7 +208,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"CVE manifest suite: TP={sc['tp']}/{sc['tp'] + sc['fn']} FP={sc['fp']} "
         f"Recall={sc['recall']} -> {args.output}"
     )
-    return 0 if sc["fp"] == 0 else 1
+    has_nuclei_fail = any(r.get("status") == "FAIL" for r in report.get("live_nuclei", ()))
+    return 0 if (sc["fp"] == 0 and sc["fn"] == 0 and not has_nuclei_fail) else 1
 
 
 if __name__ == "__main__":

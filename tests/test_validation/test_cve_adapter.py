@@ -60,8 +60,27 @@ def test_cve_models_match_capabilities_catalog_fields():
 
 @async_test
 async def test_nuclei_adapter_confirms_allowlisted_template_and_redacts_summary(tmp_path: Path):
+    import hashlib
+
     tpl_file = tmp_path / "cve-demo.yaml"
-    tpl_file.write_text("id: cve-2021-41773-safe\nhttp:\n  - method: GET\n", encoding="utf-8")
+    tpl_content = "id: cve-2021-41773-safe\nhttp:\n  - method: GET\n"
+    tpl_file.write_text(tpl_content, encoding="utf-8")
+    tpl_sha = hashlib.sha256(tpl_content.encode("utf-8")).hexdigest()
+    (tmp_path / "allowlist.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "0.2.0",
+                "templates": {
+                    "tpl-cve-2021-41773": {
+                        "template_id": "cve-2021-41773-safe",
+                        "file": "cve-demo.yaml",
+                        "sha256": tpl_sha,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
     materializer = InMemoryRequestMaterializer()
     materializer.register_template_allowlist(
@@ -277,3 +296,25 @@ async def test_nuclei_adapter_rejects_tampered_sha256_and_resolves_cve_refs(tmp_
 
     refs = NucleiCveAdapter.resolve_refs_for_cve("CVE-2024-36401")
     assert "tpl-geoserver-cve-2024-36401-safe-version" in refs
+
+    # Missing allowlist.json must fail closed with E_POLICY_BLOCKED
+    unpinned_dir = tmp_path / "no_allowlist"
+    unpinned_dir.mkdir()
+    unpinned_tpl = unpinned_dir / "unpinned.yaml"
+    unpinned_tpl.write_text("id: unpinned\nhttp:\n  - method: GET\n", encoding="utf-8")
+    mat2 = InMemoryRequestMaterializer()
+    mat2.register_template_allowlist("tpl-unpinned", unpinned_tpl, allowlist_root=unpinned_dir)
+    adapter2 = NucleiCveAdapter(
+        authorized_scope=["http://lab.local:3000"],
+        policy=ExecutionPolicy(),
+        materializer=mat2,
+        check_fn=unexpected_check,
+    )
+    out2 = await adapter2.execute(
+        CveSafeCheckCapabilityInput(
+            target_url="http://lab.local:3000",
+            template_allowlist_refs=["tpl-unpinned"],
+        )
+    )
+    assert out2.execution_status == CapabilityExecutionStatus.FAILED
+    assert out2.error_code == "E_POLICY_BLOCKED"

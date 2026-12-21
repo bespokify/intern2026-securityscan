@@ -148,6 +148,10 @@ def build_milestone_summary_markdown(report_paths: Mapping[str, Path]) -> str:
         for row in cmp_payload.get("targets", []):
             total = row.get("total_cases", 0)
             new_ids = ", ".join(row.get("newly_confirmed_ids") or []) or "-"
+            lost_ids = row.get("lost_confirmed_ids") or []
+            if lost_ids:
+                lost_str = f"lost: {', '.join(lost_ids)}"
+                new_ids = f"{new_ids} ({lost_str})" if new_ids != "-" else lost_str
             low_t = row.get("low_elapsed_s")
             med_t = row.get("medium_elapsed_s")
             low_meta = f"{low_t}s" if low_t is not None else f"{row.get('low_requests', 0)} reqs"

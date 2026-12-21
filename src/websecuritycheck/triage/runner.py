@@ -31,7 +31,7 @@ _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
 _PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
 _AUTH_HEADER_NAMES = frozenset({"authorization", "cookie", "x-api-key", "x-auth-token"})
-_CREDENTIAL_ENDPOINT_TOKENS = ("/login", "/signin", "/sign-in", "/authenticate", "/token")
+_CREDENTIAL_ENDPOINT_TOKENS = ("/login", "/signin", "/sign-in", "/authenticate", "/oauth/token")
 
 
 def _has_configured_auth_credentials(headers: Mapping[str, str]) -> bool:
@@ -41,8 +41,8 @@ def _has_configured_auth_credentials(headers: Mapping[str, str]) -> bool:
 
 def _is_credential_submission_endpoint(url: str) -> bool:
     """Return True for login/token endpoints where HTTP 401 signals invalid credentials."""
-    path_low = urlsplit(url).path.casefold()
-    return any(tok in path_low for tok in _CREDENTIAL_ENDPOINT_TOKENS)
+    path_low = urlsplit(url).path.casefold().rstrip("/")
+    return path_low == "/token" or any(tok in path_low for tok in _CREDENTIAL_ENDPOINT_TOKENS)
 
 
 class CanaryBudgetExhaustedError(RuntimeError):
@@ -319,9 +319,7 @@ class CanaryProbeClient:
 
         if resp.status_code in {401, 403}:
             is_login_401 = (
-                resp.status_code == 401
-                and _is_credential_submission_endpoint(safe_url)
-                and not _has_configured_auth_credentials(merged_headers)
+                resp.status_code == 401 and _is_credential_submission_endpoint(str(resp.url))
             )
             if not is_login_401:
                 self._consecutive_auth_failures += 1
