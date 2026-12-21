@@ -688,15 +688,6 @@ def build_multi_source_recon_steps(
     return steps
 
 
-def _parse_cookie_header(cookie_header: str) -> dict[str, str]:
-    cookies: dict[str, str] = {}
-    for part in cookie_header.split(";"):
-        name, sep, value = part.strip().partition("=")
-        if sep and name.strip():
-            cookies[name.strip()] = value
-    return cookies
-
-
 async def bootstrap_recon_auth(
     *,
     login_url: str,
@@ -710,16 +701,10 @@ async def bootstrap_recon_auth(
     transport: Any = None,
 ) -> ReconAuthConfig:
     """Authenticate against an in-scope login endpoint via AuthSessionManager."""
-    import json
-
     from .recon.auth_bootstrap import (
-        MAX_AUTH_RESPONSE_BYTES,
         AuthBootstrapConfig,
         AuthBootstrapError,
         AuthSessionManager,
-        _extract_json_path,
-        _read_bounded_bytes,
-        _validate_header_pair,
     )
 
     if json_body is None and form_body is None:
@@ -744,39 +729,15 @@ async def bootstrap_recon_auth(
             authorized_scope=authorized_scope,
             transport=transport,
         )
-        if (use_json and token_json_path) or (not use_json and not token_json_path):
-            result = await mgr.bootstrap()
-            headers = dict(result.headers)
-            cookie_hdr = headers.pop("Cookie", "")
-            cookies = _parse_cookie_header(cookie_hdr) if cookie_hdr else {}
-            return ReconAuthConfig(headers=headers, cookies=cookies)
-
-        resolved_url = mgr._resolve_in_scope_url(login_url)
-        post_kwargs: dict[str, Any] = (
-            {"json": dict(json_body)} if json_body is not None else {"data": dict(form_body or {})}
+        headers, cookies = await mgr.exchange_credentials(
+            login_url=login_url,
+            json_body=json_body,
+            form_body=form_body,
+            token_json_path=token_json_path,
+            token_header=token_header_name,
+            token_prefix=token_prefix,
         )
-        async with (
-            mgr._build_client() as client,
-            client.stream("POST", resolved_url, **post_kwargs) as resp,
-        ):
-            status_code = resp.status_code
-            raw_body = await _read_bounded_bytes(resp, MAX_AUTH_RESPONSE_BYTES)
-            cookies = dict(resp.cookies.items())
-        if status_code >= 400:
-            raise ValueError(f"login endpoint rejected credentials (HTTP {status_code})")
-
-        headers = {}
-        if token_json_path:
-            try:
-                body_json = json.loads(raw_body.decode("utf-8", errors="replace"))
-            except Exception as exc:
-                msg = f"login response was not valid JSON (status {status_code})"
-                raise ValueError(msg) from exc
-            token = _extract_json_path(body_json, token_json_path)
-            if not token:
-                raise ValueError(f"token_json_path {token_json_path!r} not found in login response")
-            h_name, h_val = _validate_header_pair(token_header_name, f"{token_prefix}{token}")
-            headers[h_name] = h_val
-        return ReconAuthConfig(headers=headers, cookies=cookies)
     except AuthBootstrapError as exc:
         raise ValueError(str(exc)) from exc
+
+    return ReconAuthConfig(headers=headers, cookies=cookies)

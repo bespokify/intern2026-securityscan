@@ -80,18 +80,36 @@ def test_taxonomy_resolves_every_vulnerability_category_and_unified_preserves_cw
 
 def test_pipeline_bootstrap_and_default_steps_delegate(monkeypatch: pytest.MonkeyPatch) -> None:
     from websecuritycheck import pipeline
-    from websecuritycheck.recon.auth_bootstrap import AuthBootstrapResult, AuthSessionManager
+    from websecuritycheck.recon.auth_bootstrap import AuthSessionManager
 
-    called_bootstrap: list[str] = []
+    called_exchange: list[dict[str, object]] = []
 
-    async def fake_bootstrap(self: AuthSessionManager) -> AuthBootstrapResult:
-        called_bootstrap.append(self._config.mode)
-        return AuthBootstrapResult(
-            headers={"Authorization": "Bearer delegated-tok"},
-            healthy=True,
+    async def fake_exchange(
+        self: AuthSessionManager,
+        *,
+        login_url: str,
+        json_body=None,
+        form_body=None,
+        token_json_path=None,
+        token_header: str = "Authorization",
+        token_prefix: str = "Bearer ",
+        extra_headers=None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        called_exchange.append(
+            {
+                "mode": self._config.mode,
+                "login_url": login_url,
+                "json_body": json_body,
+                "form_body": form_body,
+                "token_json_path": token_json_path,
+                "token_header": token_header,
+                "token_prefix": token_prefix,
+                "extra_headers": extra_headers,
+            }
         )
+        return ({"Authorization": "Bearer delegated-tok"}, {"sid": "delegated-cookie"})
 
-    monkeypatch.setattr(AuthSessionManager, "bootstrap", fake_bootstrap)
+    monkeypatch.setattr(AuthSessionManager, "exchange_credentials", fake_exchange)
 
     auth = asyncio.run(
         pipeline.bootstrap_recon_auth(
@@ -102,7 +120,10 @@ def test_pipeline_bootstrap_and_default_steps_delegate(monkeypatch: pytest.Monke
         )
     )
     assert auth.headers["Authorization"] == "Bearer delegated-tok"
-    assert called_bootstrap == ["json_api"]
+    assert auth.cookies["sid"] == "delegated-cookie"
+    assert len(called_exchange) == 1
+    assert called_exchange[0]["mode"] == "json_api"
+    assert called_exchange[0]["token_json_path"] == "token"
 
     calls: list[dict[str, object]] = []
     orig_multi = pipeline.build_multi_source_recon_steps
@@ -171,3 +192,92 @@ def test_retry_guard_extracts_error_code_from_json_block() -> None:
     assert event2.retry is False
     assert len(guard.errors) == 1
     assert guard.errors[0].code == "E_SCOPE"
+
+
+def test_bootstrap_recon_auth_json_with_token_preserves_cookies() -> None:
+    import httpx
+
+    from websecuritycheck.pipeline import bootstrap_recon_auth
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/api/login":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "sid=sess_dual_123; Path=/; HttpOnly"},
+                json={"auth": {"token": "jwt-dual-456"}},
+            )
+        return httpx.Response(405)
+
+    auth = asyncio.run(
+        bootstrap_recon_auth(
+            login_url="https://app.test/api/login",
+            authorized_scope=["https://app.test"],
+            json_body={"email": "u@app.test", "password": "pw"},
+            token_json_path="auth.token",
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert auth.headers["Authorization"] == "Bearer jwt-dual-456"
+    assert auth.cookies["sid"] == "sess_dual_123"
+
+
+def test_bootstrap_recon_auth_form_post_only_with_and_without_cookies() -> None:
+    import httpx
+
+    from websecuritycheck.pipeline import bootstrap_recon_auth
+
+    def handler_with_cookie(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(405)
+        return httpx.Response(
+            200,
+            headers={"Set-Cookie": "sessionid=post_only_789; Path=/; HttpOnly"},
+            text="ok",
+        )
+
+    def handler_without_cookie(request: httpx.Request) -> httpx.Response:
+        if request.method != "POST":
+            return httpx.Response(405)
+        return httpx.Response(200, text="ok")
+
+    auth_cookie = asyncio.run(
+        bootstrap_recon_auth(
+            login_url="https://app.test/post-login",
+            authorized_scope=["https://app.test"],
+            form_body={"username": "dev", "password": "secret"},
+            transport=httpx.MockTransport(handler_with_cookie),
+        )
+    )
+    assert auth_cookie.cookies["sessionid"] == "post_only_789"
+
+    auth_empty = asyncio.run(
+        bootstrap_recon_auth(
+            login_url="https://app.test/post-login",
+            authorized_scope=["https://app.test"],
+            form_body={"username": "dev", "password": "secret"},
+            transport=httpx.MockTransport(handler_without_cookie),
+        )
+    )
+    assert auth_empty.headers == {}
+    assert auth_empty.cookies == {}
+
+
+@pytest.mark.parametrize("bad_path", ["a..b", ".token", "token."])
+def test_bootstrap_recon_auth_rejects_malformed_dot_path(bad_path: str) -> None:
+    import httpx
+
+    from websecuritycheck.pipeline import bootstrap_recon_auth
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"a": {"b": "tok"}, "token": "tok"})
+
+    with pytest.raises(ValueError, match="token_json_path"):
+        asyncio.run(
+            bootstrap_recon_auth(
+                login_url="https://app.test/api/login",
+                authorized_scope=["https://app.test"],
+                json_body={"email": "u@app.test", "password": "pw"},
+                token_json_path=bad_path,
+                transport=httpx.MockTransport(handler),
+            )
+        )

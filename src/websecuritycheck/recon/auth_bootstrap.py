@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Literal
@@ -104,16 +104,21 @@ def _expand_env_vars(value: Any) -> Any:
     return value
 
 
-def _extract_json_path(data: Any, dot_path: str) -> str | None:
+def _extract_json_path(data: Any, dot_path: str, *, strict: bool = False) -> str | None:
     curr = data
     for segment in dot_path.split("."):
-        seg = segment.strip()
-        if not seg:
-            continue
-        if isinstance(curr, dict) and seg in curr:
-            curr = curr[seg]
+        if strict:
+            if not segment or not isinstance(curr, Mapping) or segment not in curr:
+                return None
+            curr = curr[segment]
         else:
-            return None
+            seg = segment.strip()
+            if not seg:
+                continue
+            if isinstance(curr, dict) and seg in curr:
+                curr = curr[seg]
+            else:
+                return None
     return str(curr) if isinstance(curr, (str, int, float)) and str(curr).strip() else None
 
 
@@ -125,6 +130,18 @@ def _validate_header_pair(name: str, value: str) -> tuple[str, str]:
         raise AuthBootstrapError("Invalid outbound auth header name")
     if any(ch in {"\r", "\n", "\x00"} for ch in value):
         raise AuthBootstrapError("Invalid control character in outbound auth header value")
+    return clean_name, value
+
+
+def _validate_cookie_pair(name: str, value: str) -> tuple[str, str]:
+    clean_name = name.strip()
+    if not clean_name or any(
+        ch.isspace() or ch in {":", ";", "="} or ord(ch) < 32 or ord(ch) == 127
+        for ch in clean_name
+    ):
+        raise AuthBootstrapError("Invalid cookie name in login response")
+    if ";" in value or any(ch in {"\r", "\n", "\x00"} for ch in value):
+        raise AuthBootstrapError("Invalid cookie value in login response")
     return clean_name, value
 
 
@@ -259,6 +276,90 @@ class AuthSessionManager:
         if self._transport is not None:
             kwargs["transport"] = self._transport
         return httpx.AsyncClient(**kwargs)
+
+    async def exchange_credentials(
+        self,
+        *,
+        login_url: str,
+        json_body: Mapping[str, Any] | None = None,
+        form_body: Mapping[str, str] | None = None,
+        token_json_path: str | None = None,
+        token_header: str = "Authorization",
+        token_prefix: str = "Bearer ",
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """POST credentials to an in-scope endpoint and return validated ``(headers, cookies)``.
+
+        Unlike ``bootstrap()``, this performs a direct POST without a pre-flight GET
+        (supporting POST-only endpoints), preserves ``Set-Cookie`` headers alongside any
+        extracted token header, permits cookie-less 2xx responses, and validates
+        ``token_json_path`` strictly (rejecting empty segments such as ``"a..b"``).
+        """
+        if json_body is None and form_body is None:
+            raise AuthBootstrapError(
+                "exchange_credentials requires either json_body or form_body"
+            )
+        resolved_url = self._resolve_in_scope_url(login_url)
+
+        req_headers: dict[str, str] = {}
+        if extra_headers:
+            for k, v in extra_headers.items():
+                clean_k, clean_v = _validate_header_pair(k, v)
+                req_headers[clean_k] = clean_v
+
+        post_kwargs: dict[str, Any] = {}
+        if json_body is not None:
+            post_kwargs["json"] = dict(json_body)
+        else:
+            post_kwargs["data"] = dict(form_body or {})
+        if req_headers:
+            post_kwargs["headers"] = req_headers
+
+        async with self._build_client() as client:
+            try:
+                async with client.stream("POST", resolved_url, **post_kwargs) as resp:
+                    status_code = resp.status_code
+                    raw_body = await _read_bounded_bytes(resp, MAX_AUTH_RESPONSE_BYTES)
+                    raw_cookies = list(resp.cookies.items())
+            except httpx.HTTPError as exc:
+                raise AuthBootstrapError(
+                    f"Login request failed ({redact_url(resolved_url)}): "
+                    f"{redact_text(str(exc), max_chars=200)}"
+                ) from exc
+
+        if status_code >= 400:
+            raise AuthBootstrapError(
+                f"Login endpoint rejected credentials (HTTP {status_code}) "
+                f"at {redact_url(resolved_url)}"
+            )
+
+        cookies: dict[str, str] = {}
+        for c_name, c_val in raw_cookies:
+            if not isinstance(c_name, str) or not isinstance(c_val, str):
+                continue
+            clean_cname, clean_cval = _validate_cookie_pair(c_name, c_val)
+            cookies[clean_cname] = clean_cval
+
+        headers: dict[str, str] = {}
+        if token_json_path:
+            if any(not seg for seg in token_json_path.split(".")):
+                raise AuthBootstrapError(f"Invalid token_json_path {token_json_path!r}")
+            try:
+                body_json = json.loads(raw_body.decode("utf-8", errors="replace"))
+            except Exception as exc:
+                raise AuthBootstrapError(
+                    f"Login response was not valid JSON (status {status_code}) "
+                    f"at {redact_url(resolved_url)}"
+                ) from exc
+            token = _extract_json_path(body_json, token_json_path, strict=True)
+            if not token:
+                raise AuthBootstrapError(
+                    f"token_json_path {token_json_path!r} not found in login response"
+                )
+            h_name, h_val = _validate_header_pair(token_header, f"{token_prefix}{token}")
+            headers[h_name] = h_val
+
+        return headers, cookies
 
     async def _login_json_api(self) -> dict[str, str]:
         assert self._config.login_url is not None
