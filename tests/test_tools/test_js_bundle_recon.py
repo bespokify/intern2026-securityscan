@@ -182,3 +182,32 @@ def test_extract_js_bundle_surface_enforces_max_files_and_validates_headers() ->
             )
         )
     assert exc_info.value.code == "E_INVALID_ARGUMENT"
+
+
+def test_js_bundle_infers_login_keys_across_3_arg_http_post_with_headers() -> None:
+    padding = " " * 380
+    bundle = (
+        "class UserService{"
+        "login(e){return this.http.post(this.host+'/rest/user/login',e,{headers:this.hdrs})}"
+        "}"
+        f"class LoginCmp{{submit(){{this.user={{email:this.a,password:this.b}};{padding}"
+        "this.userService.login(this.user)}}}"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=bundle,
+            headers={"content-type": "application/javascript"},
+        )
+
+    result = asyncio.run(
+        extract_js_bundle_surface(
+            "http://127.0.0.1:3000/",
+            script_urls=["/main.js"],
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    by_key = {(ep["method"], ep["path"]): ep for ep in result["data"]["endpoints"]}
+    assert ("POST", "/rest/user/login") in by_key
+    assert {"email", "password"}.issubset(set(by_key[("POST", "/rest/user/login")]["body_params"]))

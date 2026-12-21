@@ -568,3 +568,66 @@ def test_canary_post_form_attaches_csrf_hidden_field_and_redacts_evidence() -> N
     )
     assert len(res.signals) == 1
     assert "secret_csrf_val" not in res.model_dump_json()
+
+
+def test_unauthenticated_canary_does_not_trip_auth_breaker_on_401_login() -> None:
+    import json
+
+    from websecuritycheck.triage.detectors import SQLiCanaryDetector
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            val = str(body.get("email", ""))
+            if val == "'":
+                return httpx.Response(500, text="SQLITE_ERROR: near quote syntax error")
+            return httpx.Response(401, text="Invalid email or password.")
+        return httpx.Response(200, text="ok")
+
+    ep = make_endpoint(
+        origin="https://app.lab.local",
+        path="/rest/user/login",
+        method="POST",
+        discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+        evidence_refs=["EVD-001"],
+    )
+    inputs = [
+        InputCandidate(
+            input_id="INP-001",
+            endpoint_id=ep.endpoint_id,
+            location=InputLocation.JSON_BODY,
+            parameter_name="email",
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            evidence_refs=["EVD-001"],
+        ),
+        InputCandidate(
+            input_id="INP-002",
+            endpoint_id=ep.endpoint_id,
+            location=InputLocation.JSON_BODY,
+            parameter_name="password",
+            discovery_sources=[DiscoverySource.HTTP_OBSERVATION],
+            evidence_refs=["EVD-001"],
+        ),
+    ]
+    tm = TargetModel(
+        target_id="TGT-001",
+        assessment_id="ASM-001",
+        last_updated=FIXED_TIME,
+        scope_rules=make_scope_rules(
+            target="https://app.lab.local",
+            authorized_scope=["https://app.lab.local"],
+            testing_mode=TestingMode.BLACKBOX,
+        ),
+        endpoints=[ep],
+    )
+    res = asyncio.run(
+        run_blackbox_canary_triage(
+            tm,
+            inputs,
+            config=CanaryConfig(enable_blackbox_canary=True, extra_headers={}),
+            detectors=(SQLiCanaryDetector(),),
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert res.stop_reason == CanaryStopReason.COMPLETED
+    assert any(s.vulnerability_category == VulnerabilityCategory.SQL_INJECTION for s in res.signals)

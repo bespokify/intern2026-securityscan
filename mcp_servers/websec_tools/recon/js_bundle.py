@@ -165,7 +165,7 @@ def _infer_service_wrapper_body_keys(js_text: str, call_start: int, arg_ident: s
             ref_expr = ref_m.group(1)
             if ref_expr in _JS_NON_PAYLOAD_KEYWORDS:
                 continue
-            assign_win = js_text[max(0, c_match.start() - 300) : c_match.start()]
+            assign_win = js_text[max(0, c_match.start() - 800) : c_match.start()]
             assign_matches = list(
                 re.finditer(
                     rf"(?<![A-Za-z0-9_$.]){re.escape(ref_expr)}\s*=\s*\{{",

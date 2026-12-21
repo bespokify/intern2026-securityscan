@@ -30,6 +30,19 @@ from .models import (
 _SAFE_READONLY_METHODS = frozenset({"GET", "HEAD"})
 _UNSAFE_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
 _PRG_BLOCKED_PATH_TOKENS = ("/login", "/signin", "/sign-in", "/logout", "/signout")
+_AUTH_HEADER_NAMES = frozenset({"authorization", "cookie", "x-api-key", "x-auth-token"})
+_CREDENTIAL_ENDPOINT_TOKENS = ("/login", "/signin", "/sign-in", "/authenticate", "/token")
+
+
+def _has_configured_auth_credentials(headers: Mapping[str, str]) -> bool:
+    """Return True when session or API credentials are present in headers."""
+    return any(k.casefold() in _AUTH_HEADER_NAMES and str(v).strip() for k, v in headers.items())
+
+
+def _is_credential_submission_endpoint(url: str) -> bool:
+    """Return True for login/token endpoints where HTTP 401 signals invalid credentials."""
+    path_low = urlsplit(url).path.casefold()
+    return any(tok in path_low for tok in _CREDENTIAL_ENDPOINT_TOKENS)
 
 
 class CanaryBudgetExhaustedError(RuntimeError):
@@ -305,13 +318,19 @@ class CanaryProbeClient:
             )
 
         if resp.status_code in {401, 403}:
-            self._consecutive_auth_failures += 1
-            if self._consecutive_auth_failures >= self._config.max_consecutive_auth_failures:
-                raise CanaryCircuitOpenError(
-                    CanaryStopReason.AUTH_FAILURE,
-                    f"Circuit breaker tripped after {self._consecutive_auth_failures} "
-                    "consecutive 401/403 responses",
-                )
+            is_login_401 = (
+                resp.status_code == 401
+                and _is_credential_submission_endpoint(safe_url)
+                and not _has_configured_auth_credentials(merged_headers)
+            )
+            if not is_login_401:
+                self._consecutive_auth_failures += 1
+                if self._consecutive_auth_failures >= self._config.max_consecutive_auth_failures:
+                    raise CanaryCircuitOpenError(
+                        CanaryStopReason.AUTH_FAILURE,
+                        f"Circuit breaker tripped after {self._consecutive_auth_failures} "
+                        "consecutive 401/403 responses",
+                    )
         else:
             self._consecutive_auth_failures = 0
 
