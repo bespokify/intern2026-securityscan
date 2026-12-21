@@ -26,6 +26,7 @@ from websecuritycheck.identity import stable_hash
 from websecuritycheck.recon.evidence import RecordIdAllocator
 
 from ..opengrep_adapter import resolve_source_snapshot, validate_source_analysis_scope
+from .version_matcher import parse_bounded_semver_interval
 
 _DEFAULT_MAX_MANIFEST_BYTES = 5_000_000
 _MAX_LOCKFILE_DEPTH = 32
@@ -321,7 +322,131 @@ def _parse_pyproject_toml(text: str) -> tuple[list[ManifestDependency], list[str
                 dep = _parse_python_requirement_spec(entry, manifest_file="pyproject.toml")
                 if dep is not None:
                     deps.append(dep)
+
+    tool = data.get("tool")
+    poetry = tool.get("poetry") if isinstance(tool, Mapping) else None
+    poetry_deps = poetry.get("dependencies") if isinstance(poetry, Mapping) else None
+    if isinstance(poetry_deps, Mapping):
+        for pkg_name, raw_spec in poetry_deps.items():
+            if not isinstance(pkg_name, str) or pkg_name.casefold().strip() == "python":
+                continue
+            spec_str = ""
+            if isinstance(raw_spec, str):
+                spec_str = raw_spec.strip()
+            elif isinstance(raw_spec, Mapping) and isinstance(raw_spec.get("version"), str):
+                spec_str = str(raw_spec["version"]).strip()
+            is_exact = bool(_EXACT_PYPI_VERSION_RE.fullmatch(spec_str))
+            deps.append(
+                ManifestDependency(
+                    ecosystem="PyPI",
+                    package_name=pkg_name.strip(),
+                    version=spec_str or None,
+                    is_exact_version=is_exact,
+                    manifest_file="pyproject.toml",
+                )
+            )
     return deps, warnings
+
+
+def _parse_poetry_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
+    deps: list[ManifestDependency] = []
+    warnings: list[str] = []
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        warnings.append(f"Corrupt TOML in poetry.lock: {exc}")
+        return deps, warnings
+    packages = data.get("package")
+    if isinstance(packages, list):
+        for idx, pkg in enumerate(packages):
+            if idx >= _MAX_LOCKFILE_ENTRIES:
+                warnings.append("poetry.lock packages truncated at safety limit")
+                break
+            if not isinstance(pkg, Mapping):
+                continue
+            name = pkg.get("name")
+            ver = pkg.get("version")
+            if not isinstance(name, str) or not name.strip() or not isinstance(ver, str):
+                continue
+            ver_s = ver.strip()
+            deps.append(
+                ManifestDependency(
+                    ecosystem="PyPI",
+                    package_name=name.strip(),
+                    version=ver_s or None,
+                    is_exact_version=bool(_EXACT_PYPI_VERSION_RE.fullmatch(ver_s)),
+                    manifest_file="poetry.lock",
+                )
+            )
+    return deps, warnings
+
+
+def _parse_pipfile_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
+    deps: list[ManifestDependency] = []
+    warnings: list[str] = []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        warnings.append(f"Corrupt JSON in Pipfile.lock: {exc}")
+        return deps, warnings
+    if not isinstance(data, Mapping):
+        return deps, warnings
+    default_map = data.get("default")
+    if isinstance(default_map, Mapping):
+        for pkg_name, meta in default_map.items():
+            if not isinstance(pkg_name, str) or not isinstance(meta, Mapping):
+                continue
+            raw_ver = meta.get("version")
+            if not isinstance(raw_ver, str) or not raw_ver.strip():
+                continue
+            m_exact = _PY_EXACT_PIN_RE.fullmatch(raw_ver.strip())
+            ver_s = m_exact.group(1).strip() if m_exact else raw_ver.strip()
+            deps.append(
+                ManifestDependency(
+                    ecosystem="PyPI",
+                    package_name=pkg_name.strip(),
+                    version=ver_s,
+                    is_exact_version=bool(_EXACT_PYPI_VERSION_RE.fullmatch(ver_s)),
+                    manifest_file="Pipfile.lock",
+                )
+            )
+    return deps, warnings
+
+
+_YARN_HEADER_RE = re.compile(r'^"?((?:@[^/@\s]+/)?[^@\s,"]+)@[^"]+?"?:\s*$')
+_YARN_VERSION_RE = re.compile(r'^\s+version\s+"?([^"\s]+)"?\s*$')
+
+
+def _parse_yarn_lock(text: str) -> tuple[list[ManifestDependency], list[str]]:
+    deps: list[ManifestDependency] = []
+    current_pkg: str | None = None
+    count = 0
+    for line in text.splitlines():
+        if count >= _MAX_LOCKFILE_ENTRIES:
+            break
+        if line and not line[0].isspace() and not line.startswith("#"):
+            first_selector = line.split(",", 1)[0].strip()
+            if not first_selector.endswith(":"):
+                first_selector += ":"
+            hm = _YARN_HEADER_RE.match(first_selector)
+            current_pkg = hm.group(1).strip() if hm else None
+            continue
+        if current_pkg is not None:
+            vm = _YARN_VERSION_RE.match(line)
+            if vm:
+                ver_s = vm.group(1).strip()
+                deps.append(
+                    ManifestDependency(
+                        ecosystem="npm",
+                        package_name=current_pkg,
+                        version=ver_s,
+                        is_exact_version=bool(_EXACT_NPM_VERSION_RE.fullmatch(ver_s)),
+                        manifest_file="yarn.lock",
+                    )
+                )
+                count += 1
+                current_pkg = None
+    return deps, []
 
 
 def extract_dependency_manifests(
@@ -348,7 +473,10 @@ def extract_dependency_manifests(
 
     parsers = (
         ("package-lock.json", _parse_package_lock),
+        ("yarn.lock", _parse_yarn_lock),
         ("package.json", _parse_package_json),
+        ("poetry.lock", _parse_poetry_lock),
+        ("Pipfile.lock", _parse_pipfile_lock),
         ("requirements.txt", _parse_requirements_txt),
         ("pyproject.toml", _parse_pyproject_toml),
     )
@@ -409,6 +537,7 @@ def seed_manifest_technologies(
     captured_at: datetime | None = None,
     existing_evidence_ids: Set[str] | None = None,
     max_bytes: int = _DEFAULT_MAX_MANIFEST_BYTES,
+    include_bounded_ranges: bool = False,
 ) -> ManifestTechSeedingResult:
     """Ground exact-version manifest dependencies as TechnologyRecords without mutating request."""
     _auth_path, refusal = validate_source_analysis_scope(request, require_existing_filesystem=True)
@@ -452,7 +581,11 @@ def seed_manifest_technologies(
     evidence_records: list[EvidenceArtifactRecord] = []
 
     for dep in extracted.dependencies:
-        if not dep.is_exact_version or not dep.version:
+        if not dep.version:
+            continue
+        if not dep.is_exact_version and not (
+            include_bounded_ranges and parse_bounded_semver_interval(dep.version) is not None
+        ):
             continue
         dedup_key = (dep.package_name.casefold().strip(), dep.version.casefold().strip())
         if dedup_key in existing_tech_keys:

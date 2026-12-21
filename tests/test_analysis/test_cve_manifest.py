@@ -265,3 +265,72 @@ def test_seed_manifest_technologies_grounds_exact_deps_deduplicates_and_is_immut
     assert [e.artifact_ref for e in res.analysis_evidence_records] == [
         e.artifact_ref for e in res2.analysis_evidence_records
     ]
+
+
+def test_extract_dependency_manifests_supports_poetry_pipfile_and_yarn_lock(tmp_path: Path) -> None:
+    (tmp_path / "poetry.lock").write_text(
+        '[[package]]\nname = "Django"\nversion = "3.2.12"\n\n'
+        '[[package]]\nname = "PyYAML"\nversion = "5.3.1"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.poetry.dependencies]\npython = "^3.11"\n'
+        'jinja2 = "3.0.1"\n'
+        'lxml = { version = "4.6.2", optional = true }\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "Pipfile.lock").write_text(
+        '{"default": {"sqlalchemy": {"version": "==1.2.17"}}}',
+        encoding="utf-8",
+    )
+    (tmp_path / "yarn.lock").write_text(
+        'ejs@^2.5.6:\n  version "2.7.4"\n'
+        '"@scope/pkg@npm:^1.0.0":\n  version "1.2.3"\n',
+        encoding="utf-8",
+    )
+
+    res = extract_dependency_manifests(tmp_path)
+    exact = {
+        (d.ecosystem, d.package_name.lower(), d.version)
+        for d in res.dependencies
+        if d.is_exact_version
+    }
+    assert ("PyPI", "django", "3.2.12") in exact
+    assert ("PyPI", "pyyaml", "5.3.1") in exact
+    assert ("PyPI", "jinja2", "3.0.1") in exact
+    assert ("PyPI", "lxml", "4.6.2") in exact
+    assert ("PyPI", "sqlalchemy", "1.2.17") in exact
+    assert ("npm", "ejs", "2.7.4") in exact
+    assert ("npm", "@scope/pkg", "1.2.3") in exact
+
+
+def test_bounded_semver_subset_matching_zero_fp_and_curated_cache(tmp_path: Path) -> None:
+    from websecuritycheck.analysis.cve import CachedOSVCVEProvider, extract_cve_candidates
+    from websecuritycheck.analysis.cve.models import VersionApplicability
+    from websecuritycheck.analysis.cve.version_matcher import (
+        evaluate_interval_subset_applicability,
+        parse_bounded_semver_interval,
+    )
+
+    # "^2.5.6" -> [2.5.6, 3.0.0) strictly inside ">=2.0.0, <3.1.7"
+    lo, hi = parse_bounded_semver_interval("^2.5.6")
+    assert (lo, hi) == ((2, 5, 6), (3, 0, 0))
+    status, _ = evaluate_interval_subset_applicability(lo, hi, ">=2.0.0, <3.1.7")
+    assert status == VersionApplicability.AFFECTED
+
+    # "^4.15.4" -> [4.15.4, 5.0.0) is NOT strictly inside ">=4.0.0, <4.19.2" -> UNKNOWN (0 FP)
+    lo2, hi2 = parse_bounded_semver_interval("^4.15.4")
+    status2, _ = evaluate_interval_subset_applicability(lo2, hi2, ">=4.0.0, <4.19.2")
+    assert status2 == VersionApplicability.UNKNOWN
+
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"ejs": "^2.5.6", "express": "^4.15.4", "sanitize-html": "1.4.2"}}',
+        encoding="utf-8",
+    )
+    req = _make_manifest_request(tmp_path)
+    seeded = seed_manifest_technologies(req, include_bounded_ranges=True)
+    result = extract_cve_candidates(seeded.seeded_request, provider=CachedOSVCVEProvider())
+    cve_ids = {c.cve_id for c in result.cve_candidates}
+    assert "CVE-2022-29078" in cve_ids
+    assert "CVE-2021-26539" in cve_ids
+    assert "CVE-2024-29041" not in cve_ids
