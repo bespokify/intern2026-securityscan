@@ -158,7 +158,7 @@ async def evaluate_cve_nuclei_suite(
                 )
             )
             matched_flag = out.detection_status == DetectionStatus.CONFIRMED
-            passed = matched_flag == bool(item.get("expect_match"))
+            passed = out.error_code is None and (matched_flag == bool(item.get("expect_match")))
             nuclei_results.append(
                 {
                     "id": item["id"],

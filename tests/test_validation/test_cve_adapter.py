@@ -318,3 +318,22 @@ async def test_nuclei_adapter_rejects_tampered_sha256_and_resolves_cve_refs(tmp_
     )
     assert out2.execution_status == CapabilityExecutionStatus.FAILED
     assert out2.error_code == "E_POLICY_BLOCKED"
+
+
+def test_curated_nuclei_templates_sha256_and_re2_compat():
+    import hashlib
+
+    root = Path("config/nuclei_templates")
+    allowlist = json.loads((root / "allowlist.json").read_text(encoding="utf-8"))
+    for ref, entry in allowlist["templates"].items():
+        tpl_path = root / entry["file"]
+        assert tpl_path.is_file(), f"Missing template for {ref}: {tpl_path}"
+        normalized = tpl_path.read_bytes().replace(b"\r\n", b"\n")
+        assert hashlib.sha256(normalized).hexdigest() == entry["sha256"], (
+            f"SHA-256 mismatch for {ref}"
+        )
+        text = normalized.decode("utf-8")
+        for forbidden in ("(?!", "(?=", "(?<!", "(?<="):
+            assert forbidden not in text, (
+                f"Template {ref} uses non-RE2 Perl lookaround {forbidden!r}"
+            )

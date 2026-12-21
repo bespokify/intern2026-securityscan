@@ -29,7 +29,7 @@
     "tpl-geoserver-cve-2024-36401-safe-version": {
       "template_id": "geoserver-cve-2024-36401-safe-version",
       "file": "geoserver-cve-2024-36401-safe-version.yaml",
-      "sha256": "2513effa444566d4540912c2e91acb8251069c0c0e516ce86249bb0aeb94b001",
+      "sha256": "7b02a6db3aa3af1d4b8b8f79e1f1ff7c38420a21be0ddd3023a6fb2b1f72502b",
       "cve_ids": ["CVE-2024-36401"],
       "tags": ["safe", "http", "cve", "geoserver"],
       "description": "Non-destructive GET-only GeoServer version check for CVE-2024-36401 without evaluation payloads."
