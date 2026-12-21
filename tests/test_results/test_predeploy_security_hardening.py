@@ -19,6 +19,7 @@ from _builders import draft, tool_step
 from websecuritycheck.__main__ import _parse_headers
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.checks.misconfig_audit import (
+    _MAX_PROBE_BODY_BYTES,
     MisconfigProbeResult,
     run_misconfig_probes_detailed,
 )
@@ -263,6 +264,37 @@ def test_dynamic_probes_fail_closed_on_connect_and_tls_errors() -> None:
     assert tls_report.gate_decision != "PASS"
     assert tls_report.exit_code != 0
 
+    def nested_tls_fail(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.env":
+            inner = ssl.SSLCertVerificationError("bad cert")
+            mid = RuntimeError("wrapped transport failure")
+            mid.__cause__ = inner
+            outer = httpx.ConnectError("connection aborted")
+            outer.__cause__ = mid
+            raise outer
+        return httpx.Response(404)
+
+    nested_res = asyncio.run(
+        run_misconfig_probes_detailed(
+            "https://app.local",
+            authorized_scope=["https://app.local"],
+            transport=httpx.MockTransport(nested_tls_fail),
+        )
+    )
+    assert nested_res.probes_succeeded > 0
+    assert any("SSLError" in err for err in nested_res.errors)
+
+    nested_report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://app.local",
+            authorized_scope=["https://app.local"],
+            transport=httpx.MockTransport(nested_tls_fail),
+        )
+    )
+    assert any("TLS" in err or "SSLError" in err for err in nested_report.operational_errors)
+    assert nested_report.gate_decision != "PASS"
+    assert nested_report.exit_code != 0
+
 
 # 3. Dynamic probe headers, cookies, URL building, streaming, .env, HEAD ---
 
@@ -273,9 +305,18 @@ def test_dynamic_probes_scrub_sensitive_headers_cookies_urls_stream_and_detect_v
     seen_urls: list[str] = []
 
     class OversizedStream(httpx.AsyncByteStream):
+        def __init__(self) -> None:
+            self.chunks_yielded = 0
+            self.bytes_yielded = 0
+
         async def __aiter__(self):
             for _ in range(100):
-                yield b"A" * 16384  # 1.6 MiB total if uncapped
+                chunk = b"A" * 16384  # 1.6 MiB total if uncapped
+                self.chunks_yielded += 1
+                self.bytes_yielded += len(chunk)
+                yield chunk
+
+    oversized_stream = OversizedStream()
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_headers.append({k.casefold(): v for k, v in request.headers.items()})
@@ -294,7 +335,7 @@ def test_dynamic_probes_scrub_sensitive_headers_cookies_urls_stream_and_detect_v
                 text="0123456789abcdef0123456789abcdef01234567\n",
             )
         if request.url.path == "/api/openapi.json":
-            return httpx.Response(200, stream=OversizedStream(), request=request)
+            return httpx.Response(200, stream=oversized_stream, request=request)
         return httpx.Response(404, headers={"Set-Cookie": "leak_sid=from_server; Path=/"})
 
     headers = {name: f"secret-{name}" for name in SENSITIVE_HEADER_NAMES}
@@ -317,11 +358,63 @@ def test_dynamic_probes_scrub_sensitive_headers_cookies_urls_stream_and_detect_v
             assert sensitive not in hdrs
         assert hdrs.get("x-safe-trace") == "trace-123"
 
+    assert oversized_stream.bytes_yielded == _MAX_PROBE_BODY_BYTES
+    assert oversized_stream.chunks_yielded == _MAX_PROBE_BODY_BYTES // 16384
+
     by_cat = {f.category: f for f in res.findings}
     assert "EXPOSED_ENV_FILE" in by_cat
     assert "supersecret" not in by_cat["EXPOSED_ENV_FILE"].evidence_excerpt
     assert "EXPOSED_GIT_HEAD" in by_cat
     assert "0123456789abcdef0123456789abcdef01234567" in by_cat["EXPOSED_GIT_HEAD"].evidence_excerpt
+
+
+def test_dynamic_probes_strip_target_url_userinfo_and_basic_auth() -> None:
+    from types import SimpleNamespace
+
+    from websecuritycheck.checks.misconfig_audit import _build_probe_url
+
+    assert _build_probe_url("https://user:pass@app.local/api", "/.env") == (
+        "https://app.local/api/.env"
+    )
+    assert _build_probe_url("https://u@p@app.local:8443/api?x=1", "/.env") == (
+        "https://app.local:8443/api/.env"
+    )
+
+    seen_urls: list[str] = []
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(404)
+
+    # First, scope_guard itself refuses userinfo URLs against a credential-free scope.
+    with pytest.raises(ValueError, match="outside authorized_scope"):
+        asyncio.run(
+            run_misconfig_probes_detailed(
+                "https://user:pass@app.local/api",
+                authorized_scope=["https://app.local"],
+                transport=httpx.MockTransport(handler),
+            )
+        )
+
+    # Second, even if scope_guard permits the call, _build_probe_url strips userinfo so
+    # httpx never transmits Basic Auth or user:pass@ on unauthenticated probes.
+    with patch(
+        "websecuritycheck.checks.misconfig_audit.in_scope",
+        return_value=SimpleNamespace(allowed=True),
+    ):
+        asyncio.run(
+            run_misconfig_probes_detailed(
+                "https://user:pass@app.local/api",
+                authorized_scope=["https://app.local"],
+                transport=httpx.MockTransport(handler),
+            )
+        )
+
+    assert "https://app.local/api/.env" in seen_urls
+    assert all("user:pass@" not in u for u in seen_urls)
+    assert all(auth is None for auth in seen_auth)
 
 
 # 4. Redacted exports & CSP ------------------------------------------------
@@ -418,7 +511,11 @@ def test_results_export_redacts_target_evidence_and_error_message() -> None:
                 code="E_HTTP",
             )
         ],
-        trace=[tool_step()],
+        trace=[
+            tool_step(
+                summary=f"Called {secret_url} with Bearer eyJhbGciOiJIUzI1NiJ9"
+            )
+        ],
         run_id="r-sec",
     )
 
@@ -430,6 +527,36 @@ def test_results_export_redacts_target_evidence_and_error_message() -> None:
         assert "SECRET123" not in blob
         assert "user:pass" not in blob
         assert "eyJhbGciOiJIUzI1NiJ9" not in blob
+
+
+def test_results_export_redacts_trace_step_summary_and_detail() -> None:
+    from websecuritycheck.results.models import TraceStep
+
+    secret_url = "https://user:pass@app.example.com/?api_key=TRACESECRET99"
+    res = CheckResult.build(
+        check="headers",
+        target="https://app.example.com",
+        output=CheckOutput(findings=[draft()]),
+        errors=[],
+        trace=[
+            TraceStep(
+                id="s1",
+                kind="tool_call",
+                name="probe_http",
+                status="ok",
+                summary=f"Fetched {secret_url} Authorization: Bearer trace_tok_888",
+                detail=f"Detail {secret_url} Bearer trace_tok_888",
+            )
+        ],
+        run_id="r-trace-sec",
+    )
+
+    json_text = to_json(res)
+    sarif_text = json.dumps(to_sarif(res))
+    for blob in (json_text, sarif_text):
+        assert "TRACESECRET99" not in blob
+        assert "user:pass" not in blob
+        assert "trace_tok_888" not in blob
 
 
 # 5. Blocker suppression guard ---------------------------------------------

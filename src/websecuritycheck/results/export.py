@@ -153,11 +153,27 @@ def _redact_check_result(result: CheckResult) -> CheckResult:
         if result.notes
         else result.notes
     )
+    safe_trace = [
+        step.model_copy(
+            update={
+                "summary": redact_inline_text(
+                    step.summary, max_chars=max(len(step.summary) + 256, 2000)
+                ),
+                "detail": (
+                    redact_inline_text(step.detail, max_chars=max(len(step.detail) + 256, 2000))
+                    if step.detail is not None
+                    else None
+                ),
+            }
+        )
+        for step in result.trace
+    ]
     return result.model_copy(
         update={
             "target": safe_target,
             "findings": safe_findings,
             "errors": safe_errors,
+            "trace": safe_trace,
             "notes": safe_notes,
         }
     )

@@ -86,16 +86,27 @@ class _ProbeResponse:
 
 def _build_probe_url(target_url: str, suffix: str) -> str:
     parts = urlsplit(target_url)
+    netloc = parts.netloc.rsplit("@", 1)[-1]
     base_path = parts.path.rstrip("/")
     rel_suffix = suffix if suffix.startswith("/") else f"/{suffix}"
     probe_path = f"{base_path}{rel_suffix}"
-    return urlunsplit((parts.scheme, parts.netloc, probe_path, "", ""))
+    return urlunsplit((parts.scheme, netloc, probe_path, "", ""))
+
+
+def _has_ssl_error_in_chain(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLError):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _format_probe_error(label: str, exc: BaseException) -> str:
-    cause = exc.__cause__ or exc.__context__
-    cause_tag = f" ({type(cause).__name__})" if isinstance(cause, ssl.SSLError) else ""
-    return redact_text(f"{label}: {type(exc).__name__}{cause_tag}: {exc}", max_chars=240)
+    ssl_tag = " (SSLError)" if _has_ssl_error_in_chain(exc) else ""
+    return redact_text(f"{label}: {type(exc).__name__}{ssl_tag}: {exc}", max_chars=240)
 
 
 async def _bounded_probe_request(
@@ -120,7 +131,7 @@ async def _bounded_probe_request(
             remaining = max_bytes - total
             if remaining <= 0:
                 break
-            if len(chunk) > remaining:
+            if len(chunk) >= remaining:
                 chunks.append(chunk[:remaining])
                 total += remaining
                 break
