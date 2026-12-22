@@ -45,12 +45,12 @@ REPORT_BRAND_LOGO_HTML = (
 
 REPORT_THEME_TOGGLE_HTML = (
     '<button type="button" class="theme-toggle" data-theme-toggle '
-    'aria-label="Toggle color theme" aria-pressed="false">'
+    'aria-label="Switch to light mode">'
     '<svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">'
     '<circle cx="12" cy="12" r="4"></circle>'
     '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41'
     'M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>'
-    '<svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden>'
+    '<svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">'
     '<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg>'
     "</button>"
 )
@@ -71,8 +71,6 @@ REPORT_INTERACTIVE_JS = """(function(){
     document.querySelectorAll("details[data-audit-details]")
   );
   var themeBtn = document.querySelector("[data-theme-toggle]");
-  var sunIcon = themeBtn ? themeBtn.querySelector(".icon-sun") : null;
-  var moonIcon = themeBtn ? themeBtn.querySelector(".icon-moon") : null;
 
   function readSavedTheme(){
     try {
@@ -96,16 +94,12 @@ REPORT_INTERACTIVE_JS = """(function(){
       }, 540);
     }
     root.setAttribute("data-theme", mode);
-    if (sunIcon && moonIcon){
-      sunIcon.hidden = mode !== "dark";
-      moonIcon.hidden = mode !== "light";
-    }
     if (themeBtn){
       themeBtn.setAttribute(
         "aria-label",
         mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
       );
-      themeBtn.setAttribute("aria-pressed", mode === "light" ? "true" : "false");
+      themeBtn.removeAttribute("aria-pressed");
     }
     try {
       window.localStorage.setItem("websec-report-theme", mode);
@@ -394,6 +388,9 @@ a{color:inherit}
 .theme-toggle svg{width:15px;height:15px;fill:none;stroke:currentColor;
   stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .theme-toggle:hover{border-color:var(--heromut)}
+.theme-toggle .icon-moon{display:none}
+html[data-theme="light"] .theme-toggle .icon-sun{display:none}
+html[data-theme="light"] .theme-toggle .icon-moon{display:block}
 .herogrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(250px,0.85fr);
   gap:32px;align-items:center}
 .hero-info{min-width:0}

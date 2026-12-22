@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; script-src 'sha256-/jxmqa9hn4En0dZJA9CusTpSvoacA6ZWhVqWgPYLoCI='"><title>WebSecuritySDK Pre-Deploy Report</title><style>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; script-src 'sha256-g0iTUHZiEHDpKptab+lIUuRpaTtP4xMOaQd6SPiKHwk='"><title>WebSecuritySDK Pre-Deploy Report</title><style>
 :root{
   color-scheme:dark;
   --bg:#000000; --bg-elev:#0a0a0a; --card:#0f0f0f; --card-2:#161616;
@@ -107,6 +107,9 @@ a{color:inherit}
 .theme-toggle svg{width:15px;height:15px;fill:none;stroke:currentColor;
   stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .theme-toggle:hover{border-color:var(--heromut)}
+.theme-toggle .icon-moon{display:none}
+html[data-theme="light"] .theme-toggle .icon-sun{display:none}
+html[data-theme="light"] .theme-toggle .icon-moon{display:block}
 .herogrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(250px,0.85fr);
   gap:32px;align-items:center}
 .hero-info{min-width:0}
@@ -384,8 +387,8 @@ table.sum td.layers-cell{overflow-wrap:normal;word-break:normal}
 </style></head><body><div class="report-blobs-wrap" aria-hidden="true"><svg class="report-blobs" viewBox="0 0 1440 2200" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><path class="hi" d='M914,-60 C954,82 864,222 1014,307 C1164,392 1304,272 1500,342'/><path d='M938,-60 C978,72 888,208 1038,289 C1188,372 1304,256 1500,320'/><path d='M962,-60 C1002,62 912,194 1062,271 C1212,352 1304,240 1500,298'/><path class="hi" d='M986,-60 C1026,52 936,180 1086,253 C1236,332 1304,224 1500,276'/><path d='M1010,-60 C1050,42 960,166 1110,235 C1260,312 1304,208 1500,254'/><path d='M1034,-60 C1074,32 984,152 1134,217 C1284,292 1304,192 1500,232'/><path class="hi" d='M-80,801 C120,721 290,831 305,991 C320,1151 190,1286 -80,1311'/><path d='M-80,825 C108,745 272,855 285,1015 C298,1175 174,1310 -80,1335'/><path class="hi" d='M-80,849 C96,769 254,879 265,1039 C276,1199 158,1334 -80,1359'/><path d='M-80,873 C84,793 236,903 245,1063 C254,1223 142,1358 -80,1383'/><path d='M-80,897 C72,817 218,927 225,1087 C232,1247 126,1382 -80,1407'/><path class="hi" d='M1500,1513 C1287,1468 1122,1573 1102,1738 C1082,1903 1237,2033 1500,2048'/><path d='M1500,1537 C1301,1492 1140,1597 1122,1762 C1104,1927 1253,2057 1500,2072'/><path d='M1500,1561 C1315,1516 1158,1621 1142,1786 C1126,1951 1269,2081 1500,2096'/><path class="hi" d='M1500,1585 C1329,1540 1176,1645 1162,1810 C1148,1975 1285,2105 1500,2120'/><path d='M1500,1609 C1343,1564 1194,1669 1182,1834 C1170,1999 1301,2129 1500,2144'/></svg></div><div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/></svg></span>
     <span class="brand">WebSecurity SDK</span>
-    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 07:49 UTC</span>
-      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false"><svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg></button></div></div>
+    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 09:40 UTC</span>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode"><svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg></button></div></div>
   <div class="herogrid">
     <div class="hero-info">
       <span class="badge-eyebrow eyebrow gate-warn"><i class="dot"></i>Pre-deploy gate
@@ -577,8 +580,6 @@ table.sum td.layers-cell{overflow-wrap:normal;word-break:normal}
     document.querySelectorAll("details[data-audit-details]")
   );
   var themeBtn = document.querySelector("[data-theme-toggle]");
-  var sunIcon = themeBtn ? themeBtn.querySelector(".icon-sun") : null;
-  var moonIcon = themeBtn ? themeBtn.querySelector(".icon-moon") : null;
 
   function readSavedTheme(){
     try {
@@ -602,16 +603,12 @@ table.sum td.layers-cell{overflow-wrap:normal;word-break:normal}
       }, 540);
     }
     root.setAttribute("data-theme", mode);
-    if (sunIcon && moonIcon){
-      sunIcon.hidden = mode !== "dark";
-      moonIcon.hidden = mode !== "light";
-    }
     if (themeBtn){
       themeBtn.setAttribute(
         "aria-label",
         mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
       );
-      themeBtn.setAttribute("aria-pressed", mode === "light" ? "true" : "false");
+      themeBtn.removeAttribute("aria-pressed");
     }
     try {
       window.localStorage.setItem("websec-report-theme", mode);

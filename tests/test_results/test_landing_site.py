@@ -35,12 +35,9 @@ def test_landing_site_files_exist_and_contain_required_sections_and_benchmarks()
         "20/20",
         "8/8",
         "21/24",
-        "87.5%",
-        "5/6",
-        "83.3%",
         "10/12",
-        "3/3 PASS",
-        "2/2 PASS",
+        "3/3",
+        "0 critical or high false positives",
         "demo/scan-report.html",
         "demo/predeploy-report.html",
     ):
@@ -113,15 +110,143 @@ def test_landing_site_strix_modes_keygraph_layers_and_nonfixed_blobs() -> None:
     # Icon-only light/dark toggle
     assert "icon-sun" in index_html and "icon-moon" in index_html
 
-    # Strix-style 3 CLI Modes showcase
+    # Strix-style 2 Core Modes showcase
     for token in ("modes-showcase", "data-mode-step", "data-mode-panel", "modes-window"):
         assert token in index_html, f"Missing Strix mode hook: {token}"
 
-    # Keygraph-style stacked 3-layer diagram
-    for token in ("layer-stack", "layer-row", "layer-disc"):
-        assert token in index_html, f"Missing Keygraph layer hook: {token}"
+    # Scroll-highlighted converging architecture pipeline
+    for token in ("arch-scroll-track", "arch-diagram", "data-arch-step"):
+        assert token in index_html, f"Missing architecture pipeline hook: {token}"
 
     # Safe JS with mode switching and zero unsafe sinks
     assert "data-mode-step" in app_js and "data-mode-panel" in app_js
     for pat in FORBIDDEN_JS_PATTERNS:
         assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
+
+
+def test_architecture_isometric_svg_has_markers_hit_targets_and_four_stages() -> None:
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    styles_css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+
+    assert 'id="arch-arrow"' in index_html
+    assert 'marker-end="url(#arch-arrow)"' in index_html
+    assert "iso-shadow" in index_html
+    assert "iso-hit" in index_html
+    for idx in range(4):
+        assert f'data-stage="{idx}"' in index_html
+        assert f'data-arch-detail="{idx}"' in index_html
+
+    for token in (
+        "--iso-top:",
+        "--iso-left:",
+        "--iso-right:",
+        "--iso-shadow:",
+        ".arch-stage:focus-visible",
+        "translateY(",
+    ):
+        assert token in styles_css, f"Missing isometric CSS token/rule: {token}"
+
+
+def test_architecture_svg_uses_soft_shadows_and_smooth_bezier_connectors() -> None:
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    styles_css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="iso-soft-shadow"' in index_html
+    assert "feGaussianBlur" in index_html
+    assert 'filter="url(#iso-soft-shadow)"' in index_html
+    assert 'id="arch-split"' in index_html
+
+    edge_paths = re.findall(r'<path class="arch-edge[^"]*"[^>]*\sd="([^"]+)"', index_html)
+    assert len(edge_paths) >= 8
+    for d in edge_paths:
+        assert "Q" in d or "C" in d, f"Expected smooth Bezier curve in edge path: {d}"
+
+    assert "--mono-accent-soft:" in styles_css
+    for color_token in ("--bk-red:", "--bk-blue:", "--bk-gold:"):
+        assert color_token not in styles_css, f"Unexpected color token left behind: {color_token}"
+
+    assert "data-active-stage" in app_js
+    assert "data-active-stage" in index_html
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
+
+
+def test_landing_backdrop_uses_report_style_blobs_and_two_smooth_vortices() -> None:
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    styles_css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Must not use the old body-level giant stretched SVG
+    assert 'viewBox="0 0 1440 6800"' not in index_html
+
+    # Five section-anchored backdrop layers totaling 26 smooth contour paths
+    assert len(re.findall(r'<div class="section-bg"', index_html)) == 5
+    contour_svgs = re.findall(
+        r'<svg class="bg-contours"[^>]*>(.*?)</svg>',
+        index_html,
+        flags=re.S,
+    )
+    assert len(contour_svgs) == 5, f"Expected 5 bg-contours SVGs, got {len(contour_svgs)}"
+    total_blob_paths = sum(len(re.findall(r"<path\b", svg)) for svg in contour_svgs)
+    assert total_blob_paths == 26, f"Expected 26 contour blob paths, got {total_blob_paths}"
+
+    # Sticky scroll wrappers must directly own their backdrop so blobs stay static during scroll
+    assert re.search(
+        r'<div class="modes-sticky">\s*<div class="section-bg"', index_html
+    )
+    assert re.search(
+        r'<div class="arch-sticky">\s*<div class="section-bg"', index_html
+    )
+
+    # Exactly 2 dedicated fixed vortex SVG hosts (hero + benchmarks)
+    vortex_hosts = re.findall(r'<svg class="vortex-svg[^"]*"[^>]*>', index_html)
+    assert len(vortex_hosts) == 2
+    assert 'data-vortex="hero"' in index_html
+    assert 'data-vortex="benchmarks"' in index_html
+
+    # Non-fixed CSS rules + radial fade mask + clipped normal sections
+    section_bg_block = re.search(r"\.section-bg\s*\{([^}]*)\}", styles_css)
+    assert section_bg_block is not None
+    assert "position: absolute" in section_bg_block.group(1)
+    assert "overflow: hidden" in section_bg_block.group(1)
+
+    bg_block = re.search(r"\.bg-contours\s*\{([^}]*)\}", styles_css)
+    assert bg_block is not None
+    assert "position: absolute" in bg_block.group(1)
+    assert "position: fixed" not in bg_block.group(1)
+
+    vortex_block = re.search(r"\.vortex-svg\s*\{([^}]*)\}", styles_css)
+    assert vortex_block is not None
+    assert "closest-side" in vortex_block.group(1)
+    assert "mask-image:" in vortex_block.group(1)
+    assert "pointer-events: none" in vortex_block.group(1)
+
+    for sticky_sel in (r"\.modes-sticky\s*\{", r"\.arch-sticky\s*\{"):
+        s_block = re.search(sticky_sel + r"([^}]*)\}", styles_css)
+        assert s_block is not None and "overflow: hidden" not in s_block.group(1)
+
+    assert "--line-stroke: rgba(241, 238, 231, 0.14);" in styles_css
+    for selector in (r"\.hero\s*\{", r"#benchmarks\s*\{", r"#demo\s*\{"):
+        block = re.search(selector + r"([^}]*)\}", styles_css)
+        assert block is not None and "overflow: hidden" in block.group(1), (
+            f"Expected overflow: hidden on {selector}"
+        )
+
+    assert "[data-vortex]" in app_js
+    assert '" Q"' in app_js
+    assert "Math.random" not in app_js, "Dotted vortices must use fixed positions, not random"
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
+
+
+def test_docs_page_exists_and_all_copy_targets_resolve() -> None:
+    docs_path = SITE_DIR / "docs.html"
+    assert docs_path.is_file(), "docs/site/docs.html must exist for primary nav link"
+    docs_html = docs_path.read_text(encoding="utf-8")
+    target_ids = re.findall(r'data-copy-target="([^"]+)"', docs_html)
+    assert target_ids, "Expected copy buttons in docs.html"
+    for target_id in target_ids:
+        assert f'id="{target_id}"' in docs_html, f"Missing copy target #{target_id} in docs.html"
+    assert "operational errors" in docs_html
+    assert "--approved-by" in docs_html
