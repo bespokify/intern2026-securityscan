@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>WebSecuritySDK — Hybrid SAST, Verified PoC &amp; Pre-deploy Gate</title>
   <meta name="description" content="Self-contained security scanner combining Opengrep taint analysis, active PoC verification, and deterministic pre-deploy gates.">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -49,7 +50,7 @@
   <header class="nav">
     <div class="nav-in">
       <a class="brand" href="#top">
-        <span class="brand-dot">&#9678;</span>
+        <span class="brand-dot" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/></svg></span>
         <span>WebSecuritySDK</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -57,9 +58,8 @@
         <a href="#architecture">Architecture</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#demo">Live Demo</a>
-        <a href="#diff">JSON Diff</a>
       </nav>
-      <span class="nav-badge">v0.2.0 &middot; GHCR</span>
+      <a class="nav-cta" href="#quickstart">Download</a>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false">
         <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="4"></circle>
@@ -75,7 +75,6 @@
   <main id="top">
     <section class="hero">
       <div class="container">
-        <span class="eyebrow"><span class="pulse"></span>ghcr.io/bespokify/websec-injection:v0.2.0</span>
         <h1>Prove what is actually exploitable before deploy.</h1>
         <p class="hero-sub">
           WebSecuritySDK reads your source code, tests the running app, and verifies real
@@ -83,10 +82,9 @@
         </p>
         <div class="hero-ctas">
           <a class="btn btn-primary" href="#demo">Open Live Demo Report &rarr;</a>
-          <a class="btn btn-secondary" href="#diff">Compare 2 JSON Reports</a>
         </div>
 
-        <div class="terminal" role="region" aria-label="Docker quickstart commands">
+        <div class="terminal" id="quickstart" role="region" aria-label="Docker quickstart commands">
           <div class="term-bar">
             <button type="button" class="term-tab active" data-cmd-tab="pull" aria-pressed="true">docker pull</button>
             <button type="button" class="term-tab" data-cmd-tab="doctor" aria-pressed="false">doctor</button>
@@ -429,41 +427,6 @@
           </div>
         </div>
         <iframe class="demo-frame" id="demo-frame" title="Live Demo Report" src="demo/scan-report.html" loading="lazy"></iframe>
-      </div>
-    </section>
-
-    <section class="section" id="diff">
-      <div class="container">
-        <div class="section-kicker">Client-Side Utility</div>
-        <h2>Compare 2 JSON Reports (Before vs After Diff)</h2>
-        <p class="section-lead">Runs 100% in your browser — report files never leave your machine. Supports both <code>predeploy-report.json</code> and <code>scan-report.json</code>.</p>
-        <div class="diff-controls">
-          <label class="file-field">Before JSON
-            <input type="file" id="diff-before" accept=".json,application/json">
-          </label>
-          <label class="file-field">After JSON
-            <input type="file" id="diff-after" accept=".json,application/json">
-          </label>
-          <button type="button" class="btn btn-secondary" id="load-sample-diff">Load Sample Diff</button>
-        </div>
-        <div class="diff-error" id="diff-error" hidden></div>
-        <div id="diff-results" hidden>
-          <div class="diff-summary" id="diff-summary"></div>
-          <div class="bench-table-wrap">
-            <table class="bench">
-              <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Severity / Verdict</th>
-                  <th>Finding ID</th>
-                  <th>Category / CWE</th>
-                  <th>Title / Endpoint</th>
-                </tr>
-              </thead>
-              <tbody id="diff-tbody"></tbody>
-            </table>
-          </div>
-        </div>
       </div>
     </section>
   </main>

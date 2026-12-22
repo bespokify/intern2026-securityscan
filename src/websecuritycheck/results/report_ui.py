@@ -19,6 +19,30 @@ import html
 import math
 from collections.abc import Sequence
 
+REPORT_BRAND_LOGO_HTML = (
+    '<span class="logo" aria-hidden="true">'
+    '<svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg">'
+    '<path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939'
+    "C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924"
+    "C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551"
+    "C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995"
+    'C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/>'
+    '<path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698'
+    "L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094"
+    'C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/>'
+    '<path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018'
+    "L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497"
+    'C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/>'
+    '<path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0'
+    "C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641"
+    "C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076"
+    "C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982"
+    "C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982"
+    "C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912"
+    'C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/>'
+    "</svg></span>"
+)
+
 REPORT_THEME_TOGGLE_HTML = (
     '<button type="button" class="theme-toggle" data-theme-toggle '
     'aria-label="Toggle color theme" aria-pressed="false">'
@@ -41,6 +65,7 @@ REPORT_INTERACTIVE_JS = """(function(){
   var blockerBtn = document.querySelector("[data-blocker-toggle]");
   var viewBtns = Array.prototype.slice.call(document.querySelectorAll("[data-view-mode]"));
   var filterBtns = Array.prototype.slice.call(document.querySelectorAll("[data-filter-group]"));
+  var cselects = Array.prototype.slice.call(document.querySelectorAll("[data-cselect]"));
   var copyBtns = Array.prototype.slice.call(document.querySelectorAll("[data-copy-for]"));
   var auditDetails = Array.prototype.slice.call(
     document.querySelectorAll("details[data-audit-details]")
@@ -146,6 +171,56 @@ REPORT_INTERACTIVE_JS = """(function(){
       });
       applyFilters();
     });
+  });
+
+  function closeAllSelects(except){
+    cselects.forEach(function(cs){
+      if (cs === except) return;
+      var trig = cs.querySelector(".cselect-trigger");
+      var menu = cs.querySelector(".cselect-menu");
+      cs.classList.remove("open");
+      if (trig) trig.setAttribute("aria-expanded", "false");
+      if (menu) menu.hidden = true;
+    });
+  }
+
+  cselects.forEach(function(cs){
+    var group = cs.dataset.filterSelect;
+    var trig = cs.querySelector(".cselect-trigger");
+    var valEl = cs.querySelector(".cselect-value");
+    var menu = cs.querySelector(".cselect-menu");
+    var opts = Array.prototype.slice.call(cs.querySelectorAll(".cselect-opt"));
+    if (!trig || !menu) return;
+
+    trig.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      var willOpen = menu.hidden;
+      closeAllSelects(cs);
+      menu.hidden = !willOpen;
+      cs.classList.toggle("open", willOpen);
+      trig.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+
+    opts.forEach(function(opt){
+      opt.addEventListener("click", function(ev){
+        ev.stopPropagation();
+        var value = opt.dataset.value || "ALL";
+        state.filters[group] = value;
+        opts.forEach(function(o){
+          var active = o === opt;
+          o.classList.toggle("active", active);
+          o.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        if (valEl) valEl.textContent = (opt.textContent || "").trim();
+        closeAllSelects(null);
+        applyFilters();
+      });
+    });
+  });
+
+  document.addEventListener("click", function(){ closeAllSelects(null); });
+  document.addEventListener("keydown", function(ev){
+    if (ev.key === "Escape") closeAllSelects(null);
   });
 
   if (blockerBtn){
@@ -306,10 +381,9 @@ a{color:inherit}
 .hbar{display:flex;align-items:center;gap:12px;font-size:12px;
   color:var(--heromut);margin-bottom:26px}
 .hbar .logo{display:inline-flex;align-items:center;justify-content:center;
-  width:30px;height:30px;border-radius:8px;background:var(--heroink);
-  color:var(--hero);font-weight:800;flex:none}
-.hbar .brand{color:var(--heroink);font-weight:600;letter-spacing:-.01em}
-.hbar .brand small{display:block;color:var(--heromut);font-weight:500;font-size:10.5px}
+  width:24px;height:24px;color:var(--heroink);flex:none}
+.hbar .logo svg{width:24px;height:24px;display:block}
+.hbar .brand{color:var(--heroink);font-weight:600;font-size:14.5px;letter-spacing:-.015em}
 .hbar .pills{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;
   justify-content:flex-end}
 .hbar .pill{border:1px solid var(--heroline);border-radius:999px;padding:5px 11px;
@@ -326,8 +400,13 @@ a{color:inherit}
 .hero-chart{background:var(--card);border:1px solid var(--line);
   border-radius:14px;padding:18px 20px;display:flex;justify-content:center;
   box-shadow:var(--shadow-sm)}
-.badge-eyebrow{display:inline-block;border:1px solid var(--heroline);background:var(--herocode);
-  color:var(--heromut);border-radius:999px;padding:5px 12px;margin-bottom:16px}
+.badge-eyebrow{display:inline-flex;align-items:center;gap:7px;
+  border:1px solid var(--heroline);background:var(--herocode);
+  color:var(--heromut);border-radius:999px;padding:6px 13px;margin-bottom:16px}
+.badge-eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--mut);flex:none}
+.badge-eyebrow.gate-block .dot{background:var(--err)}
+.badge-eyebrow.gate-warn .dot{background:var(--warn)}
+.badge-eyebrow.gate-pass .dot{background:var(--good)}
 h1.big{font-size:clamp(34px,4.5vw,48px);line-height:1.05;letter-spacing:-.035em;margin:0 0 16px;
   font-weight:500}
 h1.big .hl{color:var(--sqli)}
@@ -389,6 +468,31 @@ h1.big .hl-clean{color:#4ade80}
 .fbtn:hover,.vbtn:hover{border-color:var(--border-hi);color:var(--ink)}
 .fbtn.active{background:var(--pill-bg);border-color:var(--pill-bg);color:var(--pill-ink)}
 .fbtn.blocker-btn.active{background:var(--err);border-color:var(--err);color:#fff}
+.cselect{position:relative;display:inline-block}
+.cselect-trigger{display:inline-flex;align-items:center;justify-content:space-between;
+  gap:10px;border:1px solid var(--border-hi);background:var(--bg-elev);color:var(--ink);
+  border-radius:999px;padding:5px 12px 5px 13px;font-size:11.5px;font-weight:500;
+  font-family:inherit;cursor:pointer;min-width:154px;
+  transition:border-color .15s,background-color .15s}
+.cselect-trigger:hover,.cselect.open .cselect-trigger{
+  border-color:var(--mut);background:var(--card-2)}
+.cselect-trigger:focus-visible{outline:1.5px solid var(--ink);outline-offset:1px}
+.cselect-chev{width:13px;height:13px;color:var(--mut);flex:none;fill:none;
+  stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  transition:transform .18s ease}
+.cselect.open .cselect-chev{transform:rotate(180deg);color:var(--ink)}
+.cselect-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:100%;
+  width:max-content;max-width:260px;max-height:260px;overflow-y:auto;z-index:25;
+  background:var(--card);border:1px solid var(--border-hi);border-radius:12px;
+  padding:5px;box-shadow:var(--shadow-md);display:flex;flex-direction:column;gap:2px}
+.cselect-opt{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;text-align:left;border:0;background:transparent;color:var(--mut);
+  padding:7px 10px;border-radius:8px;font-size:12px;font-weight:500;
+  font-family:inherit;cursor:pointer;white-space:nowrap;
+  transition:background-color .12s,color .12s}
+.cselect-opt:hover{background:var(--card-2);color:var(--ink)}
+.cselect-opt.active{background:var(--pill-bg);color:var(--pill-ink);font-weight:600}
+.filter-group.select-group{margin-left:auto}
 .view-tabs{display:inline-flex;background:var(--bg-elev);border:1px solid var(--line);
   padding:3px;border-radius:999px;gap:2px}
 .vbtn{border:0;background:transparent;padding:4px 11px}
@@ -426,14 +530,15 @@ body.view-full .audit-meta{display:inline}
 .sec-h .note{color:var(--mut);font-size:12.5px;margin-left:auto}
 
 /* summary table ---------------------------------------------------------- */
-table.sum{width:100%;border-collapse:separate;border-spacing:0;
+table.sum{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;
   background:var(--card);border:1px solid var(--line);border-radius:12px;
   overflow:hidden;font-size:12.5px;box-shadow:var(--shadow-sm)}
 table.sum th{font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.07em;
   text-transform:uppercase;color:var(--faint);text-align:left;padding:10px 12px;
-  border-bottom:1px solid var(--line);background:var(--bg-elev)}
+  border-bottom:1px solid var(--line);background:var(--bg-elev);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
 table.sum td{padding:11px 12px;border-bottom:1px solid var(--line2);
-  vertical-align:middle;color:var(--ink)}
+  vertical-align:middle;color:var(--ink);overflow-wrap:anywhere;word-break:break-word}
 table.sum tr:last-child td{border-bottom:0}
 table.sum tr{break-inside:avoid}
 table.sum td.n{font:600 11px/1 "JetBrains Mono",ui-monospace,monospace;color:var(--faint)}
@@ -669,13 +774,51 @@ def render_report_blobs_svg(seed: str = "report") -> str:
     )
 
 
+def render_custom_select_html(
+    *,
+    group: str,
+    label: str,
+    all_label: str,
+    options: Sequence[tuple[str, str]],
+) -> str:
+    """Render a theme-matched, zero-XSS custom dropdown filter control."""
+    esc_group = html.escape(group, quote=True)
+    esc_label = html.escape(label, quote=True)
+    esc_all = html.escape(all_label, quote=True)
+    opt_parts = [
+        '<button type="button" class="cselect-opt active" role="option" '
+        f'data-value="ALL" aria-selected="true">{esc_all}</button>'
+    ]
+    for value, text in options:
+        esc_val = html.escape(value, quote=True)
+        esc_txt = html.escape(text, quote=True)
+        opt_parts.append(
+            '<button type="button" class="cselect-opt" role="option" '
+            f'data-value="{esc_val}" aria-selected="false">{esc_txt}</button>'
+        )
+    return (
+        '<div class="filter-group select-group">'
+        f'<span class="filter-label">{esc_label}</span>'
+        f'<div class="cselect" data-cselect data-filter-select="{esc_group}">'
+        '<button type="button" class="cselect-trigger" aria-haspopup="listbox" '
+        f'aria-expanded="false" aria-label="Filter by {esc_label}">'
+        f'<span class="cselect-value">{esc_all}</span>'
+        '<svg class="cselect-chev" viewBox="0 0 24 24" aria-hidden="true">'
+        '<path d="M6 9l6 6 6-6"></path></svg></button>'
+        '<div class="cselect-menu" role="listbox" hidden>'
+        f'{"".join(opt_parts)}</div></div></div>'
+    )
+
+
 __all__ = [
     "REPORT_BASE_CSS",
+    "REPORT_BRAND_LOGO_HTML",
     "REPORT_CSP_META",
     "REPORT_INTERACTIVE_JS",
     "REPORT_THEME_TOGGLE_HTML",
     "build_report_csp_meta",
     "compute_script_sha256",
+    "render_custom_select_html",
     "render_distribution_pie_svg",
     "render_interactive_script_tag",
     "render_report_blobs_svg",

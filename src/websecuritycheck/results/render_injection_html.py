@@ -24,8 +24,10 @@ from websecuritycheck.policy.redaction import redact_text
 from websecuritycheck.results.export import safe_write_text
 from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
+    REPORT_BRAND_LOGO_HTML,
     REPORT_CSP_META,
     REPORT_THEME_TOGGLE_HTML,
+    render_custom_select_html,
     render_distribution_pie_svg,
     render_interactive_script_tag,
     render_report_blobs_svg,
@@ -163,7 +165,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
   border-radius:10px;padding:12px 15px;font-size:13px;color:var(--warn);
   margin-bottom:14px}
 .rv{background:var(--card);border:1px solid var(--line);
-  border-left:4px solid var(--warn);border-radius:12px;margin:0 0 14px;
+  border-radius:12px;margin:0 0 14px;
   overflow:hidden;break-inside:avoid;box-shadow:var(--shadow-sm)}
 .rv .rh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
   padding:12px 16px;border-bottom:1px solid var(--line2)}
@@ -684,7 +686,11 @@ def _summary_table(norm: list[dict[str, Any]], pending: list[dict[str, Any]]) ->
     rows.sort(key=lambda r: (r[0], r[1]))
     body = "".join(r[2] for r in rows) or "<tr><td colspan='7'>No findings recorded.</td></tr>"
     return (
-        "<table class='sum'><thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th>"
+        "<table class='sum'>"
+        "<colgroup><col style='width:44px'><col style='width:18%'>"
+        "<col style='width:22%'><col style='width:11%'>"
+        "<col style='width:20%'><col style='width:132px'><col style='width:90px'></colgroup>"
+        "<thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th>"
         "<th>Parameter</th><th>Sink</th><th>Status</th><th></th></tr></thead><tbody>"
         f"{body}</tbody></table>"
     )
@@ -887,13 +893,16 @@ def _hero(
             '<span class="hl">exploitable.</span></h1>'
         )
 
+    confirmed_stat_cls = "stat hot" if confirmed > 0 else "stat ok"
+    badge_cls = "gate-block" if confirmed > 0 else "gate-pass"
     return f"""<div class="hero"><div class="hero-in">
-  <div class="hbar"><span class="logo">&#9678;</span>
-    <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
+  <div class="hbar">{REPORT_BRAND_LOGO_HTML}
+    <span class="brand">WebSecurity SDK</span>
     <div class="pills">{"".join(pills)}{REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
     <div class="hero-info">
-      <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
+      <span class="badge-eyebrow eyebrow {badge_cls}"><i class="dot"></i>Live verdict
+        &middot; OWASP A05 injection</span>
       {hero_h1}
       <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
         backed by a verified source-to-sink taint flow and live exploitation
@@ -905,7 +914,7 @@ def _hero(
 
 <div class="wrap"><div class="stats">
   <div class="stat"><div class="l">Endpoints tested</div><div class="v">{total}</div></div>
-  <div class="stat hot">
+  <div class="{confirmed_stat_cls}">
     <div class="l">Confirmed vulnerable</div><div class="v">{confirmed}</div>
   </div>
   <div class="stat"><div class="l">Verified proofs</div><div class="v">{verified}</div></div>
@@ -986,15 +995,12 @@ def write_injection_report(
             ct = _canonical_category(str(p.get("category") or ""))
             _, _, lbl, _ = _category_info(ct, fallback_label=str(p.get("category") or ""))
             cats.setdefault(ct, lbl)
-        c_btns = [
-            '<button type="button" class="fbtn active" data-filter-group="category" '
-            'data-filter-value="ALL" aria-pressed="true">ALL</button>'
-        ]
-        for ct, lbl in cats.items():
-            c_btns.append(
-                f'<button type="button" class="fbtn" data-filter-group="category" '
-                f'data-filter-value="{_esc(ct)}" aria-pressed="false">{_esc(lbl)}</button>'
-            )
+        category_dropdown = render_custom_select_html(
+            group="category",
+            label="Category",
+            all_label="All categories",
+            options=list(cats.items()),
+        )
         return f"""<div class="toolbar" role="region" aria-label="Report filters">
   <div class="toolbar-row">
     <input type="search" class="search-input" data-report-search
@@ -1012,7 +1018,7 @@ def write_injection_report(
   </div>
   <div class="toolbar-row">
     <div class="filter-group"><span class="filter-label">Verdict</span>{"".join(v_btns)}</div>
-    <div class="filter-group"><span class="filter-label">Category</span>{"".join(c_btns)}</div>
+    {category_dropdown}
   </div>
 </div>"""
 

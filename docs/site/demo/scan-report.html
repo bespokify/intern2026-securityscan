@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; script-src 'sha256-FB85tQJDnCbNQzu/91EeQOcJPvKP3/nY6QKoANrWu5o='"><title>A05 Injection — Live Demo Report</title><style>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; script-src 'sha256-/jxmqa9hn4En0dZJA9CusTpSvoacA6ZWhVqWgPYLoCI='"><title>A05 Injection — Live Demo Report</title><style>
 :root{
   color-scheme:dark;
   --bg:#000000; --bg-elev:#0a0a0a; --card:#0f0f0f; --card-2:#161616;
@@ -94,10 +94,9 @@ a{color:inherit}
 .hbar{display:flex;align-items:center;gap:12px;font-size:12px;
   color:var(--heromut);margin-bottom:26px}
 .hbar .logo{display:inline-flex;align-items:center;justify-content:center;
-  width:30px;height:30px;border-radius:8px;background:var(--heroink);
-  color:var(--hero);font-weight:800;flex:none}
-.hbar .brand{color:var(--heroink);font-weight:600;letter-spacing:-.01em}
-.hbar .brand small{display:block;color:var(--heromut);font-weight:500;font-size:10.5px}
+  width:24px;height:24px;color:var(--heroink);flex:none}
+.hbar .logo svg{width:24px;height:24px;display:block}
+.hbar .brand{color:var(--heroink);font-weight:600;font-size:14.5px;letter-spacing:-.015em}
 .hbar .pills{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;
   justify-content:flex-end}
 .hbar .pill{border:1px solid var(--heroline);border-radius:999px;padding:5px 11px;
@@ -114,8 +113,13 @@ a{color:inherit}
 .hero-chart{background:var(--card);border:1px solid var(--line);
   border-radius:14px;padding:18px 20px;display:flex;justify-content:center;
   box-shadow:var(--shadow-sm)}
-.badge-eyebrow{display:inline-block;border:1px solid var(--heroline);background:var(--herocode);
-  color:var(--heromut);border-radius:999px;padding:5px 12px;margin-bottom:16px}
+.badge-eyebrow{display:inline-flex;align-items:center;gap:7px;
+  border:1px solid var(--heroline);background:var(--herocode);
+  color:var(--heromut);border-radius:999px;padding:6px 13px;margin-bottom:16px}
+.badge-eyebrow .dot{width:6px;height:6px;border-radius:50%;background:var(--mut);flex:none}
+.badge-eyebrow.gate-block .dot{background:var(--err)}
+.badge-eyebrow.gate-warn .dot{background:var(--warn)}
+.badge-eyebrow.gate-pass .dot{background:var(--good)}
 h1.big{font-size:clamp(34px,4.5vw,48px);line-height:1.05;letter-spacing:-.035em;margin:0 0 16px;
   font-weight:500}
 h1.big .hl{color:var(--sqli)}
@@ -177,6 +181,31 @@ h1.big .hl-clean{color:#4ade80}
 .fbtn:hover,.vbtn:hover{border-color:var(--border-hi);color:var(--ink)}
 .fbtn.active{background:var(--pill-bg);border-color:var(--pill-bg);color:var(--pill-ink)}
 .fbtn.blocker-btn.active{background:var(--err);border-color:var(--err);color:#fff}
+.cselect{position:relative;display:inline-block}
+.cselect-trigger{display:inline-flex;align-items:center;justify-content:space-between;
+  gap:10px;border:1px solid var(--border-hi);background:var(--bg-elev);color:var(--ink);
+  border-radius:999px;padding:5px 12px 5px 13px;font-size:11.5px;font-weight:500;
+  font-family:inherit;cursor:pointer;min-width:154px;
+  transition:border-color .15s,background-color .15s}
+.cselect-trigger:hover,.cselect.open .cselect-trigger{
+  border-color:var(--mut);background:var(--card-2)}
+.cselect-trigger:focus-visible{outline:1.5px solid var(--ink);outline-offset:1px}
+.cselect-chev{width:13px;height:13px;color:var(--mut);flex:none;fill:none;
+  stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;
+  transition:transform .18s ease}
+.cselect.open .cselect-chev{transform:rotate(180deg);color:var(--ink)}
+.cselect-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:100%;
+  width:max-content;max-width:260px;max-height:260px;overflow-y:auto;z-index:25;
+  background:var(--card);border:1px solid var(--border-hi);border-radius:12px;
+  padding:5px;box-shadow:var(--shadow-md);display:flex;flex-direction:column;gap:2px}
+.cselect-opt{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;text-align:left;border:0;background:transparent;color:var(--mut);
+  padding:7px 10px;border-radius:8px;font-size:12px;font-weight:500;
+  font-family:inherit;cursor:pointer;white-space:nowrap;
+  transition:background-color .12s,color .12s}
+.cselect-opt:hover{background:var(--card-2);color:var(--ink)}
+.cselect-opt.active{background:var(--pill-bg);color:var(--pill-ink);font-weight:600}
+.filter-group.select-group{margin-left:auto}
 .view-tabs{display:inline-flex;background:var(--bg-elev);border:1px solid var(--line);
   padding:3px;border-radius:999px;gap:2px}
 .vbtn{border:0;background:transparent;padding:4px 11px}
@@ -214,14 +243,15 @@ body.view-full .audit-meta{display:inline}
 .sec-h .note{color:var(--mut);font-size:12.5px;margin-left:auto}
 
 /* summary table ---------------------------------------------------------- */
-table.sum{width:100%;border-collapse:separate;border-spacing:0;
+table.sum{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:0;
   background:var(--card);border:1px solid var(--line);border-radius:12px;
   overflow:hidden;font-size:12.5px;box-shadow:var(--shadow-sm)}
 table.sum th{font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.07em;
   text-transform:uppercase;color:var(--faint);text-align:left;padding:10px 12px;
-  border-bottom:1px solid var(--line);background:var(--bg-elev)}
+  border-bottom:1px solid var(--line);background:var(--bg-elev);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
 table.sum td{padding:11px 12px;border-bottom:1px solid var(--line2);
-  vertical-align:middle;color:var(--ink)}
+  vertical-align:middle;color:var(--ink);overflow-wrap:anywhere;word-break:break-word}
 table.sum tr:last-child td{border-bottom:0}
 table.sum tr{break-inside:avoid}
 table.sum td.n{font:600 11px/1 "JetBrains Mono",ui-monospace,monospace;color:var(--faint)}
@@ -427,7 +457,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
   border-radius:10px;padding:12px 15px;font-size:13px;color:var(--warn);
   margin-bottom:14px}
 .rv{background:var(--card);border:1px solid var(--line);
-  border-left:4px solid var(--warn);border-radius:12px;margin:0 0 14px;
+  border-radius:12px;margin:0 0 14px;
   overflow:hidden;break-inside:avoid;box-shadow:var(--shadow-sm)}
 .rv .rh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
   padding:12px 16px;border-bottom:1px solid var(--line2)}
@@ -444,12 +474,13 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .rv .rb .why b{color:var(--ink)}
 .rv .rb ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--mut)}
 </style></head><body><div class="report-blobs-wrap" aria-hidden="true"><svg class="report-blobs" viewBox="0 0 1440 2200" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><path class="hi" d='M925,-60 C965,99 875,239 1025,324 C1175,409 1315,289 1500,359'/><path d='M949,-60 C989,89 899,225 1049,306 C1199,389 1315,273 1500,337'/><path d='M973,-60 C1013,79 923,211 1073,288 C1223,369 1315,257 1500,315'/><path class="hi" d='M997,-60 C1037,69 947,197 1097,270 C1247,349 1315,241 1500,293'/><path d='M1021,-60 C1061,59 971,183 1121,252 C1271,329 1315,225 1500,271'/><path d='M1045,-60 C1085,49 995,169 1145,234 C1295,309 1315,209 1500,249'/><path class="hi" d='M-80,776 C130,696 300,806 315,966 C330,1126 200,1261 -80,1286'/><path d='M-80,800 C118,720 282,830 295,990 C308,1150 184,1285 -80,1310'/><path class="hi" d='M-80,824 C106,744 264,854 275,1014 C286,1174 168,1309 -80,1334'/><path d='M-80,848 C94,768 246,878 255,1038 C264,1198 152,1333 -80,1358'/><path d='M-80,872 C82,792 228,902 235,1062 C242,1222 136,1357 -80,1382'/><path class="hi" d='M1500,1486 C1306,1441 1141,1546 1121,1711 C1101,1876 1256,2006 1500,2021'/><path d='M1500,1510 C1320,1465 1159,1570 1141,1735 C1123,1900 1272,2030 1500,2045'/><path d='M1500,1534 C1334,1489 1177,1594 1161,1759 C1145,1924 1288,2054 1500,2069'/><path class="hi" d='M1500,1558 C1348,1513 1195,1618 1181,1783 C1167,1948 1304,2078 1500,2093'/><path d='M1500,1582 C1362,1537 1213,1642 1201,1807 C1189,1972 1320,2102 1500,2117'/></svg></div><div class="hero"><div class="hero-in">
-  <div class="hbar"><span class="logo">&#9678;</span>
-    <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
+  <div class="hbar"><span class="logo" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/></svg></span>
+    <span class="brand">WebSecurity SDK</span>
     <div class="pills"><span class="pill">LLM-assisted</span><span class="pill">Demo Snapshot · v0.2.0</span><button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false"><svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg></button></div></div>
   <div class="herogrid">
     <div class="hero-info">
-      <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
+      <span class="badge-eyebrow eyebrow gate-block"><i class="dot"></i>Live verdict
+        &middot; OWASP A05 injection</span>
       <h1 class="big">3 of 5 endpoints<br>are <span class="hl">exploitable.</span></h1>
       <p class="lede">A05 Injection — Live Demo Report on <code>https://demo-app.example.local</code>. Every confirmed finding is
         backed by a verified source-to-sink taint flow and live exploitation
@@ -484,9 +515,9 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
   </div>
   <div class="toolbar-row">
     <div class="filter-group"><span class="filter-label">Verdict</span><button type="button" class="fbtn active" data-filter-group="verdict" data-filter-value="ALL" aria-pressed="true">ALL</button><button type="button" class="fbtn" data-filter-group="verdict" data-filter-value="CONFIRMED" aria-pressed="false">CONFIRMED</button><button type="button" class="fbtn" data-filter-group="verdict" data-filter-value="INCONCLUSIVE" aria-pressed="false">INCONCLUSIVE</button><button type="button" class="fbtn" data-filter-group="verdict" data-filter-value="NOT_CONFIRMED" aria-pressed="false">NOT CONFIRMED</button></div>
-    <div class="filter-group"><span class="filter-label">Category</span><button type="button" class="fbtn active" data-filter-group="category" data-filter-value="ALL" aria-pressed="true">ALL</button><button type="button" class="fbtn" data-filter-group="category" data-filter-value="SQL_INJECTION" aria-pressed="false">SQL Injection</button><button type="button" class="fbtn" data-filter-group="category" data-filter-value="XSS" aria-pressed="false">Reflected XSS</button><button type="button" class="fbtn" data-filter-group="category" data-filter-value="SSTI" aria-pressed="false">Server-side Template Injection</button><button type="button" class="fbtn" data-filter-group="category" data-filter-value="CRLF_INJECTION" aria-pressed="false">CRLF / Header Injection</button><button type="button" class="fbtn" data-filter-group="category" data-filter-value="OS_COMMAND_INJECTION" aria-pressed="false">OS Command Injection</button></div>
+    <div class="filter-group select-group"><span class="filter-label">Category</span><div class="cselect" data-cselect data-filter-select="category"><button type="button" class="cselect-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Filter by Category"><span class="cselect-value">All categories</span><svg class="cselect-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button><div class="cselect-menu" role="listbox" hidden><button type="button" class="cselect-opt active" role="option" data-value="ALL" aria-selected="true">All categories</button><button type="button" class="cselect-opt" role="option" data-value="SQL_INJECTION" aria-selected="false">SQL Injection</button><button type="button" class="cselect-opt" role="option" data-value="XSS" aria-selected="false">Reflected XSS</button><button type="button" class="cselect-opt" role="option" data-value="SSTI" aria-selected="false">Server-side Template Injection</button><button type="button" class="cselect-opt" role="option" data-value="CRLF_INJECTION" aria-selected="false">CRLF / Header Injection</button><button type="button" class="cselect-opt" role="option" data-value="OS_COMMAND_INJECTION" aria-selected="false">OS Command Injection</button></div></div></div>
   </div>
-</div><div class="sec-h"><h2>Findings summary</h2><span class="note">5 suspected: 3 confirmed, 1 not confirmed, 1 inconclusive.</span></div><table class='sum'><thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th><th>Parameter</th><th>Sink</th><th>Status</th><th></th></tr></thead><tbody><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="SQL_INJECTION" data-search="01 sql injection cwe-89 get /api/v1/products q src/routes/products.js confirmed"><td class='n'>01</td><td class='cat'><b>SQL Injection</b><span class='sub'>CWE-89</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/products</span></td><td class='mono'>q</td><td class='mono'>SQL_QUERY &rarr; products.js:28</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f1'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="XSS" data-search="02 reflected xss cwe-79 get /api/v1/search term src/routes/search.js confirmed"><td class='n'>02</td><td class='cat'><b>Reflected XSS</b><span class='sub'>CWE-79</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/search</span></td><td class='mono'>term</td><td class='mono'>HTML_OUTPUT &rarr; search.js:14</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f2'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="SSTI" data-search="03 server-side template injection cwe-1336 post /api/v1/preview template src/routes/preview.js confirmed"><td class='n'>03</td><td class='cat'><b>Server-side Template Injection</b><span class='sub'>CWE-1336</span></td><td><span class='m'>POST</span><span class='mono'>/api/v1/preview</span></td><td class='mono'>template</td><td class='mono'>TEMPLATE_RENDER &rarr; preview.js:19</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f3'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="NOT_CONFIRMED" data-category="CRLF_INJECTION" data-search="04 crlf / header injection cwe-93 get /api/v1/redirect next src/routes/redirect.js not_confirmed"><td class='n'>04</td><td class='cat'><b>CRLF / Header Injection</b><span class='sub'>CWE-93</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/redirect</span></td><td class='mono'>next</td><td class='mono'>HEADER_OUTPUT &rarr; redirect.js:9</td><td><span class="tag notconfirmed" title="NOT_CONFIRMED">NOT CONFIRMED</span></td><td><a href='#f4'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="INCONCLUSIVE" data-category="OS_COMMAND_INJECTION" data-search="05 os command injection cwe-78 get /api/v1/diagnostics host src/routes/diag.js inconclusive"><td class='n'>05</td><td class='cat'><b>OS Command Injection</b><span class='sub'>CWE-78</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/diagnostics</span></td><td class='mono'>host</td><td class='mono'>OS_COMMAND &rarr; diag.js:33</td><td><span class="tag inconclusive" title="INCONCLUSIVE">INCONCLUSIVE</span></td><td><a href='#f5'>Details &rarr;</a></td></tr></tbody></table><section class="finding sqli" id="f1"
+</div><div class="sec-h"><h2>Findings summary</h2><span class="note">5 suspected: 3 confirmed, 1 not confirmed, 1 inconclusive.</span></div><table class='sum'><colgroup><col style='width:44px'><col style='width:18%'><col style='width:22%'><col style='width:11%'><col style='width:20%'><col style='width:132px'><col style='width:90px'></colgroup><thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th><th>Parameter</th><th>Sink</th><th>Status</th><th></th></tr></thead><tbody><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="SQL_INJECTION" data-search="01 sql injection cwe-89 get /api/v1/products q src/routes/products.js confirmed"><td class='n'>01</td><td class='cat'><b>SQL Injection</b><span class='sub'>CWE-89</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/products</span></td><td class='mono'>q</td><td class='mono'>SQL_QUERY &rarr; products.js:28</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f1'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="XSS" data-search="02 reflected xss cwe-79 get /api/v1/search term src/routes/search.js confirmed"><td class='n'>02</td><td class='cat'><b>Reflected XSS</b><span class='sub'>CWE-79</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/search</span></td><td class='mono'>term</td><td class='mono'>HTML_OUTPUT &rarr; search.js:14</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f2'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="CONFIRMED" data-category="SSTI" data-search="03 server-side template injection cwe-1336 post /api/v1/preview template src/routes/preview.js confirmed"><td class='n'>03</td><td class='cat'><b>Server-side Template Injection</b><span class='sub'>CWE-1336</span></td><td><span class='m'>POST</span><span class='mono'>/api/v1/preview</span></td><td class='mono'>template</td><td class='mono'>TEMPLATE_RENDER &rarr; preview.js:19</td><td><span class="tag confirmed" title="CONFIRMED">CONFIRMED</span></td><td><a href='#f3'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="NOT_CONFIRMED" data-category="CRLF_INJECTION" data-search="04 crlf / header injection cwe-93 get /api/v1/redirect next src/routes/redirect.js not_confirmed"><td class='n'>04</td><td class='cat'><b>CRLF / Header Injection</b><span class='sub'>CWE-93</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/redirect</span></td><td class='mono'>next</td><td class='mono'>HEADER_OUTPUT &rarr; redirect.js:9</td><td><span class="tag notconfirmed" title="NOT_CONFIRMED">NOT CONFIRMED</span></td><td><a href='#f4'>Details &rarr;</a></td></tr><tr data-finding-item="row" data-verdict="INCONCLUSIVE" data-category="OS_COMMAND_INJECTION" data-search="05 os command injection cwe-78 get /api/v1/diagnostics host src/routes/diag.js inconclusive"><td class='n'>05</td><td class='cat'><b>OS Command Injection</b><span class='sub'>CWE-78</span></td><td><span class='m'>GET</span><span class='mono'>/api/v1/diagnostics</span></td><td class='mono'>host</td><td class='mono'>OS_COMMAND &rarr; diag.js:33</td><td><span class="tag inconclusive" title="INCONCLUSIVE">INCONCLUSIVE</span></td><td><a href='#f5'>Details &rarr;</a></td></tr></tbody></table><section class="finding sqli" id="f1"
   data-finding-item="card" data-verdict="CONFIRMED"
   data-category="SQL_INJECTION" data-search="sql injection cwe-89 get https://demo-app.example.local/api/v1/products q src/routes/products.js confirmed">
   <div class="fhead"><div class="idx">01</div>
@@ -641,6 +672,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
   var blockerBtn = document.querySelector("[data-blocker-toggle]");
   var viewBtns = Array.prototype.slice.call(document.querySelectorAll("[data-view-mode]"));
   var filterBtns = Array.prototype.slice.call(document.querySelectorAll("[data-filter-group]"));
+  var cselects = Array.prototype.slice.call(document.querySelectorAll("[data-cselect]"));
   var copyBtns = Array.prototype.slice.call(document.querySelectorAll("[data-copy-for]"));
   var auditDetails = Array.prototype.slice.call(
     document.querySelectorAll("details[data-audit-details]")
@@ -746,6 +778,56 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
       });
       applyFilters();
     });
+  });
+
+  function closeAllSelects(except){
+    cselects.forEach(function(cs){
+      if (cs === except) return;
+      var trig = cs.querySelector(".cselect-trigger");
+      var menu = cs.querySelector(".cselect-menu");
+      cs.classList.remove("open");
+      if (trig) trig.setAttribute("aria-expanded", "false");
+      if (menu) menu.hidden = true;
+    });
+  }
+
+  cselects.forEach(function(cs){
+    var group = cs.dataset.filterSelect;
+    var trig = cs.querySelector(".cselect-trigger");
+    var valEl = cs.querySelector(".cselect-value");
+    var menu = cs.querySelector(".cselect-menu");
+    var opts = Array.prototype.slice.call(cs.querySelectorAll(".cselect-opt"));
+    if (!trig || !menu) return;
+
+    trig.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      var willOpen = menu.hidden;
+      closeAllSelects(cs);
+      menu.hidden = !willOpen;
+      cs.classList.toggle("open", willOpen);
+      trig.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+
+    opts.forEach(function(opt){
+      opt.addEventListener("click", function(ev){
+        ev.stopPropagation();
+        var value = opt.dataset.value || "ALL";
+        state.filters[group] = value;
+        opts.forEach(function(o){
+          var active = o === opt;
+          o.classList.toggle("active", active);
+          o.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        if (valEl) valEl.textContent = (opt.textContent || "").trim();
+        closeAllSelects(null);
+        applyFilters();
+      });
+    });
+  });
+
+  document.addEventListener("click", function(){ closeAllSelects(null); });
+  document.addEventListener("keydown", function(ev){
+    if (ev.key === "Escape") closeAllSelects(null);
   });
 
   if (blockerBtn){

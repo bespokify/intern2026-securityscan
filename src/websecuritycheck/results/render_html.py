@@ -7,8 +7,10 @@ from typing import Any
 
 from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
+    REPORT_BRAND_LOGO_HTML,
     REPORT_CSP_META,
     REPORT_THEME_TOGGLE_HTML,
+    render_custom_select_html,
     render_distribution_pie_svg,
     render_interactive_script_tag,
     render_report_blobs_svg,
@@ -38,24 +40,27 @@ _PREDEPLOY_EXTRA_CSS = """
 .gate-pill.gate-pass{background:#052e16;border:1px solid #16a34a;color:#bbf7d0}
 .gate-pill .exit{opacity:.8;font-weight:600}
 .ops-err{background:var(--err-bg);border:1px solid var(--err-border);
-  border-left:4px solid var(--err);
   border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err);
   box-shadow:var(--shadow-sm)}
 .ops-err ul{margin:6px 0 0;padding-left:18px;font-size:13px}
 .blocker-badge{display:inline-block;background:var(--err-bg);color:var(--err);
   border:1px solid var(--err-border);padding:2px 7px;border-radius:999px;
   font:700 9.5px/1.2 "JetBrains Mono",ui-monospace,monospace;
-  text-transform:uppercase;margin-left:6px}
+  text-transform:uppercase;margin-left:6px;white-space:nowrap}
 .layer-pill{display:inline-block;background:var(--code);color:var(--mut);
-  border-radius:5px;padding:2px 6px;margin:1px 3px 1px 0;
+  border-radius:5px;padding:2px 6px;margin:2px 3px 2px 0;white-space:nowrap;
   font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace}
+table.sum td.sev-cell{text-align:left;white-space:nowrap;overflow-wrap:normal;word-break:normal}
+table.sum td.sev-cell .blocker-badge{margin-left:0;margin-top:4px}
+table.sum td.sev-cell .sev-stack{display:flex;flex-direction:column;align-items:flex-start}
+table.sum td.conf-cell{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+table.sum td.layers-cell{overflow-wrap:normal;word-break:normal}
 .finding.sev-critical .fhead .idx{background:var(--sev-critical)}
 .finding.sev-high .fhead .idx{background:var(--sev-high)}
 .finding.sev-medium .fhead .idx{background:var(--sev-medium)}
 .finding.sev-low .fhead .idx{background:var(--sev-low)}
 .finding.sev-info .fhead .idx{background:var(--sev-info)}
 .rem-box{background:var(--rem-bg);border:1px solid var(--rem-border);
-  border-left:3px solid var(--good);
   border-radius:10px;padding:12px 14px;margin-top:8px}
 .rem-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
 .rem-head b{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
@@ -126,14 +131,14 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
 
     blocker_stat_cls = "stat hot" if blockers > 0 else "stat ok"
     return f"""<div class="hero"><div class="hero-in">
-  <div class="hbar"><span class="logo">&#9678;</span>
-    <span class="brand">WebSecurity SDK<small>Pre-deploy Security Gate Report</small></span>
+  <div class="hbar">{REPORT_BRAND_LOGO_HTML}
+    <span class="brand">WebSecurity SDK</span>
     <div class="pills"><span class="pill">{_esc(mode_label)}</span>{gen_pill}
       {REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
     <div class="hero-info">
-      <span class="gate-pill gate-{gate_cls}">Gate: {_esc(gate)}
-        <span class="exit">exit={int(report.exit_code)}</span></span>
+      <span class="badge-eyebrow eyebrow gate-{gate_cls}"><i class="dot"></i>Pre-deploy gate
+        &middot; {_esc(gate)} &middot; exit={int(report.exit_code)}</span>
       <h1 class="big">{headline}</h1>
       <p class="lede">{lede}</p>
     </div>
@@ -164,22 +169,16 @@ def _toolbar_html(report: Any, sev_counts: dict[str, int]) -> str:
             )
 
     layers = sorted({ly for f in report.findings for ly in f.source_layers})
-    layer_group = ""
-    if layers:
-        l_btns = [
-            '<button type="button" class="fbtn active" data-filter-group="layers" '
-            'data-filter-value="ALL" aria-pressed="true">ALL</button>'
-        ]
-        for ly in layers:
-            esc_ly = _esc(ly)
-            l_btns.append(
-                f'<button type="button" class="fbtn" data-filter-group="layers" '
-                f'data-filter-value="{esc_ly}" aria-pressed="false">{esc_ly}</button>'
-            )
-        layer_group = (
-            '<div class="filter-group"><span class="filter-label">Layer</span>'
-            f'{"".join(l_btns)}</div>'
+    layer_group = (
+        render_custom_select_html(
+            group="layers",
+            label="Layer",
+            all_label="All layers",
+            options=[(ly, ly) for ly in layers],
         )
+        if layers
+        else ""
+    )
 
     return f"""<div class="toolbar" role="region" aria-label="Report filters">
   <div class="toolbar-row">
@@ -221,11 +220,11 @@ def _summary_row(f: Any, idx: int) -> str:
         f'data-blocker="{"true" if f.is_deploy_blocker else "false"}" '
         f'data-search="{search_attr}">'
         f'<td class="n">{idx:02d}</td>'
-        f'<td>{_sev_tag(sev)}{blocker}</td>'
-        f'<td><b>{_esc(f.confidence)}</b></td>'
+        f'<td class="sev-cell"><div class="sev-stack">{_sev_tag(sev)}{blocker}</div></td>'
+        f'<td class="conf-cell"><b>{_esc(f.confidence)}</b></td>'
         f'<td class="cat"><b>{_esc(f.owasp_category)}</b>'
         f'<span class="sub">{_esc(f.cwe_id)}</span></td>'
-        f'<td>{layer_pills}</td>'
+        f'<td class="layers-cell">{layer_pills}</td>'
         f'<td><b>{_esc(safe_title)}</b><br>'
         f'<small class="mono">{_esc(safe_loc)}</small></td>'
         f'<td><a href="#uf{idx}">Details &rarr;</a></td></tr>'
@@ -329,7 +328,11 @@ def render_predeploy_html(report: Any) -> str:
         f"{_toolbar_html(report, sev_counts)}"
         '<div class="sec-h"><h2>Unified Security Findings</h2>'
         f'<span class="note">{len(report.findings)} total</span></div>'
-        '<table class="sum"><thead><tr><th>#</th><th>Severity</th><th>Confidence</th>'
+        '<table class="sum">'
+        '<colgroup><col style="width:44px"><col style="width:118px">'
+        '<col style="width:112px"><col style="width:156px">'
+        '<col style="width:168px"><col><col style="width:86px"></colgroup>'
+        '<thead><tr><th>#</th><th>Severity</th><th>Confidence</th>'
         "<th>OWASP / CWE</th><th>Layers</th><th>Title &amp; Location</th><th></th>"
         f"</tr></thead><tbody>{rows_html or '<tr><td colspan=7>No findings detected.</td></tr>'}"
         "</tbody></table>"

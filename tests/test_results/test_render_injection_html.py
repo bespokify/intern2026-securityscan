@@ -657,7 +657,7 @@ def test_write_injection_report_interactive_toolbar_copy_buttons_and_csp_sha256(
     )
     assert "data-report-search" in doc
     assert 'data-filter-group="verdict"' in doc
-    assert 'data-filter-group="category"' in doc
+    assert 'data-filter-select="category"' in doc
     assert 'data-view-mode="exec"' in doc
     assert 'data-view-mode="dev"' in doc
     assert 'data-view-mode="full"' in doc
