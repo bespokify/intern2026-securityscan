@@ -70,17 +70,26 @@ def test_base_css_hides_interactive_controls_in_print_and_supports_view_modes() 
 
 
 def test_report_ui_has_landing_dark_light_tokens_and_theme_toggle() -> None:
+    from websecuritycheck.results.report_ui import render_report_blobs_svg
+
     assert 'html[data-theme="light"]' in REPORT_BASE_CSS
-    assert "#090908" in REPORT_BASE_CSS
-    assert "#f1eee7" in REPORT_BASE_CSS
-    assert "#f6f4ef" in REPORT_BASE_CSS
+    assert "#000000" in REPORT_BASE_CSS
+    assert "#ffffff" in REPORT_BASE_CSS
+    assert "#090908" not in REPORT_BASE_CSS
     assert ".theme-toggle" in REPORT_BASE_CSS
+    assert ".report-blobs" in REPORT_BASE_CSS
     print_section = REPORT_BASE_CSS.split("@media print", 1)[1]
     assert ".theme-toggle" in print_section
+    assert ".report-blobs" in print_section
     assert "data-theme-toggle" in REPORT_INTERACTIVE_JS
     assert "localStorage" in REPORT_INTERACTIVE_JS
     for pat in FORBIDDEN_JS_PATTERNS:
         assert not re.search(pat, REPORT_INTERACTIVE_JS), f"Forbidden JS pattern: {pat}"
+
+    b1 = render_report_blobs_svg("seed-a")
+    b2 = render_report_blobs_svg("seed-b")
+    assert 'class="report-blobs"' in b1 and "<path" in b1
+    assert b1 != b2
 
 
 def test_render_distribution_pie_svg_handles_empty_and_nonzero_segments() -> None:

@@ -11,6 +11,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_THEME_TOGGLE_HTML,
     render_distribution_pie_svg,
     render_interactive_script_tag,
+    render_report_blobs_svg,
 )
 from websecuritycheck.results.unified_mappers import (
     _safe_redact_url,
@@ -47,25 +48,20 @@ _PREDEPLOY_EXTRA_CSS = """
 .layer-pill{display:inline-block;background:var(--code);color:var(--mut);
   border-radius:5px;padding:2px 6px;margin:1px 3px 1px 0;
   font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace}
-.finding.sev-critical .fhead{background:#191212}
 .finding.sev-critical .fhead .idx{background:var(--sev-critical)}
-.finding.sev-high .fhead{background:#191511}
 .finding.sev-high .fhead .idx{background:var(--sev-high)}
-.finding.sev-medium .fhead{background:#191710}
 .finding.sev-medium .fhead .idx{background:var(--sev-medium)}
-.finding.sev-low .fhead{background:#12151a}
 .finding.sev-low .fhead .idx{background:var(--sev-low)}
-.finding.sev-info .fhead{background:#161614}
 .finding.sev-info .fhead .idx{background:var(--sev-info)}
 .rem-box{background:var(--rem-bg);border:1px solid var(--rem-border);
-  border-left:4px solid var(--good);
+  border-left:3px solid var(--good);
   border-radius:10px;padding:12px 14px;margin-top:8px}
 .rem-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
 .rem-head b{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
   text-transform:uppercase;color:var(--rem-head)}
 .rem-head .copy-btn{margin-left:auto}
 .rem-box p{margin:0;font-size:13.5px;color:var(--rem-ink);line-height:1.5}
-.ev-pre{margin:10px 0 0;background:#0c0c0b;color:#e8e5dd;padding:11px 13px;
+.ev-pre{margin:10px 0 0;background:var(--code);color:var(--codeink);padding:11px 13px;
   border-radius:8px;border:1px solid var(--line);
   font:12px/1.55 "JetBrains Mono",ui-monospace,monospace;white-space:pre-wrap;
   word-break:break-word}
@@ -324,6 +320,7 @@ def render_predeploy_html(report: Any) -> str:
         "<title>WebSecuritySDK Pre-Deploy Report</title>"
         f"<style>{REPORT_BASE_CSS}{_PREDEPLOY_EXTRA_CSS}</style>"
         "</head><body>"
+        f"{render_report_blobs_svg(f'predeploy:{safe_target}:{len(report.findings)}')}"
         f"{_hero_html(report, sev_counts, safe_target)}"
         f"{errors_html}"
         f"{_toolbar_html(report, sev_counts)}"

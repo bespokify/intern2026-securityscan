@@ -28,6 +28,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_THEME_TOGGLE_HTML,
     render_distribution_pie_svg,
     render_interactive_script_tag,
+    render_report_blobs_svg,
 )
 from websecuritycheck.results.taxonomy import (
     lookup_category_taxonomy,
@@ -146,47 +147,23 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
   overflow:hidden;margin:18px 0;box-shadow:0 4px 18px -12px rgba(16,20,40,.4)}
 .fhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
   padding:16px 20px;color:#fff;background:linear-gradient(90deg,#1a1d29,#201218)}
-.finding.xss .fhead{background:linear-gradient(90deg,#1a1d29,#201a12)}
-.finding.code .fhead{background:linear-gradient(90deg,#1a1d29,#1e142e)}
-.finding.ssti .fhead{background:linear-gradient(90deg,#1a1d29,#0f2027)}
-.finding.crlf .fhead{background:linear-gradient(90deg,#1a1d29,#121c2e)}
-.finding.nosql .fhead{background:linear-gradient(90deg,#1a1d29,#271322)}
-.finding.other .fhead{background:linear-gradient(90deg,#1a1d29,#1e2430)}
-.fhead .idx{width:34px;height:34px;border-radius:9px;display:flex;
-  align-items:center;justify-content:center;font-weight:800;font-size:14px;
-  flex:none;color:#fff;background:var(--sqli)}
 .finding.xss .fhead .idx{background:var(--xss)}
 .finding.code .fhead .idx{background:var(--code-cat)}
 .finding.ssti .fhead .idx{background:var(--ssti)}
 .finding.crlf .fhead .idx{background:var(--crlf)}
 .finding.nosql .fhead .idx{background:var(--nosql)}
 .finding.other .fhead .idx{background:var(--other)}
-.fhead h3{font-size:19px;margin:0;font-weight:800;letter-spacing:-.01em}
-.fhead .cwe{border:1px solid #3a4152;border-radius:6px;padding:2px 7px;
-  font:700 10px/1.4 ui-monospace,monospace;color:#c3cad8}
 .fhead .verdict{border-radius:999px;padding:4px 11px;
-  font:700 10.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8}
-.fhead .verdict.confirmed{background:#1f7a46;color:#c8f3da}
-.fhead .verdict.inconclusive{background:#5c4500;color:#fcd97a}
+  font:700 10.5px/1 "JetBrains Mono",ui-monospace,monospace;
+  background:var(--code);color:var(--mut)}
+.fhead .verdict.confirmed{background:#14532d;color:#bbf7d0}
+.fhead .verdict.inconclusive{background:var(--warn-bg);color:var(--warn)}
 .fhead .verdict.error{background:#7f1d1d;color:#fecaca}
-.fhead .where{margin-left:auto;font-size:12.5px;color:#aeb6c7;
-  word-break:break-all}
-.fhead .where b{color:#fff}
-.fhead .m{font:700 9.5px/1 ui-monospace,monospace;background:#2a3042;
-  color:#c3cad8;padding:3px 6px;border-radius:5px;margin-right:6px}
-.fbody{padding:18px 20px 22px}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
-.chip{border:1px solid var(--line);border-radius:999px;padding:5px 11px;
-  font-size:12px;color:var(--mut)}
-.chip b{color:var(--ink)}
-.callout{display:flex;gap:11px;background:var(--sink-bg);border:1px solid var(--sink-border);
+.fhead .m{font:700 9.5px/1 "JetBrains Mono",ui-monospace,monospace;
+  background:var(--code);color:var(--mut);padding:3px 6px;
+  border-radius:5px;margin-right:6px}
+.callout{display:flex;gap:11px;background:var(--bg-elev);border:1px solid var(--line);
   border-radius:10px;padding:13px 15px;margin-bottom:20px}
-.finding.xss .callout{background:rgba(224,122,50,.09);border-color:rgba(224,122,50,.35)}
-.finding.code .callout{background:rgba(139,92,246,.09);border-color:rgba(139,92,246,.35)}
-.finding.ssti .callout{background:rgba(6,182,212,.09);border-color:rgba(6,182,212,.35)}
-.finding.crlf .callout{background:rgba(59,130,246,.09);border-color:rgba(59,130,246,.35)}
-.finding.nosql .callout{background:rgba(236,72,153,.09);border-color:rgba(236,72,153,.35)}
-.finding.other .callout{background:var(--bg-elev);border-color:var(--border-hi)}
 .callout .ic{flex:none;width:22px;height:22px;border-radius:6px;
   background:var(--sqli);color:#fff;display:flex;align-items:center;
   justify-content:center;font-weight:800;font-size:13px}
@@ -196,23 +173,18 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.crlf .callout .ic{background:var(--crlf)}
 .finding.nosql .callout .ic{background:var(--nosql)}
 .finding.other .callout .ic{background:var(--other)}
-.callout b{display:block;margin-bottom:2px}
+.callout b{display:block;margin-bottom:2px;color:var(--ink)}
 .callout p{margin:0;font-size:13px;color:var(--callout-ink)}
-.subh{font:700 10px/1 ui-monospace,monospace;letter-spacing:.1em;
+.subh{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
   text-transform:uppercase;color:var(--faint);margin:22px 0 10px}
 .flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;
   align-items:stretch;gap:10px}
 .flow .node{border:1px solid var(--line);border-radius:10px;padding:11px 13px;
   background:var(--bg-elev)}
-.flow .node.sink{border-color:var(--sink-border);background:var(--sink-bg)}
-.finding.xss .flow .node.sink{border-color:rgba(224,122,50,.38);background:rgba(224,122,50,.09)}
-.finding.code .flow .node.sink{border-color:rgba(139,92,246,.38);background:rgba(139,92,246,.09)}
-.finding.ssti .flow .node.sink{border-color:rgba(6,182,212,.38);background:rgba(6,182,212,.09)}
-.finding.crlf .flow .node.sink{border-color:rgba(59,130,246,.38);background:rgba(59,130,246,.09)}
-.finding.nosql .flow .node.sink{border-color:rgba(236,72,153,.38);background:rgba(236,72,153,.09)}
+.flow .node.sink{border-color:var(--border-hi);background:var(--card-2)}
 .finding.other .flow .node.sink{border-color:var(--border-hi);background:var(--card-2)}
-.flow .node .t{font:700 9px/1 ui-monospace,monospace;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+.flow .node .t{font:700 9px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--mut);margin-bottom:5px}
 .flow .node.sink .t{color:var(--sqli)}
 .finding.xss .flow .node.sink .t{color:var(--xss)}
 .finding.code .flow .node.sink .t{color:var(--code-cat)}
@@ -1148,6 +1120,7 @@ def write_injection_report(
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
         f"<title>{safe_title}</title><style>{_CSS}</style></head><body>"
+        f"{render_report_blobs_svg(f'scan:{safe_target}:{safe_title}:{total}')}"
         f"{hero_html}"
         f"{_scan_toolbar()}"
         '<div class="sec-h"><h2>Findings summary</h2>'
