@@ -1,0 +1,69 @@
+"""Tests for shared report UI tokens, SHA-256 CSP, and zero-XSS interactive JS."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import re
+
+from websecuritycheck.results.report_ui import (
+    REPORT_BASE_CSS,
+    REPORT_CSP_META,
+    REPORT_INTERACTIVE_JS,
+    build_report_csp_meta,
+    compute_script_sha256,
+    render_interactive_script_tag,
+)
+
+FORBIDDEN_JS_PATTERNS = (
+    r"\binnerHTML\b",
+    r"\bouterHTML\b",
+    r"\binsertAdjacentHTML\b",
+    r"document\.write\b",
+    r"\beval\s*\(",
+    r"new\s+Function\b",
+    r"\bfetch\s*\(",
+    r"\bXMLHttpRequest\b",
+)
+
+
+def test_csp_meta_matches_exact_sha256_of_interactive_script() -> None:
+    expected_b64 = base64.b64encode(
+        hashlib.sha256(REPORT_INTERACTIVE_JS.encode("utf-8")).digest()
+    ).decode("ascii")
+    assert compute_script_sha256(REPORT_INTERACTIVE_JS) == f"sha256-{expected_b64}"
+    assert f"script-src 'sha256-{expected_b64}'" in REPORT_CSP_META
+    assert "default-src 'none'" in REPORT_CSP_META
+    assert "style-src 'unsafe-inline'" in REPORT_CSP_META
+    assert "img-src data:" in REPORT_CSP_META
+    assert "form-action 'none'" in REPORT_CSP_META
+    script_src = re.search(r"script-src ([^;\"]+)", REPORT_CSP_META)
+    assert script_src is not None
+    assert "unsafe-inline" not in script_src.group(1)
+    assert "unsafe-eval" not in script_src.group(1)
+
+
+def test_build_report_csp_meta_without_script_omits_script_src() -> None:
+    meta = build_report_csp_meta(None)
+    assert "default-src 'none'" in meta
+    assert "form-action 'none'" in meta
+    assert "script-src" not in meta
+
+
+def test_interactive_js_has_zero_dom_xss_sinks_and_renders_single_script_tag() -> None:
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, REPORT_INTERACTIVE_JS), f"Forbidden JS pattern: {pat}"
+    assert "navigator.clipboard.writeText" in REPORT_INTERACTIVE_JS
+    assert "textContent" in REPORT_INTERACTIVE_JS
+    tag = render_interactive_script_tag()
+    assert tag.startswith("<script>") and tag.endswith("</script>")
+    assert tag.count("<script>") == 1 and tag.count("</script>") == 1
+
+
+def test_base_css_hides_interactive_controls_in_print_and_supports_view_modes() -> None:
+    assert "@media print" in REPORT_BASE_CSS
+    assert ".toolbar" in REPORT_BASE_CSS
+    assert ".copy-btn" in REPORT_BASE_CSS
+    assert "body.view-exec" in REPORT_BASE_CSS
+    assert "body.view-dev" in REPORT_BASE_CSS
+    assert "body.view-full" in REPORT_BASE_CSS
