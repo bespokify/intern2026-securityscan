@@ -71,3 +71,29 @@ def test_demo_sample_diff_jsons_are_valid_and_show_fixed_new_unchanged() -> None
     assert b_ids - a_ids, "Sample diff must include at least one Fixed finding"
     assert a_ids - b_ids, "Sample diff must include at least one New finding"
     assert b_ids & a_ids, "Sample diff must include at least one Unchanged finding"
+
+
+def test_landing_site_supports_dark_light_monochrome_theme_and_contour_blobs() -> None:
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    styles_css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Dark + Light tokens
+    assert 'html[data-theme="light"]' in styles_css
+    for token in ("--bg:", "--ink:", "--line-stroke:", "--pill-bg:", "--pill-ink:"):
+        assert token in styles_css, f"Missing CSS token: {token}"
+
+    # No rainbow/neon accents on headings/tags
+    for neon in ("#38bdf8", "#6366f1"):
+        assert neon not in styles_css.lower(), f"Unexpected neon accent in styles.css: {neon}"
+
+    # Contour blob wireframe SVG + theme toggle button
+    assert "bg-contours" in index_html
+    assert "data-theme-toggle" in index_html
+    assert "<svg" in index_html and "<path" in index_html
+
+    # Safe theme toggle persistence in app.js
+    assert "data-theme" in app_js
+    assert "localStorage" in app_js
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"

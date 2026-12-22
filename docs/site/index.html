@@ -8,6 +8,19 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <svg class="bg-contours" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <path d="M-120,210 C120,90 360,290 540,170 C720,50 940,-10 1180,140 C1340,240 1420,180 1560,230" />
+    <path class="soft" d="M-120,248 C135,128 370,320 555,205 C740,90 955,25 1190,172 C1350,272 1435,212 1560,262" />
+    <path d="M-120,286 C150,166 380,350 570,240 C760,130 970,60 1200,204 C1360,304 1450,244 1560,294" />
+    <path class="soft" d="M-120,324 C165,204 390,380 585,275 C780,170 985,95 1210,236 C1370,336 1465,276 1560,326" />
+    <path d="M-100,660 C140,520 340,780 610,640 C880,500 1100,720 1540,560" />
+    <path class="soft" d="M-100,696 C155,556 355,816 625,676 C895,536 1115,756 1540,596" />
+    <path d="M-100,732 C170,592 370,852 640,712 C910,572 1130,792 1540,632" />
+    <path class="soft" d="M-100,768 C185,628 385,888 655,748 C925,608 1145,828 1540,668" />
+    <path class="soft" d="M920,-60 C820,160 1040,340 1220,280 C1380,225 1470,80 1520,-20" />
+    <path class="soft" d="M960,-60 C860,150 1070,315 1240,260 C1390,210 1480,75 1540,-10" />
+  </svg>
+
   <header class="nav">
     <div class="nav-in">
       <a class="brand" href="#top">
@@ -22,6 +35,7 @@
         <a href="#diff">JSON Diff</a>
       </nav>
       <span class="nav-badge">v0.2.0 &middot; GHCR</span>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false">Light</button>
     </div>
   </header>
 
@@ -29,7 +43,7 @@
     <section class="hero">
       <div class="container">
         <span class="eyebrow"><span class="pulse"></span>ghcr.io/bespokify/websec-injection:v0.2.0</span>
-        <h1>Prove what is <span class="grad">actually exploitable</span> before deploy.</h1>
+        <h1>Prove what is actually exploitable before deploy.</h1>
         <p class="hero-sub">
           Hybrid SAST taint analysis + active PoC verification + deterministic pre-deploy gates in one
           container. Exports self-contained interactive HTML reports protected by strict SHA-256 CSP

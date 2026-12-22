@@ -88,6 +88,42 @@
     ]
   };
 
+  // Dark / Light theme toggle (safe localStorage fallback)
+  var themeBtn = document.querySelector("[data-theme-toggle]");
+  function readSavedTheme() {
+    try {
+      var saved = window.localStorage.getItem("websec-theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_err) {
+      // ignore storage restrictions
+    }
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark";
+  }
+
+  function applyTheme(theme) {
+    var normalized = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", normalized);
+    if (themeBtn) {
+      themeBtn.textContent = normalized === "dark" ? "Light" : "Dark";
+      themeBtn.setAttribute("aria-pressed", normalized === "light" ? "true" : "false");
+    }
+    try {
+      window.localStorage.setItem("websec-theme", normalized);
+    } catch (_err) {
+      // ignore storage restrictions
+    }
+  }
+
+  applyTheme(readSavedTheme());
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      var current = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(current === "dark" ? "light" : "dark");
+    });
+  }
+
   // Command tabs
   var cmdOut = document.getElementById("cmd-output");
   var cmdTabs = Array.prototype.slice.call(document.querySelectorAll("[data-cmd-tab]"));
