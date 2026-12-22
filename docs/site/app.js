@@ -139,8 +139,11 @@
   var modeRails = Array.prototype.slice.call(document.querySelectorAll("[data-mode-rail]"));
   var winCrumb = document.getElementById("win-mode-crumb");
 
+  var activeMode = "scan";
+
   function selectMode(key) {
-    if (!key) return;
+    if (!key || key === activeMode) return;
+    activeMode = key;
     modeSteps.forEach(function (step) {
       var active = step.dataset.modeStep === key;
       step.classList.toggle("active", active);
@@ -205,16 +208,28 @@
     function stepFrame(now) {
       if (!startTime) startTime = now;
       var t = Math.min(1, (now - startTime) / duration);
-      window.scrollTo(0, startY + delta * easeInOutCubic(t));
+      window.scrollTo({ top: startY + delta * easeInOutCubic(t), behavior: "instant" });
       if (t < 1) {
         scrollAnimId = window.requestAnimationFrame(stepFrame);
       } else {
         scrollAnimId = 0;
-        lockScrollSpy = false;
+        window.requestAnimationFrame(function () {
+          lockScrollSpy = false;
+        });
       }
     }
     scrollAnimId = window.requestAnimationFrame(stepFrame);
   }
+
+  function cancelAutoScroll() {
+    if (scrollAnimId) {
+      window.cancelAnimationFrame(scrollAnimId);
+      scrollAnimId = 0;
+    }
+    lockScrollSpy = false;
+  }
+  window.addEventListener("wheel", cancelAutoScroll, { passive: true });
+  window.addEventListener("touchstart", cancelAutoScroll, { passive: true });
 
   modeSteps.forEach(function (step) {
     step.addEventListener("click", function () {
