@@ -79,13 +79,19 @@ html.theme-transition *::after {
   }
 }
 
-* { box-sizing: border-box; scrollbar-width: none; -ms-overflow-style: none; }
-*::-webkit-scrollbar { display: none; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--border-hi) var(--bg); }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb {
+  background: var(--border-hi);
+  border-radius: 999px;
+  border: 1.5px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--mut); }
+::-webkit-scrollbar-corner { background: var(--bg); }
 html {
   scroll-behavior: smooth;
   scroll-snap-type: y proximity;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
 }
 body {
   margin: 0;
