@@ -481,11 +481,18 @@ def test_predeploy_exports_redact_all_fields_and_html_has_csp_and_counts() -> No
         assert "SECRET123" not in blob
         assert "user:pass" not in blob
 
-    expected_csp = (
-        '<meta http-equiv="Content-Security-Policy" '
-        'content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">'
-    )
-    assert expected_csp in html_text
+    import base64
+    import re
+
+    from websecuritycheck.results.report_ui import REPORT_CSP_META
+
+    assert REPORT_CSP_META in html_text
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html_text, flags=re.S | re.I)
+    assert len(scripts) == 1
+    digest = base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+    assert f"script-src 'sha256-{digest}'" in html_text
+    script_src = re.search(r"script-src ([^;\"]+)", html_text)
+    assert script_src is not None and "unsafe-inline" not in script_src.group(1)
     assert "3" in html_text and "Suppressed" in html_text
     assert "2" in html_text and "Baseline Filtered" in html_text
 
