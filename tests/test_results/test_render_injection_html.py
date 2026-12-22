@@ -661,6 +661,7 @@ def test_write_injection_report_interactive_toolbar_copy_buttons_and_csp_sha256(
     assert 'data-view-mode="exec"' in doc
     assert 'data-view-mode="dev"' in doc
     assert 'data-view-mode="full"' in doc
+    assert "data-theme-toggle" in doc
     assert "data-copy-for=" in doc
 
     scripts = re.findall(r"<script[^>]*>(.*?)</script>", doc, flags=re.S | re.I)

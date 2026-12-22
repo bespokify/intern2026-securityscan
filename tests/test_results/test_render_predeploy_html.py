@@ -76,6 +76,7 @@ def test_predeploy_html_renders_dark_hero_gate_stats_details_and_copy_remediatio
     assert 'data-view-mode="exec"' in doc
     assert 'data-view-mode="dev"' in doc
     assert 'data-view-mode="full"' in doc
+    assert "data-theme-toggle" in doc
     assert "tok123" not in doc and "admin:pw" not in doc
 
 

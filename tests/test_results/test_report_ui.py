@@ -67,3 +67,17 @@ def test_base_css_hides_interactive_controls_in_print_and_supports_view_modes() 
     assert "body.view-exec" in REPORT_BASE_CSS
     assert "body.view-dev" in REPORT_BASE_CSS
     assert "body.view-full" in REPORT_BASE_CSS
+
+
+def test_report_ui_has_landing_dark_light_tokens_and_theme_toggle() -> None:
+    assert 'html[data-theme="light"]' in REPORT_BASE_CSS
+    assert "#090908" in REPORT_BASE_CSS
+    assert "#f1eee7" in REPORT_BASE_CSS
+    assert "#f6f4ef" in REPORT_BASE_CSS
+    assert ".theme-toggle" in REPORT_BASE_CSS
+    print_section = REPORT_BASE_CSS.split("@media print", 1)[1]
+    assert ".theme-toggle" in print_section
+    assert "data-theme-toggle" in REPORT_INTERACTIVE_JS
+    assert "localStorage" in REPORT_INTERACTIVE_JS
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, REPORT_INTERACTIVE_JS), f"Forbidden JS pattern: {pat}"

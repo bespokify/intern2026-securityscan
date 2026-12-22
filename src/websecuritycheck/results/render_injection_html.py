@@ -25,6 +25,7 @@ from websecuritycheck.results.export import safe_write_text
 from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_CSP_META,
+    REPORT_THEME_TOGGLE_HTML,
     render_interactive_script_tag,
 )
 from websecuritycheck.results.taxonomy import (
@@ -177,14 +178,14 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .chip{border:1px solid var(--line);border-radius:999px;padding:5px 11px;
   font-size:12px;color:var(--mut)}
 .chip b{color:var(--ink)}
-.callout{display:flex;gap:11px;background:#fdecec;border:1px solid #f6cfd0;
+.callout{display:flex;gap:11px;background:var(--sink-bg);border:1px solid var(--sink-border);
   border-radius:10px;padding:13px 15px;margin-bottom:20px}
-.finding.xss .callout{background:#fdf0e3;border-color:#f3d6b4}
-.finding.code .callout{background:#f3edfe;border-color:#ddd0fb}
-.finding.ssti .callout{background:#e6f7fa;border-color:#bae6f0}
-.finding.crlf .callout{background:#eaf1fe;border-color:#c6d9fc}
-.finding.nosql .callout{background:#fcebf3;border-color:#f5c7dd}
-.finding.other .callout{background:#f1f5f9;border-color:#cbd5e1}
+.finding.xss .callout{background:rgba(224,122,50,.09);border-color:rgba(224,122,50,.35)}
+.finding.code .callout{background:rgba(139,92,246,.09);border-color:rgba(139,92,246,.35)}
+.finding.ssti .callout{background:rgba(6,182,212,.09);border-color:rgba(6,182,212,.35)}
+.finding.crlf .callout{background:rgba(59,130,246,.09);border-color:rgba(59,130,246,.35)}
+.finding.nosql .callout{background:rgba(236,72,153,.09);border-color:rgba(236,72,153,.35)}
+.finding.other .callout{background:var(--bg-elev);border-color:var(--border-hi)}
 .callout .ic{flex:none;width:22px;height:22px;border-radius:6px;
   background:var(--sqli);color:#fff;display:flex;align-items:center;
   justify-content:center;font-weight:800;font-size:13px}
@@ -195,20 +196,20 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.nosql .callout .ic{background:var(--nosql)}
 .finding.other .callout .ic{background:var(--other)}
 .callout b{display:block;margin-bottom:2px}
-.callout p{margin:0;font-size:13px;color:#3b2b2b}
+.callout p{margin:0;font-size:13px;color:var(--callout-ink)}
 .subh{font:700 10px/1 ui-monospace,monospace;letter-spacing:.1em;
   text-transform:uppercase;color:var(--faint);margin:22px 0 10px}
 .flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;
   align-items:stretch;gap:10px}
 .flow .node{border:1px solid var(--line);border-radius:10px;padding:11px 13px;
-  background:#fbfcfe}
-.flow .node.sink{border-color:#f3c0c2;background:#fef5f5}
-.finding.xss .flow .node.sink{border-color:#f3d6b4;background:#fdf6ee}
-.finding.code .flow .node.sink{border-color:#ddd0fb;background:#f7f3ff}
-.finding.ssti .flow .node.sink{border-color:#bae6f0;background:#f0fafc}
-.finding.crlf .flow .node.sink{border-color:#c6d9fc;background:#f2f6ff}
-.finding.nosql .flow .node.sink{border-color:#f5c7dd;background:#fdf2f7}
-.finding.other .flow .node.sink{border-color:#cbd5e1;background:#f1f5f9}
+  background:var(--bg-elev)}
+.flow .node.sink{border-color:var(--sink-border);background:var(--sink-bg)}
+.finding.xss .flow .node.sink{border-color:rgba(224,122,50,.38);background:rgba(224,122,50,.09)}
+.finding.code .flow .node.sink{border-color:rgba(139,92,246,.38);background:rgba(139,92,246,.09)}
+.finding.ssti .flow .node.sink{border-color:rgba(6,182,212,.38);background:rgba(6,182,212,.09)}
+.finding.crlf .flow .node.sink{border-color:rgba(59,130,246,.38);background:rgba(59,130,246,.09)}
+.finding.nosql .flow .node.sink{border-color:rgba(236,72,153,.38);background:rgba(236,72,153,.09)}
+.finding.other .flow .node.sink{border-color:var(--border-hi);background:var(--card-2)}
 .flow .node .t{font:700 9px/1 ui-monospace,monospace;letter-spacing:.08em;
   text-transform:uppercase;color:var(--accent);margin-bottom:5px}
 .flow .node.sink .t{color:var(--sqli)}
@@ -219,7 +220,8 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.nosql .flow .node.sink .t{color:var(--nosql)}
 .finding.other .flow .node.sink .t{color:var(--other)}
 .stop-reason{margin:-10px 0 18px;padding:9px 12px;border-radius:8px;
-  background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12.5px}
+  background:var(--stop-bg);border:1px solid var(--stop-border);
+  color:var(--stop-ink);font-size:12.5px}
 .stop-reason b{font:700 10px/1 ui-monospace,monospace;letter-spacing:.06em;
   text-transform:uppercase;margin-right:6px}
 .proof .pay .ptx{flex:1}
@@ -248,14 +250,14 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .proof{border:1px solid var(--line);border-radius:10px;overflow:hidden;
   margin:10px 0}
 .proof .ph{display:flex;flex-wrap:wrap;align-items:center;gap:9px;
-  padding:9px 13px;background:#fbfcfe;border-bottom:1px solid var(--line2);
+  padding:9px 13px;background:var(--bg-elev);border-bottom:1px solid var(--line2);
   font-size:12px}
 .proof .ph .lab{font-weight:700}
 .proof .ph .v{border-radius:999px;padding:2px 9px;
   font:700 10px/1.3 ui-monospace,monospace}
 .proof .ph .v.ok{background:var(--good-bg);color:var(--good)}
-.proof .ph .v.no{background:#eef1f5;color:var(--mut)}
-.proof .ph .v.rep{background:#e9edfb;color:var(--accent)}
+.proof .ph .v.no{background:var(--code);color:var(--mut)}
+.proof .ph .v.rep{background:rgba(59,130,246,.16);color:var(--accent)}
 .proof .ph .obs{margin-left:auto;color:var(--faint);font-size:11px}
 .proof .ph .obs b{color:var(--mut)}
 .proof .pay{display:flex;align-items:flex-start;gap:10px;background:#0d1017;
@@ -286,8 +288,8 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .planh .bars i.on{background:var(--good)}
 
 /* manual review ---------------------------------------------------------- */
-.review-intro{background:var(--warn-bg);border:1px solid #efdca8;
-  border-radius:10px;padding:12px 15px;font-size:13px;color:#5c4500;
+.review-intro{background:var(--warn-bg);border:1px solid var(--warn-border);
+  border-radius:10px;padding:12px 15px;font-size:13px;color:var(--warn);
   margin-bottom:14px}
 .rv{background:var(--card);border:1px solid var(--line);
   border-left:4px solid var(--warn);border-radius:12px;margin:0 0 14px;
@@ -1023,7 +1025,7 @@ def _hero(
     return f"""<div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo">&#9678;</span>
     <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
-    <div class="pills">{"".join(pills)}</div></div>
+    <div class="pills">{"".join(pills)}{REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
     <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
     {hero_h1}

@@ -8,6 +8,7 @@ from typing import Any
 from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_CSP_META,
+    REPORT_THEME_TOGGLE_HTML,
     render_interactive_script_tag,
 )
 from websecuritycheck.results.unified_mappers import (
@@ -34,34 +35,38 @@ _PREDEPLOY_EXTRA_CSS = """
 .gate-pill.gate-warn{background:#422006;border:1px solid #a16207;color:#fef08a}
 .gate-pill.gate-pass{background:#052e16;border:1px solid #16a34a;color:#bbf7d0}
 .gate-pill .exit{opacity:.8;font-weight:600}
-.ops-err{background:#fef2f2;border:1px solid #fecaca;border-left:4px solid var(--err);
-  border-radius:10px;padding:12px 15px;margin:16px 0;color:#991b1b}
+.ops-err{background:var(--err-bg);border:1px solid var(--err-border);
+  border-left:4px solid var(--err);
+  border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err)}
 .ops-err ul{margin:6px 0 0;padding-left:18px;font-size:13px}
-.blocker-badge{display:inline-block;background:#fee2e2;color:#991b1b;
-  border:1px solid #fecaca;padding:2px 7px;border-radius:999px;
-  font:700 9.5px/1.2 ui-monospace,monospace;text-transform:uppercase;margin-left:6px}
+.blocker-badge{display:inline-block;background:var(--err-bg);color:var(--err);
+  border:1px solid var(--err-border);padding:2px 7px;border-radius:999px;
+  font:700 9.5px/1.2 "JetBrains Mono",ui-monospace,monospace;
+  text-transform:uppercase;margin-left:6px}
 .layer-pill{display:inline-block;background:var(--code);color:var(--mut);
   border-radius:5px;padding:2px 6px;margin:1px 3px 1px 0;
-  font:700 9.5px/1.3 ui-monospace,monospace}
-.finding.sev-critical .fhead{background:linear-gradient(90deg,#1a1d29,#2b1114)}
+  font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace}
+.finding.sev-critical .fhead{background:#191212}
 .finding.sev-critical .fhead .idx{background:var(--sev-critical)}
-.finding.sev-high .fhead{background:linear-gradient(90deg,#1a1d29,#29170f)}
+.finding.sev-high .fhead{background:#191511}
 .finding.sev-high .fhead .idx{background:var(--sev-high)}
-.finding.sev-medium .fhead{background:linear-gradient(90deg,#1a1d29,#261f0d)}
+.finding.sev-medium .fhead{background:#191710}
 .finding.sev-medium .fhead .idx{background:var(--sev-medium)}
-.finding.sev-low .fhead{background:linear-gradient(90deg,#1a1d29,#121c2e)}
+.finding.sev-low .fhead{background:#12151a}
 .finding.sev-low .fhead .idx{background:var(--sev-low)}
-.finding.sev-info .fhead{background:linear-gradient(90deg,#1a1d29,#1e2430)}
+.finding.sev-info .fhead{background:#161614}
 .finding.sev-info .fhead .idx{background:var(--sev-info)}
-.rem-box{background:#ecfdf5;border:1px solid #a7f3d0;border-left:4px solid var(--good);
+.rem-box{background:var(--rem-bg);border:1px solid var(--rem-border);
+  border-left:4px solid var(--good);
   border-radius:10px;padding:12px 14px;margin-top:8px}
 .rem-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
-.rem-head b{font:700 10px/1 ui-monospace,monospace;letter-spacing:.1em;
-  text-transform:uppercase;color:#065f46}
+.rem-head b{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--rem-head)}
 .rem-head .copy-btn{margin-left:auto}
-.rem-box p{margin:0;font-size:13.5px;color:#064e3b;line-height:1.5}
-.ev-pre{margin:10px 0 0;background:#0d1017;color:#cdd4e4;padding:11px 13px;
-  border-radius:8px;font:12px/1.55 ui-monospace,monospace;white-space:pre-wrap;
+.rem-box p{margin:0;font-size:13.5px;color:var(--rem-ink);line-height:1.5}
+.ev-pre{margin:10px 0 0;background:#0c0c0b;color:#e8e5dd;padding:11px 13px;
+  border-radius:8px;border:1px solid var(--line);
+  font:12px/1.55 "JetBrains Mono",ui-monospace,monospace;white-space:pre-wrap;
   word-break:break-word}
 .ev-actions{display:flex;justify-content:flex-end;margin-top:8px}
 .empty-state{background:var(--card);border:1px dashed #cbd5e1;border-radius:12px;
@@ -136,7 +141,8 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
     return f"""<div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo">&#9678;</span>
     <span class="brand">WebSecurity SDK<small>Pre-deploy Security Gate Report</small></span>
-    <div class="pills"><span class="pill">{_esc(mode_label)}</span>{gen_pill}</div></div>
+    <div class="pills"><span class="pill">{_esc(mode_label)}</span>{gen_pill}
+      {REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
     <span class="gate-pill gate-{gate_cls}">Gate: {_esc(gate)}
       <span class="exit">exit={int(report.exit_code)}</span></span>
