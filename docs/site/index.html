@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WebSecuritySDK — Hybrid SAST, Verified PoC &amp; Pre-deploy Gate</title>
+  <meta name="description" content="Self-contained security scanner combining Opengrep taint analysis, active PoC verification, and deterministic pre-deploy gates.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-in">
+      <a class="brand" href="#top">
+        <span class="brand-dot">&#9678;</span>
+        <span>WebSecuritySDK</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#modes">Modes</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#demo">Live Demo</a>
+        <a href="#diff">JSON Diff</a>
+      </nav>
+      <span class="nav-badge">v0.2.0 &middot; GHCR</span>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <span class="eyebrow"><span class="pulse"></span>ghcr.io/bespokify/websec-injection:v0.2.0</span>
+        <h1>Prove what is <span class="grad">actually exploitable</span> before deploy.</h1>
+        <p class="hero-sub">
+          Hybrid SAST taint analysis + active PoC verification + deterministic pre-deploy gates in one
+          container. Exports self-contained interactive HTML reports protected by strict SHA-256 CSP
+          with zero external CDN calls.
+        </p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="#demo">Open Live Demo Report &rarr;</a>
+          <a class="btn btn-secondary" href="#diff">Compare 2 JSON Reports</a>
+        </div>
+
+        <div class="terminal" role="region" aria-label="Docker quickstart commands">
+          <div class="term-bar">
+            <button type="button" class="term-tab active" data-cmd-tab="pull" aria-pressed="true">docker pull</button>
+            <button type="button" class="term-tab" data-cmd-tab="doctor" aria-pressed="false">doctor</button>
+            <button type="button" class="term-tab" data-cmd-tab="scan" aria-pressed="false">scan</button>
+            <button type="button" class="term-tab" data-cmd-tab="predeploy" aria-pressed="false">predeploy</button>
+            <button type="button" class="copy-btn" data-copy-cmd>Copy Command</button>
+          </div>
+          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.2.0</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="modes">
+      <div class="container">
+        <div class="section-kicker">3 CLI Modes</div>
+        <h2>One container image for local checks, CI gates, and live verification</h2>
+        <p class="section-lead">Every mode enforces scope authorization, secret/URL redaction, and safe atomic writes before emitting HTML, PDF, SARIF 2.1.0, or JSON artifacts.</p>
+        <div class="grid-3">
+          <article class="card">
+            <span class="mode-tag">scan</span>
+            <h3>Active A05 Injection Vertical</h3>
+            <p>Runs M1 Recon &rarr; M2 Opengrep taint &rarr; M3 live proof verification (SQLi, XSS, Code, SSTI, CRLF, NoSQL). Supports <code>--report</code> (interactive HTML + PDF) and redacted <code>--json</code>.</p>
+          </article>
+          <article class="card">
+            <span class="mode-tag">predeploy</span>
+            <h3>Deterministic Deploy Gate</h3>
+            <p>Scans secrets, auth guards, static &amp; dynamic misconfigs, and optional canary signals. Outputs <code>PASS</code> / <code>WARN</code> / <code>BLOCK</code> with exit codes, SARIF 2.1.0, JSON, and interactive HTML.</p>
+          </article>
+          <article class="card">
+            <span class="mode-tag">doctor</span>
+            <h3>Runtime &amp; Tool Readiness</h3>
+            <p>Verifies Python packages, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and headless Chromium availability with optional <code>--json</code> and <code>--strict</code>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-kicker">Architecture &amp; Guardrails</div>
+        <h2>Three layers designed to eliminate false positives</h2>
+        <p class="section-lead">Static rules find candidate sinks; live validators confirm exploitability inside an explicit authorized scope.</p>
+        <div class="grid-3">
+          <article class="card">
+            <span class="mode-tag">M1 &middot; Recon</span>
+            <h3>Attack Surface Extraction</h3>
+            <p>Crawls OpenAPI, routes, headers, and parameters on authorized targets to map endpoints and input locations before analysis begins.</p>
+          </article>
+          <article class="card">
+            <span class="mode-tag">M2 &middot; Taint &amp; Static</span>
+            <h3>Opengrep Taint + CVE</h3>
+            <p>Correlates source-to-sink dataflows, secret detectors, auth-guard checks, misconfiguration rules, and offline dependency CVE manifests locally.</p>
+          </article>
+          <article class="card">
+            <span class="mode-tag">M3 &middot; Verified Proof</span>
+            <h3>Active Safe Validators</h3>
+            <p>Runs <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>, <code>playwright</code>, and <code>safe-http-verify</code> to attach reproducible evidence instead of raw heuristic alerts.</p>
+          </article>
+        </div>
+        <div class="guardrail-list">
+          <span class="pill">Scope Guard before every request</span>
+          <span class="pill">LOW-risk probes by default</span>
+          <span class="pill">Secret, URL &amp; PEM redaction</span>
+          <span class="pill">CSP SHA-256 interactive HTML</span>
+          <span class="pill">No-JS headless PDF export</span>
+          <span class="pill">Symlink-safe atomic writes</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <div class="section-kicker">Honest Evaluation</div>
+        <h2>3-Tier Benchmark Results</h2>
+        <p class="section-lead">Measured across synthetic labs, real-world vulnerable apps, CVE manifests, and clean production repositories without target-specific hardcoding.</p>
+        <div class="bench-table-wrap">
+          <table class="bench">
+            <thead>
+              <tr>
+                <th>Tier</th>
+                <th>Targets</th>
+                <th>Mode / Check</th>
+                <th>Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Tier 1 Labs</b></td>
+                <td><code>express-lab</code>, <code>python-lab</code></td>
+                <td>Whitebox / Blackbox</td>
+                <td>Whitebox <span class="metric-ok">20/20 (100%, 0 FP)</span><br>Blackbox <span class="metric-ok">8/8 (100%, 0 FP)</span></td>
+              </tr>
+              <tr>
+                <td><b>Tier 2 Real-World</b></td>
+                <td>OWASP Juice Shop, OWASP PyGoat, DVNA</td>
+                <td>Whitebox / Blackbox / Live M3</td>
+                <td>Whitebox <span class="metric-ok">21/24 (87.5%, 0 FP)</span><br>Blackbox <span class="metric-ok">5/6 (83.3%, 0 FP)</span><br>Live M3 Confirmed <span class="metric-ok">10/12 (83.3%, 0 FP)</span></td>
+              </tr>
+              <tr>
+                <td><b>Tier 2B CVE &amp; Nuclei</b></td>
+                <td>Offline Manifests &amp; Safe Checks</td>
+                <td>Offline CVE / Live Nuclei</td>
+                <td>Offline Manifest <span class="metric-ok">8/8 (100%, 0 FP)</span><br>Live Nuclei <span class="metric-ok">3/3 PASS</span></td>
+              </tr>
+              <tr>
+                <td><b>Tier 3 Clean Repos</b></td>
+                <td><code>fastapi-template</code>, <code>realworld-express</code></td>
+                <td>Clean Production Baseline</td>
+                <td><span class="metric-ok">2/2 PASS</span> (<code>0 CRITICAL/HIGH FP</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="demo">
+      <div class="container">
+        <div class="section-kicker">Interactive Preview</div>
+        <h2>Live Demo Report</h2>
+        <p class="section-lead">Try filtering, searching, switching Executive / Developer / Full Audit views, and copying payloads right inside these sanitized self-contained HTML reports — no Docker required.</p>
+        <div class="demo-bar">
+          <button type="button" class="demo-tab active" data-demo-src="demo/scan-report.html" aria-pressed="true">Scan Report (A05 Injection)</button>
+          <button type="button" class="demo-tab" data-demo-src="demo/predeploy-report.html" aria-pressed="false">Pre-deploy Gate Report</button>
+          <div class="demo-links">
+            <a href="demo/scan-report.html" target="_blank" rel="noopener">Open scan-report.html &#8599;</a>
+            <a href="demo/predeploy-report.html" target="_blank" rel="noopener">Open predeploy-report.html &#8599;</a>
+          </div>
+        </div>
+        <iframe class="demo-frame" id="demo-frame" title="Live Demo Report" src="demo/scan-report.html" loading="lazy"></iframe>
+      </div>
+    </section>
+
+    <section class="section" id="diff">
+      <div class="container">
+        <div class="section-kicker">Client-Side Utility</div>
+        <h2>Compare 2 JSON Reports (Before vs After Diff)</h2>
+        <p class="section-lead">Runs 100% in your browser — report files never leave your machine. Supports both <code>predeploy-report.json</code> and <code>scan-report.json</code>.</p>
+        <div class="diff-controls">
+          <label class="file-field">Before JSON
+            <input type="file" id="diff-before" accept=".json,application/json">
+          </label>
+          <label class="file-field">After JSON
+            <input type="file" id="diff-after" accept=".json,application/json">
+          </label>
+          <button type="button" class="btn btn-secondary" id="load-sample-diff">Load Sample Diff</button>
+        </div>
+        <div class="diff-error" id="diff-error" hidden></div>
+        <div id="diff-results" hidden>
+          <div class="diff-summary" id="diff-summary"></div>
+          <div class="bench-table-wrap">
+            <table class="bench">
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Severity / Verdict</th>
+                  <th>Finding ID</th>
+                  <th>Category / CWE</th>
+                  <th>Title / Endpoint</th>
+                </tr>
+              </thead>
+              <tbody id="diff-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.2.0</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
