@@ -88,8 +88,10 @@
     ]
   };
 
-  // Dark / Light theme toggle (safe localStorage fallback)
+  // Dark / Light theme toggle (icon-only + safe localStorage fallback)
   var themeBtn = document.querySelector("[data-theme-toggle]");
+  var sunIcon = themeBtn ? themeBtn.querySelector(".icon-sun") : null;
+  var moonIcon = themeBtn ? themeBtn.querySelector(".icon-moon") : null;
   function readSavedTheme() {
     try {
       var saved = window.localStorage.getItem("websec-theme");
@@ -105,8 +107,15 @@
   function applyTheme(theme) {
     var normalized = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", normalized);
+    if (sunIcon && moonIcon) {
+      sunIcon.hidden = normalized !== "dark";
+      moonIcon.hidden = normalized !== "light";
+    }
     if (themeBtn) {
-      themeBtn.textContent = normalized === "dark" ? "Light" : "Dark";
+      themeBtn.setAttribute(
+        "aria-label",
+        normalized === "dark" ? "Switch to light mode" : "Switch to dark mode"
+      );
       themeBtn.setAttribute("aria-pressed", normalized === "light" ? "true" : "false");
     }
     try {
@@ -121,6 +130,57 @@
     themeBtn.addEventListener("click", function () {
       var current = document.documentElement.getAttribute("data-theme") || "dark";
       applyTheme(current === "dark" ? "light" : "dark");
+    });
+  }
+
+  // Strix-style 3 CLI Modes interactive showcase (click + scroll)
+  var modeSteps = Array.prototype.slice.call(document.querySelectorAll("[data-mode-step]"));
+  var modePanels = Array.prototype.slice.call(document.querySelectorAll("[data-mode-panel]"));
+  var modeRails = Array.prototype.slice.call(document.querySelectorAll("[data-mode-rail]"));
+  var winCrumb = document.getElementById("win-mode-crumb");
+
+  function selectMode(key) {
+    if (!key) return;
+    modeSteps.forEach(function (step) {
+      var active = step.dataset.modeStep === key;
+      step.classList.toggle("active", active);
+      step.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    modePanels.forEach(function (panel) {
+      panel.hidden = panel.dataset.modePanel !== key;
+    });
+    modeRails.forEach(function (rail) {
+      rail.classList.toggle("active", rail.dataset.modeRail === key);
+    });
+    if (winCrumb) {
+      winCrumb.textContent = key;
+    }
+  }
+
+  modeSteps.forEach(function (step) {
+    step.addEventListener("click", function () {
+      selectMode(step.dataset.modeStep);
+    });
+  });
+  modeRails.forEach(function (rail) {
+    rail.addEventListener("click", function () {
+      selectMode(rail.dataset.modeRail);
+    });
+  });
+
+  if ("IntersectionObserver" in window && modeSteps.length) {
+    var modeObserver = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting && entry.target.dataset.modeStep) {
+            selectMode(entry.target.dataset.modeStep);
+          }
+        });
+      },
+      { rootMargin: "-38% 0px -48% 0px", threshold: 0.1 }
+    );
+    modeSteps.forEach(function (step) {
+      modeObserver.observe(step);
     });
   }
 

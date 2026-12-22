@@ -8,17 +8,37 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <svg class="bg-contours" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-    <path d="M-120,210 C120,90 360,290 540,170 C720,50 940,-10 1180,140 C1340,240 1420,180 1560,230" />
-    <path class="soft" d="M-120,248 C135,128 370,320 555,205 C740,90 955,25 1190,172 C1350,272 1435,212 1560,262" />
-    <path d="M-120,286 C150,166 380,350 570,240 C760,130 970,60 1200,204 C1360,304 1450,244 1560,294" />
-    <path class="soft" d="M-120,324 C165,204 390,380 585,275 C780,170 985,95 1210,236 C1370,336 1465,276 1560,326" />
-    <path d="M-100,660 C140,520 340,780 610,640 C880,500 1100,720 1540,560" />
-    <path class="soft" d="M-100,696 C155,556 355,816 625,676 C895,536 1115,756 1540,596" />
-    <path d="M-100,732 C170,592 370,852 640,712 C910,572 1130,792 1540,632" />
-    <path class="soft" d="M-100,768 C185,628 385,888 655,748 C925,608 1145,828 1540,668" />
-    <path class="soft" d="M920,-60 C820,160 1040,340 1220,280 C1380,225 1470,80 1520,-20" />
-    <path class="soft" d="M960,-60 C860,150 1070,315 1240,260 C1390,210 1480,75 1540,-10" />
+  <!-- Non-fixed organic topographic contour blobs (scroll naturally with page) -->
+  <svg class="bg-contours" viewBox="0 0 1440 2800" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+    <!-- Top-right corner concentric blob cluster -->
+    <path class="hi" d="M1040,-80 C950,60 990,220 1120,290 C1250,360 1390,310 1520,200" />
+    <path d="M1000,-90 C900,80 945,255 1095,335 C1245,415 1405,360 1545,235" />
+    <path class="soft" d="M960,-100 C850,100 900,290 1070,380 C1240,470 1420,410 1570,270" />
+    <path d="M920,-110 C800,120 855,325 1045,425 C1235,525 1435,460 1595,305" />
+    <path class="soft" d="M880,-120 C750,140 810,360 1020,470 C1230,580 1450,510 1620,340" />
+    <path d="M1085,-65 C1005,40 1040,180 1150,242 C1260,305 1375,260 1495,165" />
+    <path class="soft" d="M1130,-50 C1060,25 1090,140 1180,192 C1270,245 1365,212 1470,130" />
+
+    <!-- Upper-left subtle corner arcs -->
+    <path class="soft" d="M-80,380 C40,320 140,220 160,60 C175,-40 120,-90 40,-100" />
+    <path d="M-100,425 C60,355 185,245 208,65 C225,-55 160,-115 70,-130" />
+    <path class="soft" d="M-120,470 C80,390 230,270 256,70 C275,-70 200,-140 100,-160" />
+
+    <!-- Mid-left flowing diagonal topographic blob -->
+    <path class="hi" d="M-140,860 C60,760 220,880 310,1040 C400,1200 320,1390 120,1450 C-40,1495 -120,1440 -160,1360" />
+    <path d="M-150,825 C85,715 260,848 355,1022 C450,1196 365,1415 140,1485 C-35,1540 -135,1480 -175,1390" />
+    <path class="soft" d="M-160,790 C110,670 300,816 400,1004 C500,1192 410,1440 160,1520 C-30,1585 -150,1520 -190,1420" />
+    <path d="M-170,755 C135,625 340,784 445,986 C550,1188 455,1465 180,1555 C-25,1630 -165,1560 -205,1450" />
+    <path class="soft" d="M-120,900 C40,815 175,915 255,1055 C335,1195 270,1355 95,1408 C-40,1448 -105,1400 -140,1328" />
+    <path d="M-100,940 C20,868 135,952 202,1072 C270,1192 218,1322 72,1365 C-40,1398 -90,1360 -122,1298" />
+
+    <!-- Lower-right corner concentric contour cluster -->
+    <path class="hi" d="M1540,1740 C1380,1680 1200,1750 1110,1900 C1020,2050 1070,2240 1230,2310 C1370,2370 1490,2320 1560,2240" />
+    <path d="M1560,1702 C1365,1632 1165,1712 1065,1880 C965,2048 1020,2268 1205,2348 C1365,2418 1505,2360 1585,2272" />
+    <path class="soft" d="M1580,1664 C1350,1584 1130,1674 1020,1860 C910,2046 970,2296 1180,2386 C1360,2466 1520,2400 1610,2304" />
+    <path d="M1600,1626 C1335,1536 1095,1636 975,1840 C855,2044 920,2324 1155,2424 C1355,2514 1535,2440 1635,2336" />
+    <path class="soft" d="M1520,1778 C1395,1728 1235,1788 1155,1920 C1075,2052 1120,2212 1255,2272 C1375,2322 1475,2280 1535,2208" />
+    <path d="M1500,1816 C1410,1776 1270,1826 1200,1940 C1130,2054 1170,2184 1280,2234 C1380,2274 1460,2240 1510,2176" />
   </svg>
 
   <header class="nav">
@@ -35,7 +55,15 @@
         <a href="#diff">JSON Diff</a>
       </nav>
       <span class="nav-badge">v0.2.0 &middot; GHCR</span>
-      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false">Light</button>
+      <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false">
+        <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden>
+          <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+        </svg>
+      </button>
     </div>
   </header>
 
@@ -67,53 +95,226 @@
       </div>
     </section>
 
+    <!-- Strix-style interactive scroll/click showcase for 3 CLI Modes -->
     <section class="section" id="modes">
       <div class="container">
-        <div class="section-kicker">3 CLI Modes</div>
-        <h2>One container image for local checks, CI gates, and live verification</h2>
-        <p class="section-lead">Every mode enforces scope authorization, secret/URL redaction, and safe atomic writes before emitting HTML, PDF, SARIF 2.1.0, or JSON artifacts.</p>
-        <div class="grid-3">
-          <article class="card">
-            <span class="mode-tag">scan</span>
-            <h3>Active A05 Injection Vertical</h3>
-            <p>Runs M1 Recon &rarr; M2 Opengrep taint &rarr; M3 live proof verification (SQLi, XSS, Code, SSTI, CRLF, NoSQL). Supports <code>--report</code> (interactive HTML + PDF) and redacted <code>--json</code>.</p>
-          </article>
-          <article class="card">
-            <span class="mode-tag">predeploy</span>
-            <h3>Deterministic Deploy Gate</h3>
-            <p>Scans secrets, auth guards, static &amp; dynamic misconfigs, and optional canary signals. Outputs <code>PASS</code> / <code>WARN</code> / <code>BLOCK</code> with exit codes, SARIF 2.1.0, JSON, and interactive HTML.</p>
-          </article>
-          <article class="card">
-            <span class="mode-tag">doctor</span>
-            <h3>Runtime &amp; Tool Readiness</h3>
-            <p>Verifies Python packages, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and headless Chromium availability with optional <code>--json</code> and <code>--strict</code>.</p>
-          </article>
+        <div class="modes-showcase">
+          <div class="modes-left">
+            <div class="section-kicker">3 CLI Modes</div>
+            <h2>One container for local checks, CI gates, and live proof</h2>
+            <p class="section-lead">Every mode enforces scope authorization, secret/URL redaction, and safe atomic writes before emitting HTML, PDF, SARIF 2.1.0, or JSON.</p>
+
+            <div class="modes-steps" role="tablist" aria-label="CLI Modes">
+              <button type="button" class="mode-step active" data-mode-step="scan" role="tab" aria-selected="true">
+                <div class="mode-step-title">Active A05 Injection <code>scan</code></div>
+                <p class="mode-step-desc">Runs M1 Recon &rarr; M2 Opengrep taint &rarr; M3 live proof verification for SQLi, XSS, Code, SSTI, CRLF, and NoSQL. Exports interactive HTML, PDF, and redacted JSON.</p>
+              </button>
+              <button type="button" class="mode-step" data-mode-step="predeploy" role="tab" aria-selected="false">
+                <div class="mode-step-title">Deterministic Deploy Gate <code>predeploy</code></div>
+                <p class="mode-step-desc">Scans secrets, auth guards, static &amp; dynamic misconfigs, and optional canary triage. Returns <code>PASS</code> / <code>WARN</code> / <code>BLOCK</code> with exit codes, SARIF 2.1.0, and HTML.</p>
+              </button>
+              <button type="button" class="mode-step" data-mode-step="doctor" role="tab" aria-selected="false">
+                <div class="mode-step-title">Runtime Readiness <code>doctor</code></div>
+                <p class="mode-step-desc">Checks Python packages, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and Playwright Chromium with <code>--json</code> and <code>--strict</code>.</p>
+              </button>
+            </div>
+          </div>
+
+          <div class="modes-window-wrap">
+            <div class="modes-window">
+              <div class="win-bar">
+                <span class="win-dot"></span>
+                <span class="win-dot"></span>
+                <span class="win-dot"></span>
+                <span class="win-crumb">WebSecuritySDK / <b id="win-mode-crumb">scan</b></span>
+              </div>
+              <div class="win-rail" aria-hidden="true">
+                <button type="button" class="win-rail-btn active" data-mode-rail="scan" title="scan">01</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="predeploy" title="predeploy">02</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="doctor" title="doctor">03</button>
+              </div>
+              <div class="win-body">
+                <div data-mode-panel="scan">
+                  <div class="win-panel-label">Active Verification Pipeline</div>
+                  <div class="win-options">
+                    <div class="win-option active">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--report scan-report.html</span>
+                      <span class="win-opt-meta">CSP SHA-256 + PDF</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--json scan-report.json</span>
+                      <span class="win-opt-meta">Redacted schema</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--categories sqli,xss,ssti</span>
+                      <span class="win-opt-meta">Scope guarded</span>
+                    </div>
+                  </div>
+                  <div class="win-note">&#10003; Confirmed verdicts require reproducible proof inside authorized scope</div>
+                </div>
+
+                <div data-mode-panel="predeploy" hidden>
+                  <div class="win-panel-label">Pre-Deploy Gate Policy</div>
+                  <div class="win-options">
+                    <div class="win-option active">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--with-canary</span>
+                      <span class="win-opt-meta">Secrets + Misconfig + M3</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--baseline prev.json</span>
+                      <span class="win-opt-meta">Diff known IDs</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--output-dir reports/</span>
+                      <span class="win-opt-meta">JSON + SARIF + HTML</span>
+                    </div>
+                  </div>
+                  <div class="win-note">&#10003; Exit codes map directly to CI gates (0 PASS/WARN, 2 BLOCK)</div>
+                </div>
+
+                <div data-mode-panel="doctor" hidden>
+                  <div class="win-panel-label">Environment Diagnostics</div>
+                  <div class="win-options">
+                    <div class="win-option active">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">Security binaries</span>
+                      <span class="win-opt-meta">opengrep, sqlmap, dalfox</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">Headless Chromium</span>
+                      <span class="win-opt-meta">No-JS PDF export</span>
+                    </div>
+                    <div class="win-option">
+                      <span class="win-radio"></span>
+                      <span class="win-opt-title">--json --strict</span>
+                      <span class="win-opt-meta">CI preflight check</span>
+                    </div>
+                  </div>
+                  <div class="win-note">&#10003; Verifies runtime dependencies before sending a single probe</div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
+    <!-- Keygraph-style stacked top-to-bottom 3-Layer wireframe disc diagram -->
     <section class="section" id="architecture">
       <div class="container">
         <div class="section-kicker">Architecture &amp; Guardrails</div>
         <h2>Three layers designed to eliminate false positives</h2>
-        <p class="section-lead">Static rules find candidate sinks; live validators confirm exploitability inside an explicit authorized scope.</p>
-        <div class="grid-3">
-          <article class="card">
-            <span class="mode-tag">M1 &middot; Recon</span>
-            <h3>Attack Surface Extraction</h3>
-            <p>Crawls OpenAPI, routes, headers, and parameters on authorized targets to map endpoints and input locations before analysis begins.</p>
-          </article>
-          <article class="card">
-            <span class="mode-tag">M2 &middot; Taint &amp; Static</span>
-            <h3>Opengrep Taint + CVE</h3>
-            <p>Correlates source-to-sink dataflows, secret detectors, auth-guard checks, misconfiguration rules, and offline dependency CVE manifests locally.</p>
-          </article>
-          <article class="card">
-            <span class="mode-tag">M3 &middot; Verified Proof</span>
-            <h3>Active Safe Validators</h3>
-            <p>Runs <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>, <code>playwright</code>, and <code>safe-http-verify</code> to attach reproducible evidence instead of raw heuristic alerts.</p>
-          </article>
+        <p class="section-lead">Static rules nominate candidate paths; live validators confirm exploitability inside an explicit authorized scope.</p>
+
+        <div class="layer-stack">
+          <div class="layer-row">
+            <div class="layer-disc-wrap">
+              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
+                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
+                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
+                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
+                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
+                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
+                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
+                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
+                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
+                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
+                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
+                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
+                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
+                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
+                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
+                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
+                <circle class="node" cx="122" cy="52" r="9"></circle>
+                <circle class="node" cx="164" cy="39" r="6"></circle>
+                <circle class="node solid" cx="212" cy="60" r="3.5"></circle>
+                <circle class="node" cx="256" cy="48" r="11"></circle>
+                <circle class="node" cx="318" cy="56" r="7"></circle>
+                <circle class="node" cx="368" cy="42" r="5"></circle>
+                <circle class="node solid" cx="404" cy="66" r="3"></circle>
+                <circle class="node" cx="204" cy="22" r="4"></circle>
+                <circle class="node" cx="336" cy="18" r="3.5"></circle>
+                <circle class="node" cx="288" cy="74" r="6"></circle>
+              </svg>
+            </div>
+            <div class="layer-copy">
+              <span class="mode-tag">M1 &middot; Recon</span>
+              <h3>Attack Surface Extraction</h3>
+              <p>Crawls OpenAPI specs, routes, headers, and input parameters on authorized targets to map entry points and sign-in requirements before analysis begins.</p>
+            </div>
+          </div>
+
+          <div class="layer-row">
+            <div class="layer-disc-wrap">
+              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
+                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
+                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
+                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
+                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
+                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
+                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
+                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
+                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
+                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
+                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
+                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
+                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
+                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
+                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
+                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
+                <circle class="node" cx="148" cy="58" r="7"></circle>
+                <circle class="node" cx="228" cy="50" r="9"></circle>
+                <circle class="node solid" cx="282" cy="64" r="3.5"></circle>
+                <circle class="node" cx="348" cy="52" r="6"></circle>
+                <circle class="node" cx="394" cy="46" r="4"></circle>
+                <circle class="node solid" cx="192" cy="70" r="3"></circle>
+              </svg>
+            </div>
+            <div class="layer-copy">
+              <span class="mode-tag">M2 &middot; Taint &amp; Static</span>
+              <h3>Opengrep Taint + CVE</h3>
+              <p>Correlates source-to-sink dataflows, secret detectors, auth-guard checks, misconfiguration rules, and offline dependency CVE manifests locally — source never leaves your machine.</p>
+            </div>
+          </div>
+
+          <div class="layer-row">
+            <div class="layer-disc-wrap">
+              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
+                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
+                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
+                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
+                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
+                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
+                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
+                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
+                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
+                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
+                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
+                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
+                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
+                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
+                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
+                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
+                <circle class="node" cx="238" cy="58" r="6"></circle>
+                <circle class="node solid" cx="272" cy="62" r="4"></circle>
+                <circle class="node" cx="316" cy="54" r="5"></circle>
+              </svg>
+            </div>
+            <div class="layer-copy">
+              <span class="mode-tag">M3 &middot; Verified Proof</span>
+              <h3>Active Safe Validators</h3>
+              <p>Runs <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>, <code>playwright</code>, and <code>safe-http-verify</code> to attach reproducible evidence instead of raw heuristic alerts.</p>
+            </div>
+          </div>
         </div>
+
         <div class="guardrail-list">
           <span class="pill">Scope Guard before every request</span>
           <span class="pill">LOW-risk probes by default</span>

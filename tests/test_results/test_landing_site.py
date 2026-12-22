@@ -97,3 +97,31 @@ def test_landing_site_supports_dark_light_monochrome_theme_and_contour_blobs() -
     assert "localStorage" in app_js
     for pat in FORBIDDEN_JS_PATTERNS:
         assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
+
+
+def test_landing_site_strix_modes_keygraph_layers_and_nonfixed_blobs() -> None:
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    styles_css = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    # Non-fixed background contour blobs
+    bg_block = re.search(r"\.bg-contours\s*\{([^}]*)\}", styles_css)
+    assert bg_block is not None
+    assert "position: absolute" in bg_block.group(1)
+    assert "position: fixed" not in bg_block.group(1)
+
+    # Icon-only light/dark toggle
+    assert "icon-sun" in index_html and "icon-moon" in index_html
+
+    # Strix-style 3 CLI Modes showcase
+    for token in ("modes-showcase", "data-mode-step", "data-mode-panel", "modes-window"):
+        assert token in index_html, f"Missing Strix mode hook: {token}"
+
+    # Keygraph-style stacked 3-layer diagram
+    for token in ("layer-stack", "layer-row", "layer-disc"):
+        assert token in index_html, f"Missing Keygraph layer hook: {token}"
+
+    # Safe JS with mode switching and zero unsafe sinks
+    assert "data-mode-step" in app_js and "data-mode-panel" in app_js
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
