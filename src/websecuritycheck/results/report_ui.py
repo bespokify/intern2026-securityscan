@@ -262,7 +262,7 @@ details.audit-fold summary:hover{color:var(--ink)}
 details.audit-fold .audit-body{padding:0 13px 13px;border-top:1px solid var(--line2)}
 
 /* view mode rules -------------------------------------------------------- */
-body.view-exec .finding-details{display:none}
+body.view-exec .finding,body.view-exec .rv,body.view-exec .finding-details{display:none}
 body.view-exec .audit-meta{display:none}
 body.view-dev .audit-meta{display:none}
 body.view-full .audit-meta{display:inline}

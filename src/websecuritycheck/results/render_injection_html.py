@@ -22,7 +22,11 @@ from urllib.parse import urlsplit
 
 from websecuritycheck.policy.redaction import redact_text
 from websecuritycheck.results.export import safe_write_text
-from websecuritycheck.results.render_html import REPORT_CSP_META
+from websecuritycheck.results.report_ui import (
+    REPORT_BASE_CSS,
+    REPORT_CSP_META,
+    render_interactive_script_tag,
+)
 from websecuritycheck.results.taxonomy import (
     lookup_category_taxonomy,
     normalize_category,
@@ -37,8 +41,8 @@ from websecuritycheck.results.unified_mappers import (
 # Styling
 # --------------------------------------------------------------------------- #
 
-_CSS = """
-:root{
+_CSS = REPORT_BASE_CSS + """
+.finding.xss .fhead{background:linear-gradient(90deg,#1a1d29,#201a12)}
   --bg:#eef1f5; --card:#fff; --ink:#15181f; --mut:#5b6472; --faint:#8b94a3;
   --line:#e4e8ee; --line2:#eef1f5; --code:#f4f6f9; --codeink:#2a2f3a;
   --sqli:#e5484d; --sqli-d:#c13b40; --xss:#dd6b20; --xss-d:#c05621;
@@ -204,6 +208,7 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.ssti .flow .node.sink{border-color:#bae6f0;background:#f0fafc}
 .finding.crlf .flow .node.sink{border-color:#c6d9fc;background:#f2f6ff}
 .finding.nosql .flow .node.sink{border-color:#f5c7dd;background:#fdf2f7}
+.finding.other .flow .node.sink{border-color:#cbd5e1;background:#f1f5f9}
 .flow .node .t{font:700 9px/1 ui-monospace,monospace;letter-spacing:.08em;
   text-transform:uppercase;color:var(--accent);margin-bottom:5px}
 .flow .node.sink .t{color:var(--sqli)}
@@ -212,6 +217,12 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.ssti .flow .node.sink .t{color:var(--ssti)}
 .finding.crlf .flow .node.sink .t{color:var(--crlf)}
 .finding.nosql .flow .node.sink .t{color:var(--nosql)}
+.finding.other .flow .node.sink .t{color:var(--other)}
+.stop-reason{margin:-10px 0 18px;padding:9px 12px;border-radius:8px;
+  background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:12.5px}
+.stop-reason b{font:700 10px/1 ui-monospace,monospace;letter-spacing:.06em;
+  text-transform:uppercase;margin-right:6px}
+.proof .pay .ptx{flex:1}
 .flow .node .v{font-size:12.5px;font-weight:600;word-break:break-word}
 .flow .node .s{font-size:11px;color:var(--mut);margin-top:3px;
   word-break:break-word}
@@ -485,6 +496,11 @@ def _norm(finding: dict[str, Any]) -> dict[str, Any]:
         "kind_label": display_label,
         "cwe": cwe,
         "outcome": _outcome_str(result),
+        "stop_reason": (
+            str(getattr(result, "stop_reason", "")).strip() or None
+            if getattr(result, "stop_reason", None)
+            else None
+        ),
         "proofs": proofs,
         "n_verified": n_verified,
         "status_by_id": status_by_id,
@@ -586,12 +602,14 @@ def _proof_payload_text(proof: object) -> str | None:
     return None
 
 
-def _proofs(d: dict[str, Any]) -> str:
+def _proofs(d: dict[str, Any], finding_idx: int) -> str:
     proofs = d["proofs"]
     if not proofs:
         return '<p class="empty-note">No exploitation proofs recorded for this finding.</p>'
     out: list[str] = []
-    for p in sorted(proofs, key=lambda x: not getattr(x, "verified", False)):
+    for p_idx, p in enumerate(
+        sorted(proofs, key=lambda x: not getattr(x, "verified", False)), 1
+    ):
         verified = bool(getattr(p, "verified", False))
         label = _proof_label(p, d)
         rep = getattr(p, "repeatable", None)
@@ -605,19 +623,22 @@ def _proofs(d: dict[str, Any]) -> str:
         tst = len(getattr(p, "test_observation_refs", None) or [])
         evd = len(getattr(p, "evidence_refs", None) or [])
         payload = _proof_payload_text(p)
+        copy_id = f"pay-{finding_idx}-{p_idx}"
         if payload:
             pay = (
                 '<div class="pay"><span class="k">PAYLOAD</span>'
-                f"<span>{_esc(payload, max_chars=512)}</span></div>"
+                f'<span class="ptx" data-copy-id="{copy_id}">{_esc(payload, max_chars=512)}</span>'
+                f'<button type="button" class="copy-btn dark" data-copy-for="{copy_id}" '
+                'data-label="Copy Payload">Copy Payload</button></div>'
             )
         else:
             pay = (
                 '<div class="pay"><span class="k">PAYLOAD</span>'
-                '<span class="mono">(no payload summary)</span></div>'
+                '<span class="mono ptx">(no payload summary)</span></div>'
             )
         out.append(
             f'<div class="proof"><div class="ph"><span class="lab">{_esc(label)}</span>'
-            f'{vbadge}{repbadge}<span class="obs">control obs <b>{ctl}</b> &middot; '
+            f'{vbadge}{repbadge}<span class="obs audit-meta">control obs <b>{ctl}</b> &middot; '
             f'test obs <b>{tst}</b> &middot; evidence <b>{evd}</b></span></div>{pay}</div>'
         )
     return "".join(out)
@@ -678,11 +699,16 @@ def _plan_table(d: dict[str, Any]) -> str:
         f"<span>{executed_n} of {total} cases executed &middot; {total_budget} req budget</span>"
         "</div>"
     )
-    return head + (
-        "<table class='plan'><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>"
+    return (
+        '<details class="audit-fold" data-audit-details>'
+        f"<summary>TEST PLAN &middot; {executed_n} of {total} cases executed "
+        f"&middot; {total_budget} req budget</summary>"
+        '<div class="audit-body">'
+        + head
+        + "<table class='plan'><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>"
         "<th>Hints</th><th>Budget</th><th>Execution</th></tr></thead><tbody>"
         + "".join(rows)
-        + "</tbody></table>"
+        + "</tbody></table></div></details>"
     )
 
 
@@ -690,6 +716,10 @@ def _verdict_tag(status: str) -> tuple[str, int]:
     key = "NOT_VALIDATED" if status.startswith("PLANNING_") else status
     css, label, rank = _VERDICT_TAG.get(key, ("notvalidated", key.replace("_", " "), 5))
     return f'<span class="tag {css}" title="{_esc(status)}">{_esc(label)}</span>', rank
+
+
+def _search_blob(*parts: object) -> str:
+    return " ".join(str(p) for p in parts if p).lower()
 
 
 def _summary_row(
@@ -704,6 +734,9 @@ def _summary_row(
     sink_line: object,
     tag: str,
     anchor: str,
+    *,
+    verdict_token: str,
+    category_token: str,
 ) -> str:
     file_base = sink_file.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] if sink_file else ""
     sink = (
@@ -711,8 +744,11 @@ def _summary_row(
         if file_base
         else _esc(sink_kind)
     )
+    search = _esc(_search_blob(ref, label, cwe, method, path, param, sink_file, verdict_token))
     return (
-        f"<tr><td class='n'>{_esc(ref)}</td>"
+        f'<tr data-finding-item="row" data-verdict="{_esc(verdict_token)}" '
+        f'data-category="{_esc(category_token)}" data-search="{search}">'
+        f"<td class='n'>{_esc(ref)}</td>"
         f"<td class='cat'><b>{_esc(label)}</b>"
         f"<span class='sub'>{_esc(cwe)}</span></td>"
         f"<td><span class='m'>{_esc(method)}</span>"
@@ -743,6 +779,8 @@ def _summary_table(norm: list[dict[str, Any]], pending: list[dict[str, Any]]) ->
                     sink.get("line"),
                     tag,
                     f"#f{i}",
+                    verdict_token=d["outcome"],
+                    category_token=d["cat_token"],
                 ),
             )
         )
@@ -767,6 +805,8 @@ def _summary_table(norm: list[dict[str, Any]], pending: list[dict[str, Any]]) ->
                     p.get("sink_line"),
                     tag,
                     f"#r{i}",
+                    verdict_token="NOT_VALIDATED",
+                    category_token=cat_token,
                 ),
             )
         )
@@ -809,7 +849,26 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     verdict_cls = f"verdict {verdict_css}".strip()
     method_html = _esc(ep.get("method"))
     ep_url_html = _esc(d["safe_ep_url"] or "-")
-    return f"""<section class="finding {d['cls']}" id="f{n}">
+    stop_reason_html = ""
+    if d["outcome"] in ("ERROR", "INCONCLUSIVE") and d["stop_reason"]:
+        stop_reason_html = (
+            '<div class="stop-reason"><b>Stop reason</b>'
+            f'{_esc(d["stop_reason"], max_chars=180)}</div>'
+        )
+    search_attr = _esc(
+        _search_blob(
+            d["kind_label"],
+            d["cwe"],
+            ep.get("method"),
+            d["safe_ep_url"],
+            d["input"].get("parameter"),
+            sink.get("file"),
+            d["outcome"],
+        )
+    )
+    return f"""<section class="finding {d['cls']}" id="f{n}"
+  data-finding-item="card" data-verdict="{_esc(d['outcome'])}"
+  data-category="{_esc(d['cat_token'])}" data-search="{search_attr}">
   <div class="fhead"><div class="idx">{n:02d}</div>
     <h3>{_esc(d['kind_label'])}</h3><span class="cwe">{_esc(d['cwe'])}</span>
     <span class="{verdict_cls}">&#9679; {_esc(d['outcome'].replace('_', ' '))}</span>
@@ -820,6 +879,7 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     <div class="chips">{_chips(d)}</div>
     <div class="callout"><span class="ic">!</span><div><b>What's wrong</b>
       <p>{_esc(whatswrong, max_chars=490)}</p></div></div>
+    {stop_reason_html}
 
     <div class="subh">Verified taint flow</div>
     {_taint_flow(d)}
@@ -831,7 +891,7 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     </div>
 
     <div class="subh">Proof of exploitation</div>
-    {_proofs(d)}
+    {_proofs(d, n)}
 
     {_plan_table(d)}
   </div>
@@ -868,7 +928,9 @@ def _review_item(p: dict[str, Any], n: int) -> str:
         f'<div class="subh">Still unproven</div><ul>{missing}</ul>' if missing else ""
     )
     safe_path = redact_endpoint(str(p.get("path") or "")) if p.get("path") else "-"
-    return f"""<div class="rv" id="r{n}">
+    rv_search = _esc(_search_blob(label, cwe, p.get("method"), safe_path, p.get("parameter")))
+    return f"""<div class="rv" id="r{n}" data-finding-item="card"
+  data-verdict="NOT_VALIDATED" data-category="{_esc(cat_token)}" data-search="{rv_search}">
   <div class="rh"><span class="idx">R{n:02d}</span>
     <span class="cat">{_esc(label)}</span>
     <span class="cwe">{_esc(cwe)}</span>
@@ -947,14 +1009,24 @@ def _hero(
     if safe_generated:
         pills.append(f'<span class="pill">{safe_generated}</span>')
 
+    if confirmed == 0:
+        hero_h1 = (
+            f'<h1 class="big">0 of {total} endpoints<br>'
+            'confirmed <span class="hl-clean">exploitable.</span></h1>'
+        )
+    else:
+        hero_h1 = (
+            f'<h1 class="big">{confirmed} of {total} endpoints<br>are '
+            '<span class="hl">exploitable.</span></h1>'
+        )
+
     return f"""<div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo">&#9678;</span>
     <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
     <div class="pills">{"".join(pills)}</div></div>
   <div class="herogrid">
     <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
-    <h1 class="big">{confirmed} of {total} endpoints<br>are
-      <span class="hl">exploitable.</span></h1>
+    {hero_h1}
     <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
       backed by a verified source-to-sink taint flow and live exploitation
       evidence.{_esc(review_note)}</p>
@@ -1025,12 +1097,64 @@ def write_injection_report(
     gen_footer = f"<span>{safe_generated}</span>" if safe_generated else ""
     suspected_total = total + len(pending_items)
 
+    def _scan_toolbar() -> str:
+        verdicts = sorted(
+            {d["outcome"] for d in norm} | ({"NOT_VALIDATED"} if pending_items else set())
+        )
+        v_btns = [
+            '<button type="button" class="fbtn active" data-filter-group="verdict" '
+            'data-filter-value="ALL" aria-pressed="true">ALL</button>'
+        ]
+        for v in verdicts:
+            label = v.replace("_", " ")
+            v_btns.append(
+                f'<button type="button" class="fbtn" data-filter-group="verdict" '
+                f'data-filter-value="{_esc(v)}" aria-pressed="false">{_esc(label)}</button>'
+            )
+        cats: dict[str, str] = {}
+        for d in norm:
+            cats.setdefault(d["cat_token"], d["kind_label"])
+        for p in pending_items:
+            ct = _canonical_category(str(p.get("category") or ""))
+            _, _, lbl, _ = _category_info(ct, fallback_label=str(p.get("category") or ""))
+            cats.setdefault(ct, lbl)
+        c_btns = [
+            '<button type="button" class="fbtn active" data-filter-group="category" '
+            'data-filter-value="ALL" aria-pressed="true">ALL</button>'
+        ]
+        for ct, lbl in cats.items():
+            c_btns.append(
+                f'<button type="button" class="fbtn" data-filter-group="category" '
+                f'data-filter-value="{_esc(ct)}" aria-pressed="false">{_esc(lbl)}</button>'
+            )
+        return f"""<div class="toolbar" role="region" aria-label="Report filters">
+  <div class="toolbar-row">
+    <input type="search" class="search-input" data-report-search
+      placeholder="Search endpoint, file, parameter, CWE, vulnerability..."
+      aria-label="Search findings">
+    <div class="view-tabs" role="group" aria-label="View mode">
+      <button type="button" class="vbtn" data-view-mode="exec" aria-pressed="false">
+        Executive</button>
+      <button type="button" class="vbtn active" data-view-mode="dev" aria-pressed="true">
+        Developer</button>
+      <button type="button" class="vbtn" data-view-mode="full" aria-pressed="false">
+        Full Audit</button>
+    </div>
+    <span class="count-pill" data-visible-count>{suspected_total} items</span>
+  </div>
+  <div class="toolbar-row">
+    <div class="filter-group"><span class="filter-label">Verdict</span>{"".join(v_btns)}</div>
+    <div class="filter-group"><span class="filter-label">Category</span>{"".join(c_btns)}</div>
+  </div>
+</div>"""
+
     doc = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
         f"<title>{safe_title}</title><style>{_CSS}</style></head><body>"
         f"{hero_html}"
+        f"{_scan_toolbar()}"
         '<div class="sec-h"><h2>Findings summary</h2>'
         f'<span class="note">{suspected_total} suspected: {_esc(breakdown)}.</span></div>'
         f"{summary_html}"
@@ -1041,7 +1165,7 @@ def write_injection_report(
         f"{pending_footer}"
         f'<span>Target <b class="mono">{safe_target}</b></span>'
         f"{gen_footer}</footer>"
-        "</div></body></html>"
+        f"</div>{render_interactive_script_tag()}</body></html>"
     )
     safe_write_text(path, doc, encoding="utf-8")
     return doc
