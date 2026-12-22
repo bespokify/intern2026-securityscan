@@ -45,108 +45,6 @@ from websecuritycheck.results.unified_mappers import (
 # --------------------------------------------------------------------------- #
 
 _CSS = REPORT_BASE_CSS + """
-.finding.xss .fhead{background:linear-gradient(90deg,#1a1d29,#201a12)}
-  --bg:#eef1f5; --card:#fff; --ink:#15181f; --mut:#5b6472; --faint:#8b94a3;
-  --line:#e4e8ee; --line2:#eef1f5; --code:#f4f6f9; --codeink:#2a2f3a;
-  --sqli:#e5484d; --sqli-d:#c13b40; --xss:#dd6b20; --xss-d:#c05621;
-  --code-cat:#7c3aed; --ssti:#0891b2; --crlf:#2563eb; --nosql:#db2777;
-  --other:#475569; --good:#1f9d57; --good-bg:#e7f6ee; --warn:#9a6b00;
-  --warn-bg:#fcf3dc; --err:#dc2626; --err-bg:#fee2e2; --accent:#3257d1;
-  --hero:#121521; --hero2:#0d0f18; --heroink:#e9ecf3;
-}
-*{box-sizing:border-box}
-html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{margin:0;background:var(--bg);color:var(--ink);
-  font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,system-ui,sans-serif;
-  line-height:1.55;font-size:14px}
-.mono{font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-.wrap{max-width:900px;margin:0 auto;padding:0 20px 64px}
-.eyebrow{font:700 11px/1 ui-monospace,monospace;letter-spacing:.16em;
-  text-transform:uppercase}
-a{color:inherit}
-
-/* hero ------------------------------------------------------------------- */
-.hero{background:linear-gradient(160deg,var(--hero),var(--hero2));
-  color:var(--heroink);width:100%}
-.hero-in{max-width:900px;margin:0 auto;padding:30px 20px 48px}
-.hbar{display:flex;align-items:center;gap:12px;font-size:12px;
-  color:#aeb6c7;margin-bottom:26px}
-.hbar .logo{display:inline-flex;align-items:center;justify-content:center;
-  width:30px;height:30px;border-radius:8px;background:var(--sqli);
-  color:#fff;font-weight:800;flex:none}
-.hbar .brand{color:#e9ecf3;font-weight:700}
-.hbar .brand small{display:block;color:#8b94a3;font-weight:500;font-size:10.5px}
-.hbar .pills{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;
-  justify-content:flex-end}
-.hbar .pill{border:1px solid #2b3042;border-radius:999px;padding:5px 11px;
-  color:#c3cad8;font-size:11px}
-.herogrid{max-width:680px}
-.badge-eyebrow{display:inline-block;border:1px solid #39304a;background:#1c1830;
-  color:#f0a1a4;border-radius:999px;padding:5px 12px;margin-bottom:16px}
-h1.big{font-size:46px;line-height:1.02;letter-spacing:-.025em;margin:0 0 16px;
-  font-weight:800}
-h1.big .hl{color:var(--sqli)}
-.lede{color:#aeb6c7;font-size:14px;max-width:52ch;margin:0 0 20px}
-.lede code{background:#1e2335;color:#d7def0;padding:1px 6px;border-radius:5px;
-  font-size:12.5px}
-.breakdown{display:flex;height:9px;border-radius:999px;overflow:hidden;
-  margin:4px 0 12px;background:#20263a}
-.breakdown span{display:block}
-.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;color:#aeb6c7}
-.legend i{display:inline-block;width:9px;height:9px;border-radius:3px;
-  margin-right:6px;vertical-align:middle}
-
-/* stat row --------------------------------------------------------------- */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
-  gap:12px;margin:-28px 0 34px;position:relative}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;
-  padding:15px 16px;box-shadow:0 6px 24px -14px rgba(16,20,40,.5)}
-.stat.hot{background:var(--sqli);border-color:var(--sqli-d);color:#fff}
-.stat .l{font:700 10px/1 ui-monospace,monospace;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--mut)}
-.stat.hot .l{color:#ffe1e2}
-.stat .v{font-size:26px;font-weight:800;margin-top:7px;letter-spacing:-.02em}
-.stat.review{background:var(--warn-bg);border-color:#efdca8}
-.stat.review .l{color:var(--warn)}
-
-/* section ---------------------------------------------------------------- */
-.sec-h{display:flex;align-items:baseline;gap:14px;margin:34px 0 14px}
-.sec-h h2{font-size:19px;letter-spacing:-.01em;margin:0}
-.sec-h .note{color:var(--mut);font-size:12.5px;margin-left:auto}
-
-/* summary table ---------------------------------------------------------- */
-table.sum{width:100%;border-collapse:separate;border-spacing:0;
-  background:var(--card);border:1px solid var(--line);border-radius:12px;
-  overflow:hidden;font-size:12.5px}
-table.sum th{font:700 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--faint);text-align:left;padding:10px 12px;
-  border-bottom:1px solid var(--line);background:#fbfcfe}
-table.sum td{padding:10px 12px;border-bottom:1px solid var(--line2);
-  vertical-align:middle}
-table.sum tr:last-child td{border-bottom:0}
-table.sum tr{break-inside:avoid}
-table.sum td.n{font:700 11px/1 ui-monospace,monospace;color:var(--faint)}
-table.sum td.cat b{display:block}
-table.sum td.cat .sub{color:var(--faint);font:700 10px/1.4 ui-monospace,monospace}
-table.sum .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);
-  color:var(--mut);padding:3px 6px;border-radius:5px;margin-right:6px}
-table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
-  white-space:nowrap}
-.tag{display:inline-block;border-radius:999px;padding:3px 10px;
-  font:700 10px/1.3 ui-monospace,monospace;letter-spacing:.03em;
-  white-space:nowrap}
-.tag.confirmed{background:var(--good);color:#fff}
-.tag.notconfirmed{background:#e4e8ee;color:var(--mut)}
-.tag.inconclusive{background:var(--warn-bg);color:var(--warn)}
-.tag.error{background:var(--err);color:#fff}
-.tag.notvalidated{background:transparent;border:1px dashed #b9c0cc;
-  color:var(--faint)}
-
-/* finding dossier -------------------------------------------------------- */
-.finding{background:var(--card);border:1px solid var(--line);border-radius:14px;
-  overflow:hidden;margin:18px 0;box-shadow:0 4px 18px -12px rgba(16,20,40,.4)}
-.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
-  padding:16px 20px;color:#fff;background:linear-gradient(90deg,#1a1d29,#201218)}
 .finding.xss .fhead .idx{background:var(--xss)}
 .finding.code .fhead .idx{background:var(--code-cat)}
 .finding.ssti .fhead .idx{background:var(--ssti)}
@@ -252,7 +150,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .exec{display:inline-flex;align-items:center;gap:5px;border-radius:999px;
   padding:3px 9px;font-size:11px;font-weight:600}
 .exec.on{background:var(--good-bg);color:var(--good)}
-.exec.off{background:#eef1f5;color:var(--faint)}
+.exec.off{background:var(--code);color:var(--faint)}
 .exec .d{width:6px;height:6px;border-radius:50%;background:currentColor}
 .planh{display:flex;align-items:center;gap:10px;margin:18px 0 2px;
   color:var(--mut);font-size:12px}
@@ -281,21 +179,6 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .rv .rb .why{font-size:12.5px;color:var(--mut);margin:0 0 10px}
 .rv .rb .why b{color:var(--ink)}
 .rv .rb ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--mut)}
-
-footer{margin-top:40px;color:var(--mut);font-size:12px;
-  border-top:1px solid var(--line);padding-top:16px;display:flex;
-  flex-wrap:wrap;gap:6px 18px}
-footer b{color:var(--ink)}
-@media print{
-  body{background:#fff}
-  .wrap{max-width:100%;padding:0 10px 10px}
-  .hero{margin:0 -10px}.hero-in{max-width:100%}
-  .stats{margin-top:-24px}
-  .stat,.codebox,.proof,.flow .node,.callout{break-inside:avoid}
-  .finding{break-before:page;box-shadow:none}
-  .fhead{break-inside:avoid;break-after:avoid}
-  h1.big{font-size:38px}
-}
 """
 
 # --------------------------------------------------------------------------- #

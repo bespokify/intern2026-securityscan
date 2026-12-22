@@ -250,7 +250,7 @@ body{margin:0;position:relative;overflow-x:hidden;background:var(--bg);color:var
     "Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   line-height:1.56;font-size:14px;transition:background-color .18s ease,color .18s ease}
 .mono{font-family:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-.wrap{max-width:1240px;margin:0 auto;padding:0 14px 64px;position:relative;z-index:1}
+.wrap{max-width:1240px;margin:0 auto;padding:0 36px 64px;position:relative;z-index:1}
 .report-blobs{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
 .report-blobs path{fill:none;stroke:var(--blob-stroke);stroke-width:1.3;
   vector-effect:non-scaling-stroke}
@@ -264,7 +264,7 @@ a{color:inherit}
 .hero{background:linear-gradient(160deg,var(--hero),var(--hero2));
   color:var(--heroink);width:100%;border-bottom:1px solid var(--heroline);
   position:relative;z-index:1}
-.hero-in{max-width:1240px;margin:0 auto;padding:26px 14px 46px}
+.hero-in{max-width:1240px;margin:0 auto;padding:26px 36px 46px}
 .hbar{display:flex;align-items:center;gap:12px;font-size:12px;
   color:var(--heromut);margin-bottom:26px}
 .hbar .logo{display:inline-flex;align-items:center;justify-content:center;
