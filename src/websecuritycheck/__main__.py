@@ -87,6 +87,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         for nv in report.not_validated:
             print(f"  [{nv.status}] {nv.category} {nv.path} param={nv.parameter}")
 
+    if args.json_out:
+        json_path = Path(args.json_out)
+        report.write_json(json_path)
+        print(f"json: {json_path}")
+
     if args.report:
         report_path = Path(args.report)
         report.render_html(report_path, title=args.title)
@@ -202,6 +207,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="dotenv file for OPENAI_API_KEY (default: .env; empty to skip)",
     )
     scan.add_argument("--report", help="write an HTML report to this path")
+    scan.add_argument(
+        "--json",
+        dest="json_out",
+        help="write a redacted structured JSON report to this path",
+    )
     scan.add_argument(
         "--title",
         default="A05 Injection — live verdict",

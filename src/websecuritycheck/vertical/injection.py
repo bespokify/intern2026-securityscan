@@ -44,6 +44,11 @@ from ..pipeline import (
     run_module2,
 )
 from ..results.render_injection_html import render_injection_pdf, write_injection_report
+from ..results.render_injection_json import (
+    build_injection_json_payload,
+    render_injection_json,
+    write_injection_json,
+)
 from ..tactic_planning.stage_a import FileTacticRegistry, RecordedWstgAdapter
 from ..tactic_planning.stage_b import (
     FakePlanner,
@@ -168,6 +173,18 @@ class InjectionReport:
             with tempfile.TemporaryDirectory() as tmp:
                 self.render_html(Path(tmp) / "report.html")
         return asyncio.run(render_injection_pdf(self._html or "", Path(path)))
+
+    def to_json_dict(self) -> dict:
+        """Return a redacted JSON-serializable representation of this report."""
+        return build_injection_json_payload(self)
+
+    def to_json(self, *, indent: int = 2) -> str:
+        """Serialize this report as redacted structured JSON."""
+        return render_injection_json(self, indent=indent)
+
+    def write_json(self, path: str | Path, *, indent: int = 2) -> Path:
+        """Atomically write redacted structured JSON using ``safe_write_text``."""
+        return write_injection_json(self, path, indent=indent)
 
 
 # --------------------------------------------------------------------------- #
