@@ -168,6 +168,13 @@
   syncNavHeight();
   window.addEventListener("resize", syncNavHeight);
 
+  var scrollAnimId = 0;
+  var lockScrollSpy = false;
+
+  function easeInOutCubic(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
   function scrollToModeStep(key) {
     if (!modesTrack || window.innerWidth <= 860) {
       selectMode(key);
@@ -179,8 +186,34 @@
     var trackTop = modesTrack.getBoundingClientRect().top + window.scrollY - navH;
     var scrollable = Math.max(1, modesTrack.offsetHeight - (window.innerHeight - navH));
     var targetY = trackTop + scrollable * ((idx + 0.5) / modeOrder.length);
-    window.scrollTo({ top: targetY, behavior: "smooth" });
+    var startY = window.scrollY;
+    var delta = targetY - startY;
+    var duration = 480;
+    var startTime = 0;
+
+    if (scrollAnimId) {
+      window.cancelAnimationFrame(scrollAnimId);
+    }
+    lockScrollSpy = true;
     selectMode(key);
+
+    if (Math.abs(delta) < 2) {
+      lockScrollSpy = false;
+      return;
+    }
+
+    function stepFrame(now) {
+      if (!startTime) startTime = now;
+      var t = Math.min(1, (now - startTime) / duration);
+      window.scrollTo(0, startY + delta * easeInOutCubic(t));
+      if (t < 1) {
+        scrollAnimId = window.requestAnimationFrame(stepFrame);
+      } else {
+        scrollAnimId = 0;
+        lockScrollSpy = false;
+      }
+    }
+    scrollAnimId = window.requestAnimationFrame(stepFrame);
   }
 
   modeSteps.forEach(function (step) {
@@ -195,7 +228,7 @@
   });
 
   function updateModeFromScroll() {
-    if (!modesTrack || window.innerWidth <= 860) return;
+    if (lockScrollSpy || !modesTrack || window.innerWidth <= 860) return;
     var navH = navEl ? navEl.offsetHeight : 63;
     var rect = modesTrack.getBoundingClientRect();
     var scrollable = Math.max(1, rect.height - (window.innerHeight - navH));
