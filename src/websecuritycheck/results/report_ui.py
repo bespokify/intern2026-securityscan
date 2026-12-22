@@ -274,8 +274,9 @@ html.theme-transition *::after{
   html.theme-transition *::before,
   html.theme-transition *::after{transition:none!important}
 }
-*{box-sizing:border-box}
-html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact;scrollbar-width:none;-ms-overflow-style:none}
+html::-webkit-scrollbar,body::-webkit-scrollbar,*::-webkit-scrollbar{display:none}
+*{box-sizing:border-box;scrollbar-width:none;-ms-overflow-style:none}
 body{margin:0;position:relative;overflow-x:hidden;background:var(--bg);color:var(--ink);
   font-family:"Inter","Geist",-apple-system,BlinkMacSystemFont,
     "Segoe UI",Roboto,Helvetica,Arial,sans-serif;

@@ -79,10 +79,13 @@ html.theme-transition *::after {
   }
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: none; -ms-overflow-style: none; }
+*::-webkit-scrollbar { display: none; }
 html {
   scroll-behavior: smooth;
   scroll-snap-type: y proximity;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 body {
   margin: 0;
