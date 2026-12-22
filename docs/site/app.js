@@ -157,32 +157,63 @@
     }
   }
 
+  var modeOrder = ["scan", "predeploy", "doctor"];
+  var modesTrack = document.getElementById("modes-scroll-track");
+  var navEl = document.querySelector(".nav");
+
+  function syncNavHeight() {
+    if (!navEl) return;
+    document.documentElement.style.setProperty("--nav-h", String(navEl.offsetHeight) + "px");
+  }
+  syncNavHeight();
+  window.addEventListener("resize", syncNavHeight);
+
+  function scrollToModeStep(key) {
+    if (!modesTrack || window.innerWidth <= 860) {
+      selectMode(key);
+      return;
+    }
+    var idx = modeOrder.indexOf(key);
+    if (idx < 0) return;
+    var navH = navEl ? navEl.offsetHeight : 63;
+    var trackTop = modesTrack.getBoundingClientRect().top + window.scrollY - navH;
+    var scrollable = Math.max(1, modesTrack.offsetHeight - (window.innerHeight - navH));
+    var targetY = trackTop + scrollable * ((idx + 0.5) / modeOrder.length);
+    window.scrollTo({ top: targetY, behavior: "smooth" });
+    selectMode(key);
+  }
+
   modeSteps.forEach(function (step) {
     step.addEventListener("click", function () {
-      selectMode(step.dataset.modeStep);
+      scrollToModeStep(step.dataset.modeStep);
     });
   });
   modeRails.forEach(function (rail) {
     rail.addEventListener("click", function () {
-      selectMode(rail.dataset.modeRail);
+      scrollToModeStep(rail.dataset.modeRail);
     });
   });
 
-  if ("IntersectionObserver" in window && modeSteps.length) {
-    var modeObserver = new IntersectionObserver(
-      function (entries) {
-        entries.forEach(function (entry) {
-          if (entry.isIntersecting && entry.target.dataset.modeStep) {
-            selectMode(entry.target.dataset.modeStep);
-          }
-        });
-      },
-      { rootMargin: "-38% 0px -48% 0px", threshold: 0.1 }
-    );
-    modeSteps.forEach(function (step) {
-      modeObserver.observe(step);
-    });
+  function updateModeFromScroll() {
+    if (!modesTrack || window.innerWidth <= 860) return;
+    var navH = navEl ? navEl.offsetHeight : 63;
+    var rect = modesTrack.getBoundingClientRect();
+    var scrollable = Math.max(1, rect.height - (window.innerHeight - navH));
+    var progress = (navH - rect.top) / scrollable;
+    if (progress <= 0) {
+      selectMode(modeOrder[0]);
+      return;
+    }
+    if (progress >= 1) {
+      selectMode(modeOrder[modeOrder.length - 1]);
+      return;
+    }
+    var idx = Math.min(modeOrder.length - 1, Math.floor(progress * modeOrder.length));
+    selectMode(modeOrder[idx]);
   }
+
+  window.addEventListener("scroll", updateModeFromScroll, { passive: true });
+  updateModeFromScroll();
 
   // Command tabs
   var cmdOut = document.getElementById("cmd-output");
