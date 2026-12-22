@@ -9,6 +9,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_CSP_META,
     REPORT_THEME_TOGGLE_HTML,
+    render_distribution_pie_svg,
     render_interactive_script_tag,
 )
 from websecuritycheck.results.unified_mappers import (
@@ -123,19 +124,8 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
             "Review remediation guidance below."
         )
 
-    seg: list[str] = []
-    legend: list[str] = []
-    if total > 0:
-        for lvl in _SEVERITIES:
-            count = sev_counts[lvl]
-            if not count:
-                continue
-            pct = (count / total) * 100.0
-            var = _SEV_CSS_VAR[lvl]
-            seg.append(f'<span style="width:{pct:.1f}%;background:var({var})"></span>')
-            legend.append(f'<span><i style="background:var({var})"></i>{count} {lvl}</span>')
-    else:
-        legend.append('<span><i style="background:var(--good)"></i>0 findings</span>')
+    segments = [(lvl, sev_counts[lvl], _SEV_CSS_VAR[lvl]) for lvl in _SEVERITIES]
+    chart_html = render_distribution_pie_svg(segments, total_label="findings")
 
     blocker_stat_cls = "stat hot" if blockers > 0 else "stat ok"
     return f"""<div class="hero"><div class="hero-in">
@@ -148,8 +138,7 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
       <span class="exit">exit={int(report.exit_code)}</span></span>
     <h1 class="big">{headline}</h1>
     <p class="lede">{lede}</p>
-    <div class="breakdown">{"".join(seg)}</div>
-    <div class="legend">{"".join(legend)}</div>
+    {chart_html}
   </div>
 </div></div>
 <div class="wrap"><div class="stats">

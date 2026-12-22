@@ -81,3 +81,22 @@ def test_report_ui_has_landing_dark_light_tokens_and_theme_toggle() -> None:
     assert "localStorage" in REPORT_INTERACTIVE_JS
     for pat in FORBIDDEN_JS_PATTERNS:
         assert not re.search(pat, REPORT_INTERACTIVE_JS), f"Forbidden JS pattern: {pat}"
+
+
+def test_render_distribution_pie_svg_handles_empty_and_nonzero_segments() -> None:
+    from websecuritycheck.results.report_ui import render_distribution_pie_svg
+
+    empty_svg = render_distribution_pie_svg([], total_label="findings")
+    assert 'class="dist-chart"' in empty_svg
+    assert ">0<" in empty_svg
+
+    chart = render_distribution_pie_svg(
+        [("CRITICAL", 2, "--sev-critical"), ("LOW", 1, "--sev-low")],
+        total_label="findings",
+    )
+    assert 'class="dist-chart"' in chart
+    assert "stroke-dasharray=" in chart
+    assert "stroke-dashoffset=" in chart
+    assert "CRITICAL" in chart and "67%" in chart
+    assert "LOW" in chart and "33%" in chart
+    assert ">3<" in chart

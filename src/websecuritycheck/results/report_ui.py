@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
+import math
+from collections.abc import Sequence
 
 REPORT_THEME_TOGGLE_HTML = (
     '<button type="button" class="theme-toggle" data-theme-toggle '
@@ -285,6 +288,18 @@ h1.big .hl-clean{color:#4ade80}
 .breakdown{display:flex;height:8px;border-radius:999px;overflow:hidden;
   margin:4px 0 12px;background:var(--herocode)}
 .breakdown span{display:block}
+.dist-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:8px}
+.dist-chart{width:118px;height:118px;flex:none;display:block}
+.dist-total{fill:var(--heroink);font:600 22px/1 "Inter",-apple-system,sans-serif}
+.dist-sub{fill:var(--heromut);font:500 9px/1 "JetBrains Mono",ui-monospace,monospace;
+  text-transform:uppercase;letter-spacing:.08em}
+.dist-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+  gap:8px 18px;font-size:12.5px;color:var(--heromut);flex:1;min-width:190px}
+.dist-legend span{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.dist-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;flex:none}
+.dist-legend b{color:var(--heroink);font-weight:600}
+.dist-legend .pct{margin-left:auto;color:var(--heromut);font-size:11px;
+  font-family:"JetBrains Mono",ui-monospace,monospace}
 .legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;color:var(--heromut)}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:3px;
   margin-right:6px;vertical-align:middle}
@@ -468,6 +483,74 @@ def render_interactive_script_tag() -> str:
     return f"<script>{REPORT_INTERACTIVE_JS}</script>"
 
 
+def render_distribution_pie_svg(
+    segments: Sequence[tuple[str, int, str]],
+    *,
+    total_label: str = "total",
+) -> str:
+    """Render a zero-JS inline SVG donut pie chart + legend.
+
+    ``segments`` is a sequence of ``(label, count, css_var_name)`` tuples,
+    e.g. ``[("CRITICAL", 2, "--sev-critical"), ("MEDIUM", 1, "--sev-medium")]``.
+    Works offline and in headless PDF exports with JavaScript disabled.
+    """
+    active = [(label, int(count), css_var) for label, count, css_var in segments if count > 0]
+    total = sum(count for _, count, _ in active)
+    radius = 40.0
+    circumference = 2.0 * math.pi * radius
+
+    if total == 0:
+        rings = (
+            f'<circle cx="54" cy="54" r="{radius:.1f}" fill="none" '
+            'stroke="var(--heroline)" stroke-width="14"></circle>'
+        )
+        legend_html = (
+            '<span><i style="background:var(--good)"></i><b>0</b> '
+            f"{html.escape(total_label, quote=True)}</span>"
+        )
+    else:
+        ring_parts = [
+            f'<circle cx="54" cy="54" r="{radius:.1f}" fill="none" '
+            'stroke="var(--herocode)" stroke-width="14"></circle>'
+        ]
+        legend_parts: list[str] = []
+        offset = 0.0
+        for label, count, css_var in active:
+            frac = count / total
+            dash = frac * circumference
+            esc_label = html.escape(label, quote=True)
+            pct = frac * 100.0
+            ring_parts.append(
+                f'<circle cx="54" cy="54" r="{radius:.1f}" fill="none" '
+                f'stroke="var({css_var})" stroke-width="14" '
+                f'stroke-dasharray="{dash:.2f} {circumference:.2f}" '
+                f'stroke-dashoffset="{-offset:.2f}" '
+                'transform="rotate(-90 54 54)">'
+                f"<title>{esc_label}: {count} ({pct:.1f}%)</title></circle>"
+            )
+            legend_parts.append(
+                f'<span><i style="background:var({css_var})"></i>'
+                f"<b>{count} {esc_label}</b>"
+                f'<span class="pct">{pct:.0f}%</span></span>'
+            )
+            offset += dash
+        rings = "".join(ring_parts)
+        legend_html = "".join(legend_parts)
+
+    esc_total_label = html.escape(total_label, quote=True)
+    return (
+        '<div class="dist-wrap">'
+        '<svg class="dist-chart" viewBox="0 0 108 108" role="img" '
+        f'aria-label="Distribution chart ({total} {esc_total_label})">'
+        f"{rings}"
+        f'<text class="dist-total" x="54" y="53" text-anchor="middle">{total}</text>'
+        f'<text class="dist-sub" x="54" y="67" text-anchor="middle">{esc_total_label}</text>'
+        "</svg>"
+        f'<div class="dist-legend">{legend_html}</div>'
+        "</div>"
+    )
+
+
 __all__ = [
     "REPORT_BASE_CSS",
     "REPORT_CSP_META",
@@ -475,5 +558,6 @@ __all__ = [
     "REPORT_THEME_TOGGLE_HTML",
     "build_report_csp_meta",
     "compute_script_sha256",
+    "render_distribution_pie_svg",
     "render_interactive_script_tag",
 ]

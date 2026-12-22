@@ -43,7 +43,8 @@ html[data-theme="light"]{
 *{box-sizing:border-box}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 body{margin:0;background:var(--bg);color:var(--ink);
-  font-family:"Inter","Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font-family:"Inter","Geist",-apple-system,BlinkMacSystemFont,
+    "Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   line-height:1.56;font-size:14px;transition:background-color .18s ease,color .18s ease}
 .mono{font-family:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
 .wrap{max-width:1040px;margin:0 auto;padding:0 18px 64px}
@@ -86,6 +87,18 @@ h1.big .hl-clean{color:#4ade80}
 .breakdown{display:flex;height:8px;border-radius:999px;overflow:hidden;
   margin:4px 0 12px;background:var(--herocode)}
 .breakdown span{display:block}
+.dist-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:8px}
+.dist-chart{width:118px;height:118px;flex:none;display:block}
+.dist-total{fill:var(--heroink);font:600 22px/1 "Inter",-apple-system,sans-serif}
+.dist-sub{fill:var(--heromut);font:500 9px/1 "JetBrains Mono",ui-monospace,monospace;
+  text-transform:uppercase;letter-spacing:.08em}
+.dist-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+  gap:8px 18px;font-size:12.5px;color:var(--heromut);flex:1;min-width:190px}
+.dist-legend span{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.dist-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;flex:none}
+.dist-legend b{color:var(--heroink);font-weight:600}
+.dist-legend .pct{margin-left:auto;color:var(--heromut);font-size:11px;
+  font-family:"JetBrains Mono",ui-monospace,monospace}
 .legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;color:var(--heromut)}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:3px;
   margin-right:6px;vertical-align:middle}
@@ -240,7 +253,8 @@ footer b{color:var(--ink);font-weight:500}
   .finding{break-before:page;box-shadow:none}
   .fhead{break-inside:avoid;break-after:avoid}
   h1.big{font-size:36px}
-  body.view-exec .finding,body.view-exec .rv,body.view-exec .finding-details{display:block!important}
+  body.view-exec .finding,body.view-exec .rv,
+  body.view-exec .finding-details{display:block!important}
   details.audit-fold{border-color:#d1d5db}
 }
 
@@ -251,12 +265,14 @@ footer b{color:var(--ink);font-weight:500}
 .gate-pill.gate-warn{background:#422006;border:1px solid #a16207;color:#fef08a}
 .gate-pill.gate-pass{background:#052e16;border:1px solid #16a34a;color:#bbf7d0}
 .gate-pill .exit{opacity:.8;font-weight:600}
-.ops-err{background:var(--err-bg);border:1px solid var(--err-border);border-left:4px solid var(--err);
+.ops-err{background:var(--err-bg);border:1px solid var(--err-border);
+  border-left:4px solid var(--err);
   border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err)}
 .ops-err ul{margin:6px 0 0;padding-left:18px;font-size:13px}
 .blocker-badge{display:inline-block;background:var(--err-bg);color:var(--err);
   border:1px solid var(--err-border);padding:2px 7px;border-radius:999px;
-  font:700 9.5px/1.2 "JetBrains Mono",ui-monospace,monospace;text-transform:uppercase;margin-left:6px}
+  font:700 9.5px/1.2 "JetBrains Mono",ui-monospace,monospace;
+  text-transform:uppercase;margin-left:6px}
 .layer-pill{display:inline-block;background:var(--code);color:var(--mut);
   border-radius:5px;padding:2px 6px;margin:1px 3px 1px 0;
   font:600 9.5px/1.3 "JetBrains Mono",ui-monospace,monospace}
@@ -270,7 +286,8 @@ footer b{color:var(--ink);font-weight:500}
 .finding.sev-low .fhead .idx{background:var(--sev-low)}
 .finding.sev-info .fhead{background:#161614}
 .finding.sev-info .fhead .idx{background:var(--sev-info)}
-.rem-box{background:var(--rem-bg);border:1px solid var(--rem-border);border-left:4px solid var(--good);
+.rem-box{background:var(--rem-bg);border:1px solid var(--rem-border);
+  border-left:4px solid var(--good);
   border-radius:10px;padding:12px 14px;margin-top:8px}
 .rem-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
 .rem-head b{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
@@ -287,15 +304,14 @@ footer b{color:var(--ink);font-weight:500}
 </style></head><body><div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo">&#9678;</span>
     <span class="brand">WebSecurity SDK<small>Pre-deploy Security Gate Report</small></span>
-    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 04:03 UTC</span>
+    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 04:07 UTC</span>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false"><svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg></button></div></div>
   <div class="herogrid">
     <span class="gate-pill gate-warn">Gate: BLOCK
       <span class="exit">exit=2</span></span>
     <h1 class="big">Gate <span class="hl">blocked</span> &middot; 2 deploy blockers.</h1>
     <p class="lede">Resolve blocking findings or operational errors on <code>https://demo-app.example.local</code> before deploying.</p>
-    <div class="breakdown"><span style="width:50.0%;background:var(--sev-critical)"></span><span style="width:25.0%;background:var(--sev-medium)"></span><span style="width:25.0%;background:var(--sev-low)"></span></div>
-    <div class="legend"><span><i style="background:var(--sev-critical)"></i>2 CRITICAL</span><span><i style="background:var(--sev-medium)"></i>1 MEDIUM</span><span><i style="background:var(--sev-low)"></i>1 LOW</span></div>
+    <div class="dist-wrap"><svg class="dist-chart" viewBox="0 0 108 108" role="img" aria-label="Distribution chart (4 findings)"><circle cx="54" cy="54" r="40.0" fill="none" stroke="var(--herocode)" stroke-width="14"></circle><circle cx="54" cy="54" r="40.0" fill="none" stroke="var(--sev-critical)" stroke-width="14" stroke-dasharray="125.66 251.33" stroke-dashoffset="-0.00" transform="rotate(-90 54 54)"><title>CRITICAL: 2 (50.0%)</title></circle><circle cx="54" cy="54" r="40.0" fill="none" stroke="var(--sev-medium)" stroke-width="14" stroke-dasharray="62.83 251.33" stroke-dashoffset="-125.66" transform="rotate(-90 54 54)"><title>MEDIUM: 1 (25.0%)</title></circle><circle cx="54" cy="54" r="40.0" fill="none" stroke="var(--sev-low)" stroke-width="14" stroke-dasharray="62.83 251.33" stroke-dashoffset="-188.50" transform="rotate(-90 54 54)"><title>LOW: 1 (25.0%)</title></circle><text class="dist-total" x="54" y="53" text-anchor="middle">4</text><text class="dist-sub" x="54" y="67" text-anchor="middle">findings</text></svg><div class="dist-legend"><span><i style="background:var(--sev-critical)"></i><b>2 CRITICAL</b><span class="pct">50%</span></span><span><i style="background:var(--sev-medium)"></i><b>1 MEDIUM</b><span class="pct">25%</span></span><span><i style="background:var(--sev-low)"></i><b>1 LOW</b><span class="pct">25%</span></span></div></div>
   </div>
 </div></div>
 <div class="wrap"><div class="stats">

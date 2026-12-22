@@ -26,6 +26,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_CSP_META,
     REPORT_THEME_TOGGLE_HTML,
+    render_distribution_pie_svg,
     render_interactive_script_tag,
 )
 from websecuritycheck.results.taxonomy import (
@@ -986,15 +987,8 @@ def _hero(
         else:
             cat_counts[key] = (d["css_var"], d["kind_label"], 1)
 
-    seg: list[str] = []
-    legend: list[str] = []
-    if total > 0:
-        for css_var, label, count in cat_counts.values():
-            pct = (count / total) * 100.0
-            seg.append(f'<span style="width:{pct:.1f}%;background:var({css_var})"></span>')
-            legend.append(
-                f'<span><i style="background:var({css_var})"></i>{count} {_esc(label)}</span>'
-            )
+    segments = [(label, count, css_var) for css_var, label, count in cat_counts.values()]
+    chart_html = render_distribution_pie_svg(segments, total_label="tested")
 
     review_stat = (
         f'<div class="stat review"><div class="l">Needs manual review</div>'
@@ -1032,8 +1026,7 @@ def _hero(
     <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
       backed by a verified source-to-sink taint flow and live exploitation
       evidence.{_esc(review_note)}</p>
-    <div class="breakdown">{"".join(seg)}</div>
-    <div class="legend">{"".join(legend)}</div>
+    {chart_html}
   </div>
 </div></div>
 
