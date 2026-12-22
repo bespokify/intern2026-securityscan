@@ -107,15 +107,15 @@
             <div class="modes-steps" role="tablist" aria-label="CLI Modes">
               <button type="button" class="mode-step active" data-mode-step="scan" role="tab" aria-selected="true">
                 <div class="mode-step-title">Active A05 Injection <code>scan</code></div>
-                <p class="mode-step-desc">Runs M1 Recon &rarr; M2 Opengrep taint &rarr; M3 live proof verification for SQLi, XSS, Code, SSTI, CRLF, and NoSQL. Exports interactive HTML, PDF, and redacted JSON.</p>
+                <div class="mode-step-sub">M1 &rarr; M2 &rarr; M3 live verification</div>
               </button>
               <button type="button" class="mode-step" data-mode-step="predeploy" role="tab" aria-selected="false">
                 <div class="mode-step-title">Deterministic Deploy Gate <code>predeploy</code></div>
-                <p class="mode-step-desc">Scans secrets, auth guards, static &amp; dynamic misconfigs, and optional canary triage. Returns <code>PASS</code> / <code>WARN</code> / <code>BLOCK</code> with exit codes, SARIF 2.1.0, and HTML.</p>
+                <div class="mode-step-sub">Secrets, auth guards &amp; CI exit codes</div>
               </button>
               <button type="button" class="mode-step" data-mode-step="doctor" role="tab" aria-selected="false">
                 <div class="mode-step-title">Runtime Readiness <code>doctor</code></div>
-                <p class="mode-step-desc">Checks Python packages, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and Playwright Chromium with <code>--json</code> and <code>--strict</code>.</p>
+                <div class="mode-step-sub">Binaries, packages &amp; PDF check</div>
               </button>
             </div>
           </div>
@@ -135,7 +135,8 @@
               </div>
               <div class="win-body">
                 <div data-mode-panel="scan">
-                  <div class="win-panel-label">Active Verification Pipeline</div>
+                  <div class="win-panel-label">Active A05 Injection &middot; <code>scan</code></div>
+                  <p class="win-panel-desc">Runs M1 Recon, M2 Opengrep taint analysis, and M3 live proof verification for SQLi, XSS, Code, SSTI, CRLF, and NoSQL. Exports self-contained interactive HTML, no-JS PDF, and redacted JSON.</p>
                   <div class="win-options">
                     <div class="win-option active">
                       <span class="win-radio"></span>
@@ -157,7 +158,8 @@
                 </div>
 
                 <div data-mode-panel="predeploy" hidden>
-                  <div class="win-panel-label">Pre-Deploy Gate Policy</div>
+                  <div class="win-panel-label">Deterministic Deploy Gate &middot; <code>predeploy</code></div>
+                  <p class="win-panel-desc">Scans secrets, auth guards, static and dynamic misconfigurations, plus optional canary triage. Returns <code>PASS</code>, <code>WARN</code>, or <code>BLOCK</code> with CI exit codes, SARIF 2.1.0, and interactive HTML.</p>
                   <div class="win-options">
                     <div class="win-option active">
                       <span class="win-radio"></span>
@@ -179,7 +181,8 @@
                 </div>
 
                 <div data-mode-panel="doctor" hidden>
-                  <div class="win-panel-label">Environment Diagnostics</div>
+                  <div class="win-panel-label">Runtime Readiness &middot; <code>doctor</code></div>
+                  <p class="win-panel-desc">Verifies Python dependencies, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and headless Playwright Chromium availability with <code>--json</code> and <code>--strict</code>.</p>
                   <div class="win-options">
                     <div class="win-option active">
                       <span class="win-radio"></span>
