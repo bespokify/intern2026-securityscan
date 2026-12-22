@@ -222,9 +222,10 @@ html[data-theme="light"] .tag.sev-low{background:#dbeafe;color:#1e40af;border-co
 
 /* finding cards ---------------------------------------------------------- */
 .finding{background:var(--card);border:1px solid var(--line);border-radius:14px;
-  overflow:hidden;margin:18px 0}
-.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
-  padding:15px 20px;color:var(--ink);
+  overflow:visible;margin:18px 0;scroll-margin-top:16px}
+.fhead{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;
+  gap:10px 14px;padding:15px 20px;color:var(--ink);
+  border-radius:13px 13px 0 0;
   background:linear-gradient(90deg,var(--card-2),var(--card));
   border-bottom:1px solid var(--line)}
 .fhead .idx{width:34px;height:34px;border-radius:9px;display:flex;
@@ -236,7 +237,7 @@ html[data-theme="light"] .tag.sev-low{background:#dbeafe;color:#1e40af;border-co
 .fhead .where{margin-left:auto;font-size:12.5px;color:var(--mut);
   word-break:break-all}
 .fhead .where b{color:var(--ink);font-weight:500}
-.fbody{padding:18px 20px 22px}
+.fbody{padding:18px 20px 22px;border-radius:0 0 13px 13px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
 .chip{border:1px solid var(--line);background:var(--bg-elev);border-radius:999px;
   padding:4px 10px;font-size:11.5px;color:var(--mut)}
@@ -270,8 +271,8 @@ footer b{color:var(--ink);font-weight:500}
   .hero{margin:0 -10px}.hero-in{max-width:100%}
   .stats{margin-top:-24px}
   .stat,.codebox,.proof,.flow .node,.callout{break-inside:avoid}
-  .finding{break-before:page;box-shadow:none}
-  .fhead{break-inside:avoid;break-after:avoid}
+  .finding{break-before:page;box-shadow:none;overflow:hidden}
+  .fhead{position:static;break-inside:avoid;break-after:avoid}
   h1.big{font-size:36px}
   body.view-exec .finding,body.view-exec .rv,
   body.view-exec .finding-details{display:block!important}
@@ -319,7 +320,7 @@ footer b{color:var(--ink);font-weight:500}
 </style></head><body><svg class="report-blobs" viewBox="0 0 1440 2200" preserveAspectRatio="xMidYMin slice" aria-hidden="true"><path class="hi" d='M914,-60 C954,82 864,222 1014,307 C1164,392 1304,272 1500,342'/><path d='M938,-60 C978,72 888,208 1038,289 C1188,372 1304,256 1500,320'/><path d='M962,-60 C1002,62 912,194 1062,271 C1212,352 1304,240 1500,298'/><path class="hi" d='M986,-60 C1026,52 936,180 1086,253 C1236,332 1304,224 1500,276'/><path d='M1010,-60 C1050,42 960,166 1110,235 C1260,312 1304,208 1500,254'/><path d='M1034,-60 C1074,32 984,152 1134,217 C1284,292 1304,192 1500,232'/><path class="hi" d='M-80,801 C120,721 290,831 305,991 C320,1151 190,1286 -80,1311'/><path d='M-80,825 C108,745 272,855 285,1015 C298,1175 174,1310 -80,1335'/><path class="hi" d='M-80,849 C96,769 254,879 265,1039 C276,1199 158,1334 -80,1359'/><path d='M-80,873 C84,793 236,903 245,1063 C254,1223 142,1358 -80,1383'/><path d='M-80,897 C72,817 218,927 225,1087 C232,1247 126,1382 -80,1407'/><path class="hi" d='M1500,1513 C1287,1468 1122,1573 1102,1738 C1082,1903 1237,2033 1500,2048'/><path d='M1500,1537 C1301,1492 1140,1597 1122,1762 C1104,1927 1253,2057 1500,2072'/><path d='M1500,1561 C1315,1516 1158,1621 1142,1786 C1126,1951 1269,2081 1500,2096'/><path class="hi" d='M1500,1585 C1329,1540 1176,1645 1162,1810 C1148,1975 1285,2105 1500,2120'/><path d='M1500,1609 C1343,1564 1194,1669 1182,1834 C1170,1999 1301,2129 1500,2144'/></svg><div class="hero"><div class="hero-in">
   <div class="hbar"><span class="logo">&#9678;</span>
     <span class="brand">WebSecurity SDK<small>Pre-deploy Security Gate Report</small></span>
-    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 04:33 UTC</span>
+    <div class="pills"><span class="pill">HYBRID</span><span class="pill">2026-12-22 04:47 UTC</span>
       <button type="button" class="theme-toggle" data-theme-toggle aria-label="Toggle color theme" aria-pressed="false"><svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg></button></div></div>
   <div class="herogrid">
     <div class="hero-info">

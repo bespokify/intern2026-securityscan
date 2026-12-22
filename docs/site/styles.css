@@ -56,7 +56,10 @@ html[data-theme="light"] {
 }
 
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html {
+  scroll-behavior: smooth;
+  scroll-snap-type: y proximity;
+}
 body {
   margin: 0;
   position: relative;
@@ -196,6 +199,7 @@ code {
   position: relative;
   padding: 88px 0 72px;
   border-bottom: 1px solid var(--border);
+  scroll-snap-align: start;
 }
 .eyebrow {
   display: inline-flex;
@@ -321,6 +325,13 @@ code {
   position: relative;
   padding: 76px 0;
   border-bottom: 1px solid var(--border);
+  scroll-margin-top: var(--nav-h);
+}
+#architecture,
+#benchmarks,
+#demo,
+#diff {
+  scroll-snap-align: start;
 }
 .section-kicker {
   font: 500 11.5px/1 "JetBrains Mono", ui-monospace, monospace;

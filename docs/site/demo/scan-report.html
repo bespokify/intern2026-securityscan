@@ -222,9 +222,10 @@ html[data-theme="light"] .tag.sev-low{background:#dbeafe;color:#1e40af;border-co
 
 /* finding cards ---------------------------------------------------------- */
 .finding{background:var(--card);border:1px solid var(--line);border-radius:14px;
-  overflow:hidden;margin:18px 0}
-.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
-  padding:15px 20px;color:var(--ink);
+  overflow:visible;margin:18px 0;scroll-margin-top:16px}
+.fhead{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;
+  gap:10px 14px;padding:15px 20px;color:var(--ink);
+  border-radius:13px 13px 0 0;
   background:linear-gradient(90deg,var(--card-2),var(--card));
   border-bottom:1px solid var(--line)}
 .fhead .idx{width:34px;height:34px;border-radius:9px;display:flex;
@@ -236,7 +237,7 @@ html[data-theme="light"] .tag.sev-low{background:#dbeafe;color:#1e40af;border-co
 .fhead .where{margin-left:auto;font-size:12.5px;color:var(--mut);
   word-break:break-all}
 .fhead .where b{color:var(--ink);font-weight:500}
-.fbody{padding:18px 20px 22px}
+.fbody{padding:18px 20px 22px;border-radius:0 0 13px 13px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
 .chip{border:1px solid var(--line);background:var(--bg-elev);border-radius:999px;
   padding:4px 10px;font-size:11.5px;color:var(--mut)}
@@ -270,8 +271,8 @@ footer b{color:var(--ink);font-weight:500}
   .hero{margin:0 -10px}.hero-in{max-width:100%}
   .stats{margin-top:-24px}
   .stat,.codebox,.proof,.flow .node,.callout{break-inside:avoid}
-  .finding{break-before:page;box-shadow:none}
-  .fhead{break-inside:avoid;break-after:avoid}
+  .finding{break-before:page;box-shadow:none;overflow:hidden}
+  .fhead{position:static;break-inside:avoid;break-after:avoid}
   h1.big{font-size:36px}
   body.view-exec .finding,body.view-exec .rv,
   body.view-exec .finding-details{display:block!important}
