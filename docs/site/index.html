@@ -216,101 +216,133 @@
         <div class="layer-stack">
           <div class="layer-row">
             <div class="layer-disc-wrap">
-              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
-                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
-                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
-                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
-                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
-                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
-                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
-                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
-                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
-                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
-                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
-                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
-                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
-                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
-                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
-                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
-                <circle class="node" cx="122" cy="52" r="9"></circle>
-                <circle class="node" cx="164" cy="39" r="6"></circle>
-                <circle class="node solid" cx="212" cy="60" r="3.5"></circle>
-                <circle class="node" cx="256" cy="48" r="11"></circle>
-                <circle class="node" cx="318" cy="56" r="7"></circle>
-                <circle class="node" cx="368" cy="42" r="5"></circle>
-                <circle class="node solid" cx="404" cy="66" r="3"></circle>
-                <circle class="node" cx="204" cy="22" r="4"></circle>
-                <circle class="node" cx="336" cy="18" r="3.5"></circle>
-                <circle class="node" cx="288" cy="74" r="6"></circle>
+              <svg class="layer-disc" viewBox="0 0 540 160" aria-hidden="true">
+                <rect class="frame" x="14" y="14" width="512" height="132" rx="10"></rect>
+                <!-- Subtle grid -->
+                <path class="wire" opacity="0.28" d="M14,58 L526,58 M14,102 L526,102 M184,14 L184,146 M356,14 L356,146"></path>
+                <!-- Discovered surface nodes -->
+                <rect class="node-box" x="34" y="28" width="132" height="24" rx="6"></rect>
+                <circle class="sig-dot" cx="48" cy="40" r="3"></circle>
+                <text class="node-text" x="58" y="44">GET /products</text>
+
+                <rect class="node-box" x="202" y="28" width="136" height="24" rx="6"></rect>
+                <circle class="sig-dot" cx="216" cy="40" r="3"></circle>
+                <text class="node-text" x="226" y="44">POST /preview</text>
+
+                <rect class="node-box" x="372" y="28" width="134" height="24" rx="6"></rect>
+                <circle class="sig-dot" cx="386" cy="40" r="3"></circle>
+                <text class="node-text" x="396" y="44">GET /search</text>
+
+                <rect class="node-box" x="78" y="70" width="150" height="24" rx="6"></rect>
+                <text class="node-sub" x="92" y="86">param: q (query)</text>
+
+                <rect class="node-box" x="262" y="70" width="184" height="24" rx="6"></rect>
+                <text class="node-sub" x="276" y="86">body: template (json)</text>
+
+                <rect class="node-box" x="150" y="110" width="240" height="22" rx="6"></rect>
+                <text class="node-sub" x="176" y="125">OpenAPI + routes + auth headers</text>
+
+                <!-- Animated scan sweep -->
+                <rect class="sweep" x="14" y="14" width="38" height="132" rx="4"></rect>
               </svg>
             </div>
             <div class="layer-copy">
               <span class="mode-tag">M1 &middot; Recon</span>
               <h3>Attack Surface Extraction</h3>
-              <p>Crawls OpenAPI specs, routes, headers, and input parameters on authorized targets to map entry points and sign-in requirements before analysis begins.</p>
+              <p>Crawls OpenAPI specs, routes, headers, and input parameters on authorized targets to map every reachable entry point before static or active checks run.</p>
+              <span class="layer-stat">target &rarr; endpoint + parameter inventory</span>
             </div>
+          </div>
+
+          <div class="layer-connector" aria-hidden="true">
+            <svg viewBox="0 0 540 40">
+              <line class="flow-line" x1="270" y1="0" x2="270" y2="38"></line>
+              <text class="flow-label" x="282" y="24">mapped inputs</text>
+            </svg>
+            <div></div>
           </div>
 
           <div class="layer-row">
             <div class="layer-disc-wrap">
-              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
-                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
-                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
-                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
-                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
-                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
-                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
-                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
-                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
-                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
-                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
-                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
-                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
-                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
-                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
-                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
-                <circle class="node" cx="148" cy="58" r="7"></circle>
-                <circle class="node" cx="228" cy="50" r="9"></circle>
-                <circle class="node solid" cx="282" cy="64" r="3.5"></circle>
-                <circle class="node" cx="348" cy="52" r="6"></circle>
-                <circle class="node" cx="394" cy="46" r="4"></circle>
-                <circle class="node solid" cx="192" cy="70" r="3"></circle>
+              <svg class="layer-disc" viewBox="0 0 540 160" aria-hidden="true">
+                <rect class="frame" x="14" y="14" width="512" height="132" rx="10"></rect>
+                <!-- Sources -->
+                <rect class="node-box" x="34" y="38" width="114" height="36" rx="7"></rect>
+                <text class="node-text" x="48" y="54">req.query.q</text>
+                <text class="node-sub" x="48" y="67">Source</text>
+
+                <rect class="node-box" x="34" y="86" width="114" height="36" rx="7"></rect>
+                <text class="node-text" x="48" y="102">req.body.tpl</text>
+                <text class="node-sub" x="48" y="115">Source</text>
+
+                <!-- Opengrep engine -->
+                <rect class="node-box" x="218" y="48" width="118" height="64" rx="9"></rect>
+                <text class="node-text" x="236" y="76">Opengrep</text>
+                <text class="node-sub" x="234" y="92">taint + CVE</text>
+
+                <!-- Sinks -->
+                <rect class="node-box" x="404" y="38" width="102" height="36" rx="7"></rect>
+                <text class="node-text" x="418" y="54">db.prepare</text>
+                <text class="node-sub" x="418" y="67">SQL sink</text>
+
+                <rect class="node-box" x="404" y="86" width="102" height="36" rx="7"></rect>
+                <text class="node-text" x="418" y="102">ejs.render</text>
+                <text class="node-sub" x="418" y="115">SSTI sink</text>
+
+                <!-- Animated taint flow paths -->
+                <path class="wire-dash" d="M148 56 C195 56, 200 72, 218 72"></path>
+                <path class="wire-dash" d="M148 104 C195 104, 200 88, 218 88"></path>
+                <path class="wire-dash" d="M336 72 C360 72, 366 56, 404 56"></path>
+                <path class="wire-dash" d="M336 88 C360 88, 366 104, 404 104"></path>
+                <circle class="packet p1" r="3.5"></circle>
+                <circle class="packet p2" r="3.5"></circle>
               </svg>
             </div>
             <div class="layer-copy">
               <span class="mode-tag">M2 &middot; Taint &amp; Static</span>
               <h3>Opengrep Taint + CVE</h3>
-              <p>Correlates source-to-sink dataflows, secret detectors, auth-guard checks, misconfiguration rules, and offline dependency CVE manifests locally — source never leaves your machine.</p>
+              <p>Traces untrusted inputs through local source code to dangerous sinks, pairing taint analysis with secret detection, auth-guard checks, and offline CVE manifests.</p>
+              <span class="layer-stat">source code never leaves your machine</span>
             </div>
+          </div>
+
+          <div class="layer-connector" aria-hidden="true">
+            <svg viewBox="0 0 540 40">
+              <line class="flow-line" x1="270" y1="0" x2="270" y2="38"></line>
+              <text class="flow-label" x="282" y="24">candidate hypotheses</text>
+            </svg>
+            <div></div>
           </div>
 
           <div class="layer-row">
             <div class="layer-disc-wrap">
-              <svg class="layer-disc" viewBox="0 0 560 150" aria-hidden="true">
-                <ellipse class="rim" cx="270" cy="64" rx="236" ry="38"></ellipse>
-                <path class="rim" d="M34,64 L34,88 A236,38 0 0,0 506,88 L506,64"></path>
-                <path class="grid-line" d="M78,44 L462,84 M118,34 L422,94 M176,28 L364,100 M240,26 L300,102 M310,27 L230,101 M380,31 L160,97 M442,40 L98,88"></path>
-                <path class="grid-line" d="M100,82 L440,46 M145,92 L395,36 M205,99 L335,29 M280,102 L260,26"></path>
-                <line class="wall-line" x1="56" y1="77" x2="56" y2="100"></line>
-                <line class="wall-line" x1="90" y1="86" x2="90" y2="109"></line>
-                <line class="wall-line" x1="130" y1="93" x2="130" y2="116"></line>
-                <line class="wall-line" x1="175" y1="98" x2="175" y2="121"></line>
-                <line class="wall-line" x1="222" y1="101" x2="222" y2="124"></line>
-                <line class="wall-line" x1="270" y1="102" x2="270" y2="125"></line>
-                <line class="wall-line" x1="318" y1="101" x2="318" y2="124"></line>
-                <line class="wall-line" x1="365" y1="98" x2="365" y2="121"></line>
-                <line class="wall-line" x1="410" y1="93" x2="410" y2="116"></line>
-                <line class="wall-line" x1="450" y1="86" x2="450" y2="109"></line>
-                <line class="wall-line" x1="484" y1="77" x2="484" y2="100"></line>
-                <circle class="node" cx="238" cy="58" r="6"></circle>
-                <circle class="node solid" cx="272" cy="62" r="4"></circle>
-                <circle class="node" cx="316" cy="54" r="5"></circle>
+              <svg class="layer-disc" viewBox="0 0 540 160" aria-hidden="true">
+                <rect class="frame" x="14" y="14" width="512" height="132" rx="10"></rect>
+                <!-- Confirmed row -->
+                <rect class="node-box" x="34" y="30" width="472" height="32" rx="7"></rect>
+                <circle class="sig-ok-ring" cx="56" cy="46" r="8"></circle>
+                <circle class="sig-ok" cx="56" cy="46" r="3.5"></circle>
+                <text class="node-text" x="74" y="50">SQLi GET /products?q=</text>
+                <text class="node-sub" x="366" y="50">CONFIRMED &middot; proof attached</text>
+
+                <!-- Dismissed row -->
+                <rect class="node-box" x="34" y="70" width="472" height="30" rx="7" opacity="0.65"></rect>
+                <circle class="sig-muted" cx="56" cy="85" r="5"></circle>
+                <text class="node-sub" x="74" y="89">CRLF GET /redirect?next=</text>
+                <text class="node-sub" x="378" y="89">NOT_CONFIRMED &middot; 0 FP</text>
+
+                <!-- Confirmed alert row -->
+                <rect class="node-box" x="34" y="108" width="472" height="28" rx="7"></rect>
+                <circle class="sig-alert" cx="56" cy="122" r="3.5"></circle>
+                <text class="node-text" x="74" y="126">SSTI POST /preview</text>
+                <text class="node-sub" x="366" y="126">CONFIRMED &middot; 137*73=10001</text>
               </svg>
             </div>
             <div class="layer-copy">
               <span class="mode-tag">M3 &middot; Verified Proof</span>
               <h3>Active Safe Validators</h3>
-              <p>Runs <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>, <code>playwright</code>, and <code>safe-http-verify</code> to attach reproducible evidence instead of raw heuristic alerts.</p>
+              <p>Dispatches <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>, <code>playwright</code>, and <code>safe-http-verify</code> to prove exploitability with repeatable evidence and filter out false positives.</p>
+              <span class="layer-stat">verdicts backed by reproducible PoC</span>
             </div>
           </div>
         </div>

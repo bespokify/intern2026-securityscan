@@ -530,19 +530,32 @@ table.bench tr:last-child td { border-bottom: 0; }
   gap: 44px;
   align-items: start;
 }
+.modes-left {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.modes-left .section-lead {
+  text-align: left;
+  max-width: 48ch;
+  margin: 0 0 8px;
+}
 .modes-steps {
   display: flex;
   flex-direction: column;
-  margin-top: 28px;
+  width: 100%;
+  margin-top: 20px;
 }
 .mode-step {
   position: relative;
+  display: block;
   text-align: left;
   width: 100%;
   background: transparent;
   border: 0;
   border-top: 1px solid var(--border);
-  padding: 28px 0;
+  padding: 26px 0;
   cursor: pointer;
   color: var(--mut);
   transition: color 0.18s ease;
@@ -579,9 +592,13 @@ table.bench tr:last-child td { border-bottom: 0; }
   font-size: 14.5px;
   line-height: 1.6;
   color: var(--mut);
-  max-width: 44ch;
+  text-align: left;
+  max-width: 50ch;
 }
-.mode-step.active .mode-step-desc { color: var(--ink); opacity: 0.84; }
+.mode-step:not(.active) .mode-step-desc {
+  opacity: 0.6;
+}
+.mode-step.active .mode-step-desc { color: var(--ink); opacity: 0.88; }
 
 .modes-window-wrap {
   position: sticky;
@@ -719,50 +736,147 @@ table.bench tr:last-child td { border-bottom: 0; }
   gap: 8px;
 }
 
-/* Keygraph-style Stacked 3-Layer Diagram */
+/* Original animated 3-Layer funnel diagram (M1 -> M2 -> M3) */
+@keyframes scanSweep {
+  0% { transform: translateX(-12%); opacity: 0; }
+  18% { opacity: 0.9; }
+  82% { opacity: 0.9; }
+  100% { transform: translateX(112%); opacity: 0; }
+}
+@keyframes flowDash {
+  to { stroke-dashoffset: -28; }
+}
+@keyframes pulseRing {
+  0%, 100% { opacity: 0.25; transform: scale(0.92); }
+  50% { opacity: 0.85; transform: scale(1.08); }
+}
+@keyframes packetMove {
+  0% { offset-distance: 0%; opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
 .layer-stack {
   display: flex;
   flex-direction: column;
-  gap: 28px;
-  margin-top: 24px;
+  gap: 0;
+  margin-top: 28px;
 }
 .layer-row {
   display: grid;
-  grid-template-columns: minmax(280px, 1.15fr) minmax(260px, 1fr);
+  grid-template-columns: minmax(280px, 1.08fr) minmax(260px, 1fr);
   gap: 44px;
   align-items: center;
+  padding: 18px 0;
+}
+.layer-connector {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.08fr) minmax(260px, 1fr);
+  gap: 44px;
+  height: 40px;
+}
+.layer-connector svg {
+  width: 100%;
+  height: 40px;
+  display: block;
+}
+.layer-connector .flow-line {
+  stroke: var(--line-stroke-hi);
+  stroke-width: 1.3;
+  stroke-dasharray: 5 5;
+  animation: flowDash 1.4s linear infinite;
+}
+.layer-connector .flow-label {
+  font: 500 11px/1 "JetBrains Mono", ui-monospace, monospace;
+  fill: var(--faint);
 }
 .layer-disc-wrap {
   width: 100%;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  overflow: hidden;
+  transition: border-color 0.2s ease;
+}
+.layer-row:hover .layer-disc-wrap {
+  border-color: var(--border-hi);
 }
 .layer-disc {
   width: 100%;
   height: auto;
   display: block;
-  overflow: visible;
 }
-.layer-disc .rim {
+.layer-disc .frame {
+  fill: var(--bg-elev);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.layer-disc .wire {
   fill: none;
   stroke: var(--line-stroke-hi);
-  stroke-width: 1.25;
+  stroke-width: 1.1;
 }
-.layer-disc .grid-line {
+.layer-disc .wire-dash {
   fill: none;
-  stroke: var(--line-stroke);
-  stroke-width: 0.9;
-}
-.layer-disc .wall-line {
   stroke: var(--line-stroke-hi);
-  stroke-width: 0.85;
+  stroke-width: 1.2;
+  stroke-dasharray: 5 4;
+  animation: flowDash 1.8s linear infinite;
 }
-.layer-disc .node {
-  fill: var(--bg);
-  stroke: var(--mut);
-  stroke-width: 1.05;
+.layer-disc .node-box {
+  fill: var(--card-2);
+  stroke: var(--border-hi);
+  stroke-width: 1;
 }
-.layer-disc .node.solid {
+.layer-disc .node-text {
+  font: 500 11px/1 "JetBrains Mono", ui-monospace, monospace;
   fill: var(--ink);
-  stroke: var(--ink);
+}
+.layer-disc .node-sub {
+  font: 500 10px/1 "JetBrains Mono", ui-monospace, monospace;
+  fill: var(--mut);
+}
+.layer-disc .sweep {
+  fill: var(--line-stroke-hi);
+  opacity: 0.35;
+  animation: scanSweep 3.4s ease-in-out infinite;
+}
+.layer-disc .sig-dot {
+  fill: var(--ink);
+}
+.layer-disc .sig-ok {
+  fill: var(--signal-green);
+}
+.layer-disc .sig-ok-ring {
+  fill: none;
+  stroke: var(--signal-green);
+  stroke-width: 1.2;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulseRing 2.6s ease-in-out infinite;
+}
+.layer-disc .sig-alert {
+  fill: var(--signal-red);
+}
+.layer-disc .sig-muted {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.layer-disc .packet {
+  fill: var(--ink);
+  offset-rotate: 0deg;
+  animation: packetMove 2.6s linear infinite;
+}
+.layer-disc .packet.p1 {
+  offset-path: path("M148 56 C195 56, 200 72, 238 72 L316 72 C356 72, 362 56, 404 56");
+}
+.layer-disc .packet.p2 {
+  offset-path: path("M148 104 C195 104, 200 88, 238 88 L316 88 C356 88, 362 104, 404 104");
+  animation-delay: -1.3s;
 }
 .layer-copy h3 {
   margin: 6px 0 10px;
@@ -776,15 +890,33 @@ table.bench tr:last-child td { border-bottom: 0; }
   color: var(--mut);
   font-size: 15px;
   line-height: 1.62;
-  max-width: 44ch;
+  max-width: 46ch;
+}
+.layer-stat {
+  display: inline-block;
+  margin-top: 12px;
+  font: 500 12px/1 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--mut);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layer-disc .sweep,
+  .layer-disc .wire-dash,
+  .layer-disc .sig-ok-ring,
+  .layer-disc .packet,
+  .layer-connector .flow-line {
+    animation: none;
+  }
 }
 
 @media (max-width: 860px) {
   .modes-showcase,
-  .layer-row {
+  .layer-row,
+  .layer-connector {
     grid-template-columns: 1fr;
     gap: 24px;
   }
+  .layer-connector { height: 28px; }
   .modes-window-wrap { position: static; }
   .modes-window { min-height: 320px; }
 }
