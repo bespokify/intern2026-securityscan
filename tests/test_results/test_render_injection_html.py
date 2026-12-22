@@ -325,10 +325,10 @@ def test_write_injection_report_renders_multicategory_and_safe_http_proofs(
     assert "<h3>CRLF / Header Injection</h3>" in doc
     assert "<h3>NoSQL Injection</h3>" in doc
     assert "<h3>SQL Injection</h3>" not in doc
-    assert "1 Code Injection" in doc
-    assert "1 Server-side Template Injection" in doc
-    assert "1 CRLF / Header Injection" in doc
-    assert "1 NoSQL Injection" in doc
+    assert "1 Code" in doc
+    assert "1 SSTI" in doc
+    assert "1 CRLF" in doc
+    assert "1 NoSQL" in doc
     assert "CODE_EVAL_ARITHMETIC" in doc
     assert "SSTI_ARITHMETIC" in doc
     assert "137*73" in doc

@@ -250,7 +250,7 @@ body{margin:0;position:relative;overflow-x:hidden;background:var(--bg);color:var
     "Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   line-height:1.56;font-size:14px;transition:background-color .18s ease,color .18s ease}
 .mono{font-family:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-.wrap{max-width:1240px;margin:0 auto;padding:0 36px 64px;position:relative;z-index:1}
+.wrap{max-width:1280px;margin:0 auto;padding:0 56px 64px;position:relative;z-index:1}
 .report-blobs{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
 .report-blobs path{fill:none;stroke:var(--blob-stroke);stroke-width:1.3;
   vector-effect:non-scaling-stroke}
@@ -264,7 +264,7 @@ a{color:inherit}
 .hero{background:linear-gradient(160deg,var(--hero),var(--hero2));
   color:var(--heroink);width:100%;border-bottom:1px solid var(--heroline);
   position:relative;z-index:1}
-.hero-in{max-width:1240px;margin:0 auto;padding:26px 36px 46px}
+.hero-in{max-width:1280px;margin:0 auto;padding:28px 56px 52px}
 .hbar{display:flex;align-items:center;gap:12px;font-size:12px;
   color:var(--heromut);margin-bottom:26px}
 .hbar .logo{display:inline-flex;align-items:center;justify-content:center;
@@ -282,7 +282,11 @@ a{color:inherit}
 .theme-toggle svg{width:15px;height:15px;fill:none;stroke:currentColor;
   stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .theme-toggle:hover{border-color:var(--heromut)}
-.herogrid{max-width:740px}
+.herogrid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(250px,0.85fr);
+  gap:32px;align-items:center}
+.hero-info{min-width:0}
+.hero-chart{background:var(--herocode);border:1px solid var(--heroline);
+  border-radius:14px;padding:18px 20px;display:flex;justify-content:center}
 .badge-eyebrow{display:inline-block;border:1px solid var(--heroline);background:var(--herocode);
   color:var(--heromut);border-radius:999px;padding:5px 12px;margin-bottom:16px}
 h1.big{font-size:clamp(34px,4.5vw,48px);line-height:1.05;letter-spacing:-.035em;margin:0 0 16px;
@@ -295,13 +299,14 @@ h1.big .hl-clean{color:#4ade80}
 .breakdown{display:flex;height:8px;border-radius:999px;overflow:hidden;
   margin:4px 0 12px;background:var(--herocode)}
 .breakdown span{display:block}
-.dist-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:20px;margin-top:8px}
-.dist-chart{width:118px;height:118px;flex:none;display:block}
+.dist-wrap{display:flex;flex-direction:column;align-items:center;gap:16px;
+  margin-top:0;width:100%}
+.dist-chart{width:136px;height:136px;flex:none;display:block}
 .dist-total{fill:var(--heroink);font:600 22px/1 "Inter",-apple-system,sans-serif}
 .dist-sub{fill:var(--heromut);font:500 9px/1 "JetBrains Mono",ui-monospace,monospace;
   text-transform:uppercase;letter-spacing:.08em}
-.dist-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
-  gap:8px 18px;font-size:12.5px;color:var(--heromut);flex:1;min-width:190px}
+.dist-legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));
+  gap:8px 14px;font-size:12px;color:var(--heromut);width:100%}
 .dist-legend span{display:flex;align-items:center;gap:7px;white-space:nowrap}
 .dist-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;flex:none}
 .dist-legend b{color:var(--heroink);font-weight:600}
@@ -443,6 +448,10 @@ footer{margin-top:40px;color:var(--mut);font-size:12px;
   flex-wrap:wrap;gap:6px 18px}
 footer b{color:var(--ink);font-weight:500}
 
+@media (max-width:760px){
+  .wrap,.hero-in{padding-left:20px;padding-right:20px}
+  .herogrid{grid-template-columns:1fr;gap:20px}
+}
 @media print{
   :root,html[data-theme="light"]{
     color-scheme:light;

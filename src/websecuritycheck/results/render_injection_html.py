@@ -199,6 +199,19 @@ _CATEGORY_THEME: dict[str, tuple[str, str, str]] = {
     "KNOWN_CVE": ("other", "--other", "Known CVE"),
 }
 
+_CATEGORY_SHORT_LABEL: dict[str, str] = {
+    "SQL_INJECTION": "SQLi",
+    "XSS": "XSS",
+    "CODE_INJECTION": "Code",
+    "SSTI": "SSTI",
+    "CRLF_INJECTION": "CRLF",
+    "NOSQL_INJECTION": "NoSQL",
+    "OS_COMMAND_INJECTION": "CMDi",
+    "LDAP_XPATH_ORM_INJECTION": "LDAP/XPath",
+    "PATH_TRAVERSAL": "Path Trav",
+    "KNOWN_CVE": "CVE",
+}
+
 _DISPLAY_LABEL_TO_TOKEN: dict[str, str] = {
     "cross-site scripting": "XSS",
     "server-side template injection": "SSTI",
@@ -842,7 +855,10 @@ def _hero(
         else:
             cat_counts[key] = (d["css_var"], d["kind_label"], 1)
 
-    segments = [(label, count, css_var) for css_var, label, count in cat_counts.values()]
+    segments = [
+        (_CATEGORY_SHORT_LABEL.get(token, label), count, css_var)
+        for token, (css_var, label, count) in cat_counts.items()
+    ]
     chart_html = render_distribution_pie_svg(segments, total_label="tested")
 
     review_stat = (
@@ -876,12 +892,14 @@ def _hero(
     <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
     <div class="pills">{"".join(pills)}{REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
-    <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
-    {hero_h1}
-    <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
-      backed by a verified source-to-sink taint flow and live exploitation
-      evidence.{_esc(review_note)}</p>
-    {chart_html}
+    <div class="hero-info">
+      <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
+      {hero_h1}
+      <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
+        backed by a verified source-to-sink taint flow and live exploitation
+        evidence.{_esc(review_note)}</p>
+    </div>
+    <div class="hero-chart">{chart_html}</div>
   </div>
 </div></div>
 

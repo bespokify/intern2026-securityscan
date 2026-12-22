@@ -130,11 +130,13 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
     <div class="pills"><span class="pill">{_esc(mode_label)}</span>{gen_pill}
       {REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
-    <span class="gate-pill gate-{gate_cls}">Gate: {_esc(gate)}
-      <span class="exit">exit={int(report.exit_code)}</span></span>
-    <h1 class="big">{headline}</h1>
-    <p class="lede">{lede}</p>
-    {chart_html}
+    <div class="hero-info">
+      <span class="gate-pill gate-{gate_cls}">Gate: {_esc(gate)}
+        <span class="exit">exit={int(report.exit_code)}</span></span>
+      <h1 class="big">{headline}</h1>
+      <p class="lede">{lede}</p>
+    </div>
+    <div class="hero-chart">{chart_html}</div>
   </div>
 </div></div>
 <div class="wrap"><div class="stats">
