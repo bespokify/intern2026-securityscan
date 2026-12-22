@@ -104,9 +104,20 @@
       : "dark";
   }
 
-  function applyTheme(theme) {
+  var themeTimer = 0;
+
+  function applyTheme(theme, animate) {
     var normalized = theme === "light" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", normalized);
+    var root = document.documentElement;
+    if (animate) {
+      root.classList.add("theme-transition");
+      if (themeTimer) window.clearTimeout(themeTimer);
+      themeTimer = window.setTimeout(function () {
+        root.classList.remove("theme-transition");
+        themeTimer = 0;
+      }, 540);
+    }
+    root.setAttribute("data-theme", normalized);
     if (sunIcon && moonIcon) {
       sunIcon.hidden = normalized !== "dark";
       moonIcon.hidden = normalized !== "light";
@@ -125,11 +136,11 @@
     }
   }
 
-  applyTheme(readSavedTheme());
+  applyTheme(readSavedTheme(), false);
   if (themeBtn) {
     themeBtn.addEventListener("click", function () {
       var current = document.documentElement.getAttribute("data-theme") || "dark";
-      applyTheme(current === "dark" ? "light" : "dark");
+      applyTheme(current === "dark" ? "light" : "dark", true);
     });
   }
 

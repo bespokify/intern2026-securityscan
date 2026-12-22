@@ -164,7 +164,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
   margin-bottom:14px}
 .rv{background:var(--card);border:1px solid var(--line);
   border-left:4px solid var(--warn);border-radius:12px;margin:0 0 14px;
-  overflow:hidden;break-inside:avoid}
+  overflow:hidden;break-inside:avoid;box-shadow:var(--shadow-sm)}
 .rv .rh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
   padding:12px 16px;border-bottom:1px solid var(--line2)}
 .rv .rh .idx{font:800 12px/1 ui-monospace,monospace;color:var(--warn)}

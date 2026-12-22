@@ -39,7 +39,8 @@ _PREDEPLOY_EXTRA_CSS = """
 .gate-pill .exit{opacity:.8;font-weight:600}
 .ops-err{background:var(--err-bg);border:1px solid var(--err-border);
   border-left:4px solid var(--err);
-  border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err)}
+  border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err);
+  box-shadow:var(--shadow-sm)}
 .ops-err ul{margin:6px 0 0;padding-left:18px;font-size:13px}
 .blocker-badge{display:inline-block;background:var(--err-bg);color:var(--err);
   border:1px solid var(--err-border);padding:2px 7px;border-radius:999px;
@@ -66,8 +67,8 @@ _PREDEPLOY_EXTRA_CSS = """
   font:12px/1.55 "JetBrains Mono",ui-monospace,monospace;white-space:pre-wrap;
   word-break:break-word}
 .ev-actions{display:flex;justify-content:flex-end;margin-top:8px}
-.empty-state{background:var(--card);border:1px dashed #cbd5e1;border-radius:12px;
-  padding:28px;text-align:center;color:var(--mut);margin:14px 0}
+.empty-state{background:var(--card);border:1px dashed var(--border-hi);border-radius:12px;
+  padding:28px;text-align:center;color:var(--mut);margin:14px 0;box-shadow:var(--shadow-sm)}
 """
 
 
