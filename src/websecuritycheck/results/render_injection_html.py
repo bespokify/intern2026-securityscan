@@ -13,15 +13,22 @@ strict report security invariants:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
+import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from websecuritycheck.policy.redaction import redact_text
-from websecuritycheck.results.export import safe_write_text
+from websecuritycheck.results.export import (
+    _assert_not_symlink,
+    _assert_safe_directory,
+    safe_write_text,
+)
 from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_BRAND_LOGO_HTML,
@@ -617,7 +624,10 @@ def _summary_row(
         if file_base
         else _esc(sink_kind)
     )
-    search = _esc(_search_blob(ref, label, cwe, method, path, param, sink_file, verdict_token))
+    safe_param = redact_inline_text(str(param), max_chars=120) if param else ""
+    search = _esc(
+        _search_blob(ref, label, cwe, method, path, safe_param, sink_file, verdict_token)
+    )
     return (
         f'<tr data-finding-item="row" data-verdict="{_esc(verdict_token)}" '
         f'data-category="{_esc(category_token)}" data-search="{search}">'
@@ -732,13 +742,18 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
             '<div class="stop-reason"><b>Stop reason</b>'
             f'{_esc(d["stop_reason"], max_chars=180)}</div>'
         )
+    safe_param = (
+        redact_inline_text(str(d["input"].get("parameter")), max_chars=120)
+        if d["input"].get("parameter")
+        else ""
+    )
     search_attr = _esc(
         _search_blob(
             d["kind_label"],
             d["cwe"],
             ep.get("method"),
             d["safe_ep_url"],
-            d["input"].get("parameter"),
+            safe_param,
             sink.get("file"),
             d["outcome"],
         )
@@ -805,7 +820,10 @@ def _review_item(p: dict[str, Any], n: int) -> str:
         f'<div class="subh">Still unproven</div><ul>{missing}</ul>' if missing else ""
     )
     safe_path = redact_endpoint(str(p.get("path") or "")) if p.get("path") else "-"
-    rv_search = _esc(_search_blob(label, cwe, p.get("method"), safe_path, p.get("parameter")))
+    safe_param = (
+        redact_inline_text(str(p.get("parameter")), max_chars=120) if p.get("parameter") else ""
+    )
+    rv_search = _esc(_search_blob(label, cwe, p.get("method"), safe_path, safe_param))
     return f"""<div class="rv" id="r{n}" data-finding-item="card"
   data-verdict="NOT_VALIDATED" data-category="{_esc(cat_token)}" data-search="{rv_search}">
   <div class="rh"><span class="idx">R{n:02d}</span>
@@ -1048,10 +1066,28 @@ def write_injection_report(
 
 async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
     """Render CSP-protected injection report HTML to PDF via headless Chromium."""
+    dest = Path(pdf_path)
+    _assert_safe_directory(dest.parent)
+    _assert_not_symlink(dest)
+
     try:
         from playwright.async_api import async_playwright
     except Exception:
         return False
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_directory(dest.parent)
+    _assert_not_symlink(dest)
+
+    tmp_path = dest.parent / f".{dest.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+        os.close(fd)
+    except Exception:
+        return False
+
+    replaced = False
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
@@ -1062,7 +1098,7 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
                 await page.set_content(html_text, wait_until="load")
                 await page.emulate_media(media="print")
                 await page.pdf(
-                    path=str(pdf_path),
+                    path=str(tmp_path),
                     format="A4",
                     print_background=True,
                     margin={"top": "14px", "bottom": "14px", "left": "10px", "right": "10px"},
@@ -1071,9 +1107,18 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
                 if context is not None:
                     await context.close()
                 await browser.close()
+        _assert_not_symlink(dest)
+        os.replace(tmp_path, dest)
+        replaced = True
         return True
+    except ValueError:
+        raise
     except Exception:
         return False
+    finally:
+        if not replaced:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 __all__ = ["render_injection_pdf", "write_injection_report"]

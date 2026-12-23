@@ -304,6 +304,23 @@ def build_injection_json_payload(report: Any) -> dict[str, Any]:
     )
     requests_used = sum(int(f.get("requests_budget_used") or 0) for f in findings)
 
+    raw_usage = getattr(report, "llm_usage", None)
+    if raw_usage is not None and hasattr(raw_usage, "to_dict"):
+        llm_usage_dict = raw_usage.to_dict()
+    elif isinstance(raw_usage, dict):
+        llm_usage_dict = dict(raw_usage)
+    else:
+        llm_usage_dict = {
+            "model": "fake:deterministic",
+            "calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+            "total_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "pricing_basis": "deterministic ($0.00)",
+        }
+
     return {
         "schema_version": SCHEMA_VERSION,
         "report_type": "injection_scan",
@@ -311,6 +328,7 @@ def build_injection_json_payload(report: Any) -> dict[str, Any]:
         "status": str(getattr(report, "status", "unknown")),
         "target_url": _safe_redact_url(str(getattr(report, "target", "") or "")),
         "mode": "LLM_ASSISTED" if getattr(report, "use_llm", False) else "DETERMINISTIC",
+        "llm_usage": llm_usage_dict,
         "summary": {
             "total_findings": len(findings),
             "confirmed_count": confirmed_count,

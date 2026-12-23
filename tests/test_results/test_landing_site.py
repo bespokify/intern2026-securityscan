@@ -26,22 +26,41 @@ def test_landing_site_files_exist_and_contain_required_sections_and_benchmarks()
     app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
 
     assert styles_css.strip()
-    assert "ghcr.io/bespokify/websec-injection" in index_html
+    assert "ghcr.io/bespokify/websec-injection:v0.3.0" in index_html
     for token in (
         "docker pull",
         "doctor",
+        "audit",
         "scan",
-        "predeploy",
-        "20/20",
-        "8/8",
-        "21/24",
-        "10/12",
-        "3/3",
-        "0 critical or high false positives",
+        "full",
+        "Express Lab",
+        "DVNA",
+        "OWASP PyGoat",
+        "OWASP Juice Shop",
+        "$0.063",
+        "$0.044",
+        "$0.032",
+        "$0.122",
+        "$0.26",
+        "zero false positives",
         "demo/scan-report.html",
         "demo/predeploy-report.html",
     ):
         assert token in index_html, f"Missing expected landing content: {token}"
+
+    docs_html = (SITE_DIR / "docs.html").read_text(encoding="utf-8")
+    for doc_token in (
+        'id="cost"',
+        "--auth-user-field",
+        "--deterministic",
+        "llm_usage",
+        "$0.2606",
+    ):
+        assert doc_token in docs_html, f"Missing expected docs content: {doc_token}"
+    for target_id in re.findall(r'data-copy-target="([^"]+)"', docs_html):
+        assert f'id="{target_id}"' in docs_html, (
+            f"Broken data-copy-target in docs.html: {target_id}"
+        )
 
     for pat in FORBIDDEN_JS_PATTERNS:
         assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
@@ -110,8 +129,17 @@ def test_landing_site_strix_modes_keygraph_layers_and_nonfixed_blobs() -> None:
     # Icon-only light/dark toggle
     assert "icon-sun" in index_html and "icon-moon" in index_html
 
-    # Strix-style 2 Core Modes showcase
-    for token in ("modes-showcase", "data-mode-step", "data-mode-panel", "modes-window"):
+    # Strix-style 3 Core Modes showcase (audit, scan, full)
+    for token in (
+        "modes-showcase",
+        'data-mode-step="audit"',
+        'data-mode-step="scan"',
+        'data-mode-step="full"',
+        'data-mode-panel="audit"',
+        'data-mode-panel="scan"',
+        'data-mode-panel="full"',
+        "modes-window",
+    ):
         assert token in index_html, f"Missing Strix mode hook: {token}"
 
     # Scroll-highlighted converging architecture pipeline
@@ -248,5 +276,16 @@ def test_docs_page_exists_and_all_copy_targets_resolve() -> None:
     assert target_ids, "Expected copy buttons in docs.html"
     for target_id in target_ids:
         assert f'id="{target_id}"' in docs_html, f"Missing copy target #{target_id} in docs.html"
+    assert 'id="audit"' in docs_html
+    assert 'id="scan"' in docs_html
+    assert 'id="full"' in docs_html
+    assert "predeploy" in docs_html
+    assert "full-summary.json" in docs_html
     assert "operational errors" in docs_html
     assert "--approved-by" in docs_html
+    assert "--model" in docs_html
+    assert "--env-file" in docs_html
+    assert "--title" in docs_html
+    assert "--login-url" in docs_html
+    assert "WEBSEC_AUTH_PASS" in docs_html
+    assert "v0.3.0" in docs_html

@@ -109,3 +109,18 @@ def test_predeploy_html_csp_sha256_matches_sole_script_even_with_xss_payloads() 
     assert f"script-src 'sha256-{digest}'" in doc
     assert "<script>alert(1)</script>" not in doc
     assert "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in doc
+
+
+def test_predeploy_html_gate_badge_classes_match_block_warn_pass() -> None:
+    block_html = _sample_report().to_html()
+    assert "badge-eyebrow eyebrow gate-block" in block_html
+
+    pass_html = PreDeployScanReport(target_url="https://app.example.com").to_html()
+    assert "badge-eyebrow eyebrow gate-pass" in pass_html
+
+    warn_finding = _sample_report().findings[1]
+    warn_html = PreDeployScanReport(
+        target_url="https://app.example.com",
+        findings=(warn_finding,),
+    ).to_html()
+    assert "badge-eyebrow eyebrow gate-warn" in warn_html

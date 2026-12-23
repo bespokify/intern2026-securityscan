@@ -98,7 +98,7 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
     total = len(report.findings)
     blockers = sum(1 for f in report.findings if f.is_deploy_blocker)
     gate = str(report.gate_decision).upper()
-    gate_cls = gate.lower() if gate in {"block", "warn", "pass"} else "warn"
+    gate_cls = gate.lower() if gate in {"BLOCK", "WARN", "PASS"} else "warn"
     generated = getattr(report, "generated_at", None)
     gen_pill = (
         f'<span class="pill">{_esc(generated.strftime("%Y-%m-%d %H:%M UTC"))}</span>'
@@ -108,11 +108,11 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
     mode_label = str(getattr(report, "mode", "HYBRID") or "HYBRID")
 
     if gate == "PASS":
-        headline = 'Pre-deploy gate <span class="hl-clean">passed.</span>'
+        headline = 'Security audit <span class="hl-clean">passed.</span>'
         lede = f"No blocking findings detected on <code>{safe_target}</code>."
     elif gate == "BLOCK":
         headline = (
-            f'Gate <span class="hl">blocked</span> &middot; '
+            f'Audit <span class="hl">blocked</span> &middot; '
             f'{blockers} deploy blocker{"s" if blockers != 1 else ""}.'
         )
         lede = (
@@ -137,7 +137,7 @@ def _hero_html(report: Any, sev_counts: dict[str, int], safe_target: str) -> str
       {REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
     <div class="hero-info">
-      <span class="badge-eyebrow eyebrow gate-{gate_cls}"><i class="dot"></i>Pre-deploy gate
+      <span class="badge-eyebrow eyebrow gate-{gate_cls}"><i class="dot"></i>Security Audit
         &middot; {_esc(gate)} &middot; exit={int(report.exit_code)}</span>
       <h1 class="big">{headline}</h1>
       <p class="lede">{lede}</p>
@@ -209,8 +209,9 @@ def _summary_row(f: Any, idx: int) -> str:
     layers_csv = ",".join(f.source_layers)
     safe_title = redact_inline_text(f.title, max_chars=240)
     safe_loc = redact_endpoint(f.location)
+    safe_param = redact_inline_text(str(f.parameter), max_chars=120) if f.parameter else ""
     search_attr = _esc(
-        _search_blob(safe_title, safe_loc, f.cwe_id, f.owasp_category, f.parameter, layers_csv)
+        _search_blob(safe_title, safe_loc, f.cwe_id, f.owasp_category, safe_param, layers_csv)
     )
     blocker = ' <span class="blocker-badge">Blocker</span>' if f.is_deploy_blocker else ""
     layer_pills = "".join(f'<span class="layer-pill">{_esc(ly)}</span>' for ly in f.source_layers)
@@ -239,8 +240,9 @@ def _detail_card(f: Any, idx: int) -> str:
     safe_loc = redact_endpoint(f.location)
     safe_ev = redact_inline_text(f.evidence_excerpt, max_chars=490)
     safe_rem = redact_inline_text(f.remediation, max_chars=490)
+    safe_param = redact_inline_text(str(f.parameter), max_chars=120) if f.parameter else ""
     search_attr = _esc(
-        _search_blob(safe_title, safe_loc, f.cwe_id, f.owasp_category, f.parameter, layers_csv)
+        _search_blob(safe_title, safe_loc, f.cwe_id, f.owasp_category, safe_param, layers_csv)
     )
     blocker_badge = ' <span class="blocker-badge">Blocker</span>' if f.is_deploy_blocker else ""
     chips = [
@@ -310,7 +312,7 @@ def render_predeploy_html(report: Any) -> str:
     rows_html = "".join(_summary_row(f, i + 1) for i, f in enumerate(report.findings))
     cards_html = "".join(_detail_card(f, i + 1) for i, f in enumerate(report.findings))
     empty_state = (
-        '<div class="empty-state">No findings detected for this pre-deploy run.</div>'
+        '<div class="empty-state">No findings detected for this security audit run.</div>'
         if not report.findings
         else ""
     )
@@ -319,7 +321,7 @@ def render_predeploy_html(report: Any) -> str:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
-        "<title>WebSecuritySDK Pre-Deploy Report</title>"
+        f"<title>WebSecuritySDK Security Audit — {_esc(report.gate_decision)}</title>"
         f"<style>{REPORT_BASE_CSS}{_PREDEPLOY_EXTRA_CSS}</style>"
         "</head><body>"
         f"{render_report_blobs_svg(f'predeploy:{safe_target}:{len(report.findings)}')}"
@@ -337,7 +339,7 @@ def render_predeploy_html(report: Any) -> str:
         f"</tr></thead><tbody>{rows_html or '<tr><td colspan=7>No findings detected.</td></tr>'}"
         "</tbody></table>"
         f"{cards_html or empty_state}"
-        f"<footer><span><b>WebSecurity SDK</b> &middot; Pre-deploy security gate</span>"
+        f"<footer><span><b>WebSecurity SDK</b> &middot; Security Audit Report</span>"
         f"<span>Gate: <b>{_esc(report.gate_decision)}</b> (exit={int(report.exit_code)})</span>"
         f'<span>Target <b class="mono">{safe_target}</b></span></footer>'
         f"</div>{render_interactive_script_tag()}</body></html>"

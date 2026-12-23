@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>WebSecuritySDK — Hybrid SAST, Verified PoC &amp; Pre-deploy Gate</title>
-  <meta name="description" content="Self-contained security scanner combining Opengrep taint analysis, active PoC verification, and deterministic pre-deploy gates.">
+  <title>WebSecuritySDK — Security Audit, Verified PoC &amp; Full Scan</title>
+  <meta name="description" content="Self-contained security scanner combining fast posture audits, active A05 PoC verification, and full assessment runs.">
   <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -64,16 +64,17 @@
           <div class="term-bar">
             <button type="button" class="term-tab active" data-cmd-tab="pull" aria-pressed="true">docker pull</button>
             <button type="button" class="term-tab" data-cmd-tab="doctor" aria-pressed="false">doctor</button>
+            <button type="button" class="term-tab" data-cmd-tab="audit" aria-pressed="false">audit</button>
             <button type="button" class="term-tab" data-cmd-tab="scan" aria-pressed="false">scan</button>
-            <button type="button" class="term-tab" data-cmd-tab="predeploy" aria-pressed="false">predeploy</button>
+            <button type="button" class="term-tab" data-cmd-tab="full" aria-pressed="false">full</button>
             <button type="button" class="copy-btn" data-copy-cmd>Copy Command</button>
           </div>
-          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.2.0</pre>
+          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.3.0</pre>
         </div>
       </div>
     </section>
 
-    <!-- Strix-style full-viewport scroll-locked showcase for 2 Core CLI Modes -->
+    <!-- Strix-style full-viewport scroll-locked showcase for 3 Core CLI Modes -->
     <section class="section" id="modes">
       <div class="modes-scroll-track" id="modes-scroll-track">
         <div class="modes-sticky">
@@ -89,18 +90,22 @@
           <div class="container">
             <div class="modes-showcase">
           <div class="modes-left">
-            <div class="section-kicker">2 Core Modes</div>
-            <h2>One container for live proof and CI deploy gates</h2>
+            <div class="section-kicker">3 Core Modes</div>
+            <h2>One container for quick audits, live proof, and full scans</h2>
             <p class="section-lead">Every run enforces authorized scope, secret redaction, and safe atomic writes before generating reports.</p>
 
             <div class="modes-steps" role="tablist" aria-label="CLI Modes">
-              <button type="button" class="mode-step active" data-mode-step="scan" role="tab" aria-selected="true">
+              <button type="button" class="mode-step active" data-mode-step="audit" role="tab" aria-selected="true">
+                <div class="mode-step-title">Security Posture <code>audit</code></div>
+                <div class="mode-step-sub">Secrets, auth guards, misconfigs &amp; SARIF</div>
+              </button>
+              <button type="button" class="mode-step" data-mode-step="scan" role="tab" aria-selected="false">
                 <div class="mode-step-title">Active A05 Injection <code>scan</code></div>
                 <div class="mode-step-sub">Source-to-sink analysis with live verification</div>
               </button>
-              <button type="button" class="mode-step" data-mode-step="predeploy" role="tab" aria-selected="false">
-                <div class="mode-step-title">Deterministic Deploy Gate <code>predeploy</code></div>
-                <div class="mode-step-sub">Secrets, auth guards &amp; CI exit codes</div>
+              <button type="button" class="mode-step" data-mode-step="full" role="tab" aria-selected="false">
+                <div class="mode-step-title">Complete Assessment <code>full</code></div>
+                <div class="mode-step-sub">Runs audit &amp; scan together in one pass</div>
               </button>
             </div>
           </div>
@@ -111,14 +116,40 @@
                 <span class="win-dot"></span>
                 <span class="win-dot"></span>
                 <span class="win-dot"></span>
-                <span class="win-crumb">WebSecuritySDK / <b id="win-mode-crumb">scan</b></span>
+                <span class="win-crumb">WebSecuritySDK / <b id="win-mode-crumb">audit</b></span>
               </div>
               <div class="win-rail" aria-hidden="true">
-                <button type="button" class="win-rail-btn active" data-mode-rail="scan" title="scan" tabindex="-1">01</button>
-                <button type="button" class="win-rail-btn" data-mode-rail="predeploy" title="predeploy" tabindex="-1">02</button>
+                <button type="button" class="win-rail-btn active" data-mode-rail="audit" title="audit" tabindex="-1">01</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="scan" title="scan" tabindex="-1">02</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="full" title="full" tabindex="-1">03</button>
               </div>
               <div class="win-body">
-                <div data-mode-panel="scan">
+                <div data-mode-panel="audit">
+                  <div class="win-panel-head">
+                    <div class="win-panel-label">Security Posture <code>audit</code></div>
+                    <p class="win-panel-desc">Fast deterministic checks for hardcoded secrets, missing auth guards, and static or live misconfigurations before release.</p>
+                  </div>
+                  <div class="win-kv">
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Checks</span>
+                      <span class="win-kv-v">Secrets, auth guards &amp; misconfigs</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Decision</span>
+                      <span class="win-kv-v">PASS, WARN, or BLOCK</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Reports</span>
+                      <span class="win-kv-v">HTML, SARIF 2.1.0 &amp; JSON</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Baseline</span>
+                      <span class="win-kv-v">Filter known finding IDs cleanly</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div data-mode-panel="scan" hidden>
                   <div class="win-panel-head">
                     <div class="win-panel-label">Active A05 Injection <code>scan</code></div>
                     <p class="win-panel-desc">Reads your source code, traces untrusted inputs, and verifies real vulnerabilities against the running app before reporting them.</p>
@@ -126,7 +157,7 @@
                   <div class="win-kv">
                     <div class="win-kv-row">
                       <span class="win-kv-k">Categories</span>
-                      <span class="win-kv-v">SQLi, XSS, Code, SSTI, CRLF, NoSQL</span>
+                      <span class="win-kv-v">SQLi, XSS, Code, SSTI, CRLF, NoSQL, CMDi</span>
                     </div>
                     <div class="win-kv-row">
                       <span class="win-kv-k">Verification</span>
@@ -143,27 +174,27 @@
                   </div>
                 </div>
 
-                <div data-mode-panel="predeploy" hidden>
+                <div data-mode-panel="full" hidden>
                   <div class="win-panel-head">
-                    <div class="win-panel-label">Deterministic Deploy Gate <code>predeploy</code></div>
-                    <p class="win-panel-desc">Checks secrets, auth guards, and misconfigurations before release, returning clear pass or block decisions for CI pipelines.</p>
+                    <div class="win-panel-label">Complete Assessment <code>full</code></div>
+                    <p class="win-panel-desc">Runs security posture audit and active injection verification together in a single command.</p>
                   </div>
                   <div class="win-kv">
                     <div class="win-kv-row">
-                      <span class="win-kv-k">Checks</span>
-                      <span class="win-kv-v">Secrets, auth guards &amp; misconfigs</span>
+                      <span class="win-kv-k">Coverage</span>
+                      <span class="win-kv-v">Posture audit &amp; active A05 scan</span>
                     </div>
                     <div class="win-kv-row">
-                      <span class="win-kv-k">Gate result</span>
-                      <span class="win-kv-v">PASS, WARN, or BLOCK</span>
+                      <span class="win-kv-k">Verification</span>
+                      <span class="win-kv-v">Live proof &amp; static checks</span>
                     </div>
                     <div class="win-kv-row">
                       <span class="win-kv-k">Reports</span>
-                      <span class="win-kv-v">HTML, SARIF 2.1.0 &amp; JSON</span>
+                      <span class="win-kv-v">HTML, PDF, SARIF &amp; JSON</span>
                     </div>
                     <div class="win-kv-row">
-                      <span class="win-kv-k">Baseline</span>
-                      <span class="win-kv-v">Filter known finding IDs in CI</span>
+                      <span class="win-kv-k">Safety</span>
+                      <span class="win-kv-v">Authorized scope &amp; redaction</span>
                     </div>
                   </div>
                 </div>
@@ -381,7 +412,7 @@
                       <text class="iso-title" x="36" y="4" text-anchor="middle">scan report</text>
                     </g>
 
-                    <!-- predeploy gate: rounded 2-tone pedestal with crisp checkmark -->
+                    <!-- audit gate: rounded 2-tone pedestal with crisp checkmark -->
                     <g transform="translate(674,142)">
                       <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="36" cy="48" rx="32" ry="15"></ellipse>
                       <path class="iso-left" d="M6,32 A30,15 0 0,0 36,47 L36,56 A30,15 0 0,1 6,41 Z"></path>
@@ -389,7 +420,7 @@
                       <ellipse class="iso-accent-face" cx="36" cy="32" rx="30" ry="15"></ellipse>
                       <ellipse class="iso-top" cx="36" cy="32" rx="22" ry="10.5"></ellipse>
                       <path class="iso-glyph-bold" d="M27,32 L34,37 L46,26"></path>
-                      <text class="iso-title" x="36" y="78" text-anchor="middle">predeploy gate</text>
+                      <text class="iso-title" x="36" y="78" text-anchor="middle">audit &amp; gate</text>
                     </g>
                   </g>
                 </svg>
@@ -435,9 +466,9 @@
                   <h3>Redacted reports &amp; CI decisions</h3>
                   <p>Findings are deduplicated, filtered against baselines, and scrubbed of secrets before generating offline HTML, PDF, JSON, or SARIF.</p>
                   <div class="arch-detail-kv">
-                    <div><span>Sanitization</span><b>Secrets, tokens, URLs &amp; PEM redacted</b></div>
+                    <div><span>audit mode</span><b>PASS / WARN / BLOCK + SARIF 2.1.0</b></div>
                     <div><span>scan mode</span><b>Interactive HTML, PDF &amp; JSON</b></div>
-                    <div><span>predeploy</span><b>PASS / WARN / BLOCK + SARIF 2.1.0</b></div>
+                    <div><span>full mode</span><b>Both reports + full-summary.json</b></div>
                   </div>
                 </div>
 
@@ -463,31 +494,31 @@
       <div class="container">
         <div class="bench-head">
           <h2>Tested on real apps</h2>
-          <p class="bench-lead">Measured across controlled labs, open-source vulnerable apps, known CVEs, and clean production repositories.</p>
+          <p class="bench-lead">Measured end-to-end in <code>full</code> mode (<code>audit</code> + active <code>scan</code>) with <code>openai:gpt-4o</code>, capturing real API token usage and reproducible live proofs.</p>
         </div>
         <div class="bench-list">
           <div class="bench-row">
-            <div class="bench-title">Controlled labs <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">20/20 with code &middot; 8/8 URL only</div>
-            <div class="bench-desc">Caught every seeded SQLi, XSS, SSTI, and injection flaw in Express and Python labs with zero false alarms.</div>
+            <div class="bench-title">Express Lab <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">5 confirmed &middot; $0.063 / scan</div>
+            <div class="bench-desc">Verified SQLi, XSS, Code Injection, SSTI, and OS Command Injection live across 15.6k tokens with 4 posture findings and zero false positives.</div>
           </div>
           <div class="bench-row">
-            <div class="bench-title">Open-source apps <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">21/24 with code &middot; 10/12 live proof</div>
-            <div class="bench-desc">Tested on OWASP Juice Shop, PyGoat, and DVNA — confirming exploitability directly against running apps.</div>
+            <div class="bench-title">DVNA (Node.js) <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">3 confirmed &middot; $0.044 / scan</div>
+            <div class="bench-desc">Authenticated scan confirming SQLi, XSS, and Code Injection across 11.0k tokens (plus OS Command Injection verified in $0.00 deterministic mode) with 9 posture findings.</div>
           </div>
           <div class="bench-row">
-            <div class="bench-title">Known CVEs <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">8/8 manifests &middot; 3/3 live checks</div>
-            <div class="bench-desc">Matched vulnerable package dependencies offline and validated reachable issues using safe read-only probes.</div>
+            <div class="bench-title">OWASP PyGoat <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">3 confirmed &middot; $0.032 / scan</div>
+            <div class="bench-desc">Authenticated Django form scan confirming two Code Injection sinks and OS Command Injection across 7.9k tokens with 30 posture findings and zero duplicates.</div>
           </div>
           <div class="bench-row">
-            <div class="bench-title">Clean codebases <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">0 critical or high false positives</div>
-            <div class="bench-desc">Scanned real FastAPI and Express production templates to confirm everyday code passes without noisy alerts.</div>
+            <div class="bench-title">OWASP Juice Shop <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">1 live SQLi &middot; 38 audit &middot; $0.122 / scan</div>
+            <div class="bench-desc">Confirmed SQL Injection on product search plus 38 posture and auth-guard findings across 15 deduplicated targets (31.5k tokens) with zero false positives.</div>
           </div>
         </div>
-        <p class="bench-foot">Every confirmed finding is backed by reproducible proof, with <strong>zero false positives</strong> across all benchmark runs.</p>
+        <p class="bench-foot">All 4 apps combined: <strong>12 live-confirmed flaws</strong>, <strong>81 audit findings</strong>, <strong>zero false positives</strong>, and <strong>zero duplicates</strong> &mdash; <strong>$0.26 total</strong> on <code>gpt-4o</code> (~$0.065/app), ~$0.016 on <code>gpt-4o-mini</code>, or <strong>$0.00</strong> with <code>--deterministic</code>.</p>
       </div>
     </section>
 
@@ -507,10 +538,10 @@
         <p class="section-lead">Try filtering, searching, switching Executive / Developer / Full Audit views, and copying payloads right inside these sanitized self-contained HTML reports — no Docker required.</p>
         <div class="demo-bar">
           <button type="button" class="demo-tab active" data-demo-src="demo/scan-report.html" aria-pressed="true">Scan Report (A05 Injection)</button>
-          <button type="button" class="demo-tab" data-demo-src="demo/predeploy-report.html" aria-pressed="false">Pre-deploy Gate Report</button>
+          <button type="button" class="demo-tab" data-demo-src="demo/predeploy-report.html" aria-pressed="false">Security Audit Report</button>
           <div class="demo-links">
             <a href="demo/scan-report.html" target="_blank" rel="noopener">Open scan-report.html &#8599;</a>
-            <a href="demo/predeploy-report.html" target="_blank" rel="noopener">Open predeploy-report.html &#8599;</a>
+            <a href="demo/predeploy-report.html" target="_blank" rel="noopener">Open audit report &#8599;</a>
           </div>
         </div>
         <iframe class="demo-frame" id="demo-frame" title="Live Demo Report" src="demo/scan-report.html" loading="lazy"></iframe>
@@ -520,7 +551,7 @@
 
   <footer class="container footer">
     <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
-    <span class="mono">ghcr.io/bespokify/websec-injection:v0.2.0</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
   </footer>
 
   <script src="app.js"></script>

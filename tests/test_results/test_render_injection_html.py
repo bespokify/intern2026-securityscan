@@ -673,3 +673,27 @@ def test_write_injection_report_interactive_toolbar_copy_buttons_and_csp_sha256(
     assert "<script>alert(1)</script>" not in doc
 
 
+def test_render_injection_pdf_refuses_symlink_destination(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    import pytest
+
+    from websecuritycheck.results.render_injection_html import render_injection_pdf
+
+    pdf_dest = tmp_path / "scan-report.pdf"
+    orig_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == pdf_dest:
+            return True
+        return orig_is_symlink(self)
+
+    with (
+        patch.object(Path, "is_symlink", fake_is_symlink),
+        pytest.raises(ValueError, match="symlink"),
+    ):
+        asyncio.run(render_injection_pdf("<html><body>ok</body></html>", pdf_dest))
+
+
+

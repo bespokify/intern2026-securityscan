@@ -2,20 +2,25 @@
   "use strict";
 
   var COMMANDS = {
-    pull: "docker pull ghcr.io/bespokify/websec-injection:v0.2.0",
+    pull: "docker pull ghcr.io/bespokify/websec-injection:v0.3.0",
     doctor:
-      "docker run --rm ghcr.io/bespokify/websec-injection:v0.2.0 doctor",
+      "docker run --rm ghcr.io/bespokify/websec-injection:v0.3.0 doctor",
+    audit:
+      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
+      "  audit --target http://host.docker.internal:4101 \\\n" +
+      "  --source /work/app --with-canary \\\n" +
+      "  --output-dir /work/reports/audit",
     scan:
-      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.2.0 \\\n" +
+      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
       "  scan --target http://host.docker.internal:4101 \\\n" +
       "  --source /work/app --categories sqli,xss,ssti \\\n" +
       "  --report /work/reports/scan-report.html \\\n" +
       "  --json /work/reports/scan-report.json",
-    predeploy:
-      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.2.0 \\\n" +
-      "  predeploy --target http://host.docker.internal:4101 \\\n" +
-      "  --source /work/app --with-canary \\\n" +
-      "  --output-dir /work/reports/predeploy"
+    full:
+      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
+      "  full --target http://host.docker.internal:4101 \\\n" +
+      "  --source /work/app --categories sqli,xss,ssti \\\n" +
+      "  --output-dir /work/reports/full"
   };
 
   // Populate exactly 2 fixed, smooth flow-field dotted spiral vortices
@@ -177,13 +182,13 @@
     });
   }
 
-  // Strix-style 2 Core Modes interactive showcase (click + scroll)
+  // Strix-style 3 Core Modes interactive showcase (click + scroll)
   var modeSteps = Array.prototype.slice.call(document.querySelectorAll("[data-mode-step]"));
   var modePanels = Array.prototype.slice.call(document.querySelectorAll("[data-mode-panel]"));
   var modeRails = Array.prototype.slice.call(document.querySelectorAll("[data-mode-rail]"));
   var winCrumb = document.getElementById("win-mode-crumb");
 
-  var activeMode = "scan";
+  var activeMode = "audit";
 
   function selectMode(key) {
     if (!key || key === activeMode) return;
@@ -204,7 +209,7 @@
     }
   }
 
-  var modeOrder = ["scan", "predeploy"];
+  var modeOrder = ["audit", "scan", "full"];
   var modesTrack = document.getElementById("modes-scroll-track");
   var navEl = document.querySelector(".nav");
 
@@ -459,10 +464,18 @@
   function bindCopyButton(btn, getText, defaultLabel) {
     var resetTimer = 0;
     btn.addEventListener("click", function () {
-      if (!navigator.clipboard || !navigator.clipboard.writeText) return;
       if (resetTimer) {
         window.clearTimeout(resetTimer);
         resetTimer = 0;
+      }
+      if (!navigator.clipboard || !navigator.clipboard.writeText) {
+        btn.textContent = "Clipboard unavailable";
+        btn.classList.remove("ok");
+        resetTimer = window.setTimeout(function () {
+          btn.textContent = defaultLabel;
+          resetTimer = 0;
+        }, 1500);
+        return;
       }
       navigator.clipboard
         .writeText(getText())

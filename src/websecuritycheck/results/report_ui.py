@@ -253,23 +253,37 @@ REPORT_INTERACTIVE_JS = """(function(){
   });
 
   copyBtns.forEach(function(btn){
+    var resetTimer = 0;
     btn.addEventListener("click", function(){
       var targetId = btn.dataset.copyFor || "";
       var safeId = targetId.replace(/[^a-zA-Z0-9_-]/g, "");
       var src = safeId ? document.querySelector("[data-copy-id='" + safeId + "']") : null;
-      if (!src || !navigator.clipboard || !navigator.clipboard.writeText) return;
-      var text = (src.textContent || "").trim();
+      if (!src) return;
       var label = btn.dataset.label || "Copy";
+      if (resetTimer){ window.clearTimeout(resetTimer); resetTimer = 0; }
+      if (!navigator.clipboard || !navigator.clipboard.writeText){
+        btn.textContent = "Clipboard unavailable";
+        resetTimer = window.setTimeout(function(){
+          btn.textContent = label;
+          resetTimer = 0;
+        }, 1500);
+        return;
+      }
+      var text = (src.textContent || "").trim();
       navigator.clipboard.writeText(text).then(function(){
         btn.textContent = "Copied";
         btn.classList.add("ok");
-        window.setTimeout(function(){
+        resetTimer = window.setTimeout(function(){
           btn.textContent = label;
           btn.classList.remove("ok");
+          resetTimer = 0;
         }, 1500);
       }).catch(function(){
         btn.textContent = "Copy failed";
-        window.setTimeout(function(){ btn.textContent = label; }, 1500);
+        resetTimer = window.setTimeout(function(){
+          btn.textContent = label;
+          resetTimer = 0;
+        }, 1500);
       });
     });
   });

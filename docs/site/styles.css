@@ -707,13 +707,13 @@ html[data-theme="light"] .theme-toggle .icon-moon { display: block; }
 }
 .footer b { color: var(--ink); font-weight: 500; }
 
-/* Strix-style full-viewport scroll-locked 2 Core Modes Showcase */
+/* Strix-style full-viewport scroll-locked 3 Core Modes Showcase */
 #modes {
   padding: 0;
 }
 .modes-scroll-track {
   position: relative;
-  height: 210vh;
+  height: 270vh;
 }
 .modes-sticky {
   position: sticky;

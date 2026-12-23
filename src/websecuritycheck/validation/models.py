@@ -418,7 +418,7 @@ class SafeHttpVerifyCapabilityInput(StrictModel):
     """Input contract for single-step ``SAFE_HTTP_VERIFY`` (SSTI, CRLF, NoSQLi)."""
 
     target_url: str = Field(min_length=1)
-    method: Literal["GET", "POST"] = "GET"
+    method: Literal["GET", "POST", "PUT", "PATCH"] = "GET"
     parameter_name: str = Field(min_length=1)
     parameter_location: InputLocation = InputLocation.QUERY
     verify_mode: SafeHttpVerifyMode

@@ -341,7 +341,7 @@ async def run_predeploy_sdk_checklist(
             bootstrapped = await auth_mgr.bootstrap()
             effective_headers = {**bootstrapped.headers, **effective_headers}
             storage_state_path = bootstrapped.storage_state_path
-        except AuthBootstrapError as exc:
+        except (AuthBootstrapError, ValueError) as exc:
             op_errors.append(f"Auth bootstrap failed: {redact_text(str(exc), max_chars=400)}")
             return build_predeploy_report(
                 target_url=target_url,

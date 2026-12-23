@@ -1,4 +1,4 @@
-# Self-contained runtime for WebSecuritySDK (scan, predeploy, doctor):
+# Self-contained runtime for WebSecuritySDK (audit, scan, full, doctor):
 # M1 recon -> M2 opengrep taint + static/CVE audit -> Canary triage ->
 # M3 sqlmap/dalfox/nuclei/playwright -> JSON/SARIF/HTML/PDF reports.
 #
@@ -91,12 +91,12 @@ ENV WEBSEC_OPENGREP_PATH=/usr/local/bin/opengrep \
 # repo and the usage docs) and auto-shows the `docker pull` command. Kept last
 # so editing it never invalidates the heavy tool/dep layers above.
 LABEL org.opencontainers.image.title="websec-injection" \
-      org.opencontainers.image.description="WebSecuritySDK unified security scanner (predeploy, scan, doctor): opengrep + sqlmap + dalfox + nuclei + playwright, JSON/SARIF/HTML/PDF reports." \
+      org.opencontainers.image.description="WebSecuritySDK unified security scanner (audit, scan, full, doctor): opengrep + sqlmap + dalfox + nuclei + playwright, interactive HTML/PDF/SARIF/JSON reports." \
       org.opencontainers.image.source="https://github.com/bespokify/intern2026-securityscan" \
       org.opencontainers.image.documentation="https://github.com/bespokify/intern2026-securityscan/blob/main/deploy/e2e/README.md"
 
 WORKDIR /app
 USER websec
-# `docker run <image> predeploy|scan|doctor ...`
+# `docker run <image> audit|scan|full|doctor ...` (legacy alias: predeploy)
 ENTRYPOINT ["python3", "-m", "websecuritycheck"]
 CMD ["--help"]
