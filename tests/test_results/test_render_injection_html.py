@@ -325,10 +325,10 @@ def test_write_injection_report_renders_multicategory_and_safe_http_proofs(
     assert "<h3>CRLF / Header Injection</h3>" in doc
     assert "<h3>NoSQL Injection</h3>" in doc
     assert "<h3>SQL Injection</h3>" not in doc
-    assert "1 Code Injection" in doc
-    assert "1 Server-side Template Injection" in doc
-    assert "1 CRLF / Header Injection" in doc
-    assert "1 NoSQL Injection" in doc
+    assert "1 Code" in doc
+    assert "1 SSTI" in doc
+    assert "1 CRLF" in doc
+    assert "1 NoSQL" in doc
     assert "CODE_EVAL_ARITHMETIC" in doc
     assert "SSTI_ARITHMETIC" in doc
     assert "137*73" in doc
@@ -550,4 +550,150 @@ def test_write_injection_report_aligns_cwe_and_aliases_with_taxonomy(
     assert "CWE-78" in doc
     assert "CWE-74" in doc
     assert "CWE-20" not in doc
+
+
+def test_write_injection_report_zero_confirmed_heading_stop_reason_other_sink_and_details(
+    tmp_path: Path,
+) -> None:
+    res_err = _sample_result(outcome=ValidationOutcome.ERROR, requests=5)
+    res_err.stop_reason = "TARGET_TIMEOUT https://u:p@host/?api_key=leak9"
+    res_inc = _sample_result(outcome=ValidationOutcome.INCONCLUSIVE, requests=3)
+    res_inc.stop_reason = "INSUFFICIENT_SIGNAL"
+
+    findings = [
+        {
+            "category": "OS_COMMAND_INJECTION",
+            "handoff": _sample_handoff(
+                category="OS_COMMAND_INJECTION",
+                method="GET",
+                url="http://app.local:4101/api/ping",
+                param="host",
+                location="QUERY",
+                sink_ref="SNK-1",
+                sink_kind="OS_COMMAND",
+                sink_file="src/ping.js",
+                sink_line=9,
+                rule_id="websec.js.cmd",
+            ),
+            "result": res_err,
+            "rationale": "Command sink",
+        },
+        {
+            "category": "SQL_INJECTION",
+            "handoff": _sample_handoff(
+                category="SQL_INJECTION",
+                method="GET",
+                url="http://app.local:4101/api/search",
+                param="q",
+                location="QUERY",
+                sink_ref="SNK-2",
+                sink_kind="SQL_QUERY",
+                sink_file="src/search.js",
+                sink_line=15,
+                rule_id="websec.js.sqli",
+            ),
+            "result": res_inc,
+            "rationale": "SQL sink",
+        },
+    ]
+
+    doc = write_injection_report(
+        tmp_path / "zero.html",
+        findings,
+        target="http://app.local:4101",
+    )
+    assert "0 of 2 endpoints<br>are" not in doc
+    assert "confirmed" in doc.lower() and "0 of 2 endpoints" in doc
+    assert "Stop reason" in doc
+    assert "TARGET_TIMEOUT" in doc
+    assert "INSUFFICIENT_SIGNAL" in doc
+    assert "leak9" not in doc and "u:p@" not in doc
+    assert ".finding.other .flow .node.sink" in doc
+    assert "<details" in doc and "data-audit-details" in doc
+
+
+def test_write_injection_report_interactive_toolbar_copy_buttons_and_csp_sha256(
+    tmp_path: Path,
+) -> None:
+    import base64
+    import hashlib
+    import re
+
+    proof = XSSProof(
+        parameter_name="q",
+        verification_method="dalfox_unencoded_reflection",
+        evidence_refs=["art-1"],
+        redacted_payload_summary="</script><script>alert(1)</script>",
+        verified=True,
+    )
+    findings = [
+        {
+            "category": "XSS",
+            "handoff": _sample_handoff(
+                category="XSS",
+                method="GET",
+                url="http://app.local:4101/search",
+                param="q",
+                location="QUERY",
+                sink_ref="SNK-1",
+                sink_kind="HTML_OUTPUT",
+                sink_file="src/app.js",
+                sink_line=12,
+                rule_id="websec.js.xss",
+            ),
+            "result": _sample_result(
+                outcome=ValidationOutcome.CONFIRMED,
+                proofs=[proof],
+                requests=10,
+            ),
+            "rationale": "Reflected XSS",
+        }
+    ]
+
+    doc = write_injection_report(
+        tmp_path / "interactive.html",
+        findings,
+        target="http://app.local:4101",
+    )
+    assert "data-report-search" in doc
+    assert 'data-filter-group="verdict"' in doc
+    assert 'data-filter-select="category"' in doc
+    assert 'data-view-mode="exec"' in doc
+    assert 'data-view-mode="dev"' in doc
+    assert 'data-view-mode="full"' in doc
+    assert "data-theme-toggle" in doc
+    assert "data-copy-for=" in doc
+
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", doc, flags=re.S | re.I)
+    assert len(scripts) == 1
+    digest = base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii")
+    assert f"script-src 'sha256-{digest}'" in doc
+    script_src = re.search(r"script-src ([^;\"]+)", doc)
+    assert script_src is not None and "unsafe-inline" not in script_src.group(1)
+    assert "<script>alert(1)</script>" not in doc
+
+
+def test_render_injection_pdf_refuses_symlink_destination(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    import pytest
+
+    from websecuritycheck.results.render_injection_html import render_injection_pdf
+
+    pdf_dest = tmp_path / "scan-report.pdf"
+    orig_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        if self == pdf_dest:
+            return True
+        return orig_is_symlink(self)
+
+    with (
+        patch.object(Path, "is_symlink", fake_is_symlink),
+        pytest.raises(ValueError, match="symlink"),
+    ):
+        asyncio.run(render_injection_pdf("<html><body>ok</body></html>", pdf_dest))
+
+
 

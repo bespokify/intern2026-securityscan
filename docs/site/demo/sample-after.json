@@ -1,0 +1,93 @@
+{
+  "schema_version": "2.0.0",
+  "generated_at": "2026-12-22T07:49:49.529884Z",
+  "target_url": "https://demo-app.example.local",
+  "mode": "HYBRID",
+  "findings": [
+    {
+      "finding_id": "UF-a1b2c3d4e504",
+      "source_layers": [
+        "MISCONFIG_STATIC"
+      ],
+      "owasp_category": "OWASP A02:2025 Security Misconfiguration",
+      "cwe_id": "CWE-942",
+      "severity": "HIGH",
+      "confidence": "HIGH",
+      "title": "Permissive CORS wildcard with credentials",
+      "location": "src/app.js:21",
+      "evidence_excerpt": "cors({ origin: true, credentials: true })",
+      "remediation": "Restrict CORS origin to an explicit allowlist of trusted origins.",
+      "rule_id": "CORS_WILDCARD",
+      "category": "CORS_WILDCARD",
+      "file_path": "src/app.js",
+      "line": 21,
+      "endpoint": null,
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": true
+    },
+    {
+      "finding_id": "UF-a1b2c3d4e503",
+      "source_layers": [
+        "MISCONFIG_DYNAMIC"
+      ],
+      "owasp_category": "OWASP A02:2025 Security Misconfiguration",
+      "cwe_id": "CWE-693",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "title": "Missing Content-Security-Policy header",
+      "location": "GET /",
+      "evidence_excerpt": "Response from / omits Content-Security-Policy header.",
+      "remediation": "Add a strict Content-Security-Policy header limiting script-src and default-src.",
+      "rule_id": "MISSING_CSP",
+      "category": "MISSING_CSP",
+      "file_path": null,
+      "line": null,
+      "endpoint": "GET /",
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": false
+    },
+    {
+      "finding_id": "UF-a1b2c3d4e505",
+      "source_layers": [
+        "AUTH_STATIC"
+      ],
+      "owasp_category": "OWASP A01:2025 Broken Access Control",
+      "cwe_id": "CWE-306",
+      "severity": "LOW",
+      "confidence": "LOW",
+      "title": "Missing Auth Middleware on 2 routes under /api/v1/reports",
+      "location": "/api/v1/reports/* (src/routes/reports.js)",
+      "evidence_excerpt": "Grouped static routes without auth middleware: GET /api/v1/reports/daily, GET /api/v1/reports/export",
+      "remediation": "Attach authentication middleware or confirm endpoints are intentionally public.",
+      "rule_id": "AUTH_GUARD_MISSING",
+      "category": "MISSING_AUTH_GUARD",
+      "file_path": "src/routes/reports.js",
+      "line": 7,
+      "endpoint": null,
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": false
+    }
+  ],
+  "confirmed_vulnerabilities": [],
+  "potential_findings": [],
+  "config_findings": [],
+  "secret_findings": [],
+  "auth_guard_anomalies": [],
+  "misconfig_findings": [],
+  "gate_policy": {
+    "fail_on_confirmed": true,
+    "fail_on_confirmed_severities": [
+      "CRITICAL",
+      "HIGH"
+    ],
+    "fail_on_real_secrets": true,
+    "fail_on_blocker_misconfig": true
+  },
+  "operational_errors": [],
+  "requests_budget_used": 0,
+  "suppressed_count": 4,
+  "baseline_filtered_count": 1
+}

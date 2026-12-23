@@ -21,7 +21,7 @@ this package is internal and may change without notice.
 #: `results/export.py` reads this name, and it is imported as part of the
 #: chain those lines start - so a version assigned after them is not there
 #: yet when the chain asks for it.
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 from .memory import SQLiteTargetStore, TargetStore
 from .results.models import (

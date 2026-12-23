@@ -182,6 +182,13 @@ def _extract_crlf_header_names(payload: str) -> frozenset[str]:
     return frozenset(names)
 
 
+def _is_login_redirect(resp: httpx.Response) -> bool:
+    if resp.status_code not in {301, 302, 303, 307, 308}:
+        return False
+    location = str(resp.headers.get("location") or "").casefold()
+    return "/login" in location or "/signin" in location
+
+
 class SafeHttpVerifyAdapter:
     """SDK adapter executing ``SAFE_HTTP_VERIFY`` with location-aware HTTP probes."""
 
@@ -421,7 +428,7 @@ class SafeHttpVerifyAdapter:
                 last_excerpt = redact_text(baseline.text or "", max_chars=240)
                 _record(base_url, base_req_hdrs, baseline, base_trunc, "baseline")
 
-                if baseline.status_code in {401, 403}:
+                if baseline.status_code in {401, 403} or _is_login_redirect(baseline):
                     return SafeHttpVerifyCapabilityOutput(
                         execution_status=CapabilityExecutionStatus.FAILED,
                         detection_status=DetectionStatus.INCONCLUSIVE,
@@ -461,7 +468,7 @@ class SafeHttpVerifyAdapter:
                     last_excerpt = redact_text(probe.text or "", max_chars=240)
                     _record(probe_url, probe_req_hdrs, probe, probe_trunc, f"probe-{probes_sent}")
 
-                    if probe.status_code in {401, 403}:
+                    if probe.status_code in {401, 403} or _is_login_redirect(probe):
                         return SafeHttpVerifyCapabilityOutput(
                             execution_status=CapabilityExecutionStatus.FAILED,
                             detection_status=DetectionStatus.INCONCLUSIVE,

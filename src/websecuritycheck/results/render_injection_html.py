@@ -13,16 +13,32 @@ strict report security invariants:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import html
+import os
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from websecuritycheck.policy.redaction import redact_text
-from websecuritycheck.results.export import safe_write_text
-from websecuritycheck.results.render_html import REPORT_CSP_META
+from websecuritycheck.results.export import (
+    _assert_not_symlink,
+    _assert_safe_directory,
+    safe_write_text,
+)
+from websecuritycheck.results.report_ui import (
+    REPORT_BASE_CSS,
+    REPORT_BRAND_LOGO_HTML,
+    REPORT_CSP_META,
+    REPORT_THEME_TOGGLE_HTML,
+    render_custom_select_html,
+    render_distribution_pie_svg,
+    render_interactive_script_tag,
+    render_report_blobs_svg,
+)
 from websecuritycheck.results.taxonomy import (
     lookup_category_taxonomy,
     normalize_category,
@@ -37,150 +53,24 @@ from websecuritycheck.results.unified_mappers import (
 # Styling
 # --------------------------------------------------------------------------- #
 
-_CSS = """
-:root{
-  --bg:#eef1f5; --card:#fff; --ink:#15181f; --mut:#5b6472; --faint:#8b94a3;
-  --line:#e4e8ee; --line2:#eef1f5; --code:#f4f6f9; --codeink:#2a2f3a;
-  --sqli:#e5484d; --sqli-d:#c13b40; --xss:#dd6b20; --xss-d:#c05621;
-  --code-cat:#7c3aed; --ssti:#0891b2; --crlf:#2563eb; --nosql:#db2777;
-  --other:#475569; --good:#1f9d57; --good-bg:#e7f6ee; --warn:#9a6b00;
-  --warn-bg:#fcf3dc; --err:#dc2626; --err-bg:#fee2e2; --accent:#3257d1;
-  --hero:#121521; --hero2:#0d0f18; --heroink:#e9ecf3;
-}
-*{box-sizing:border-box}
-html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{margin:0;background:var(--bg);color:var(--ink);
-  font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,system-ui,sans-serif;
-  line-height:1.55;font-size:14px}
-.mono{font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-.wrap{max-width:900px;margin:0 auto;padding:0 20px 64px}
-.eyebrow{font:700 11px/1 ui-monospace,monospace;letter-spacing:.16em;
-  text-transform:uppercase}
-a{color:inherit}
-
-/* hero ------------------------------------------------------------------- */
-.hero{background:linear-gradient(160deg,var(--hero),var(--hero2));
-  color:var(--heroink);width:100%}
-.hero-in{max-width:900px;margin:0 auto;padding:30px 20px 48px}
-.hbar{display:flex;align-items:center;gap:12px;font-size:12px;
-  color:#aeb6c7;margin-bottom:26px}
-.hbar .logo{display:inline-flex;align-items:center;justify-content:center;
-  width:30px;height:30px;border-radius:8px;background:var(--sqli);
-  color:#fff;font-weight:800;flex:none}
-.hbar .brand{color:#e9ecf3;font-weight:700}
-.hbar .brand small{display:block;color:#8b94a3;font-weight:500;font-size:10.5px}
-.hbar .pills{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;
-  justify-content:flex-end}
-.hbar .pill{border:1px solid #2b3042;border-radius:999px;padding:5px 11px;
-  color:#c3cad8;font-size:11px}
-.herogrid{max-width:680px}
-.badge-eyebrow{display:inline-block;border:1px solid #39304a;background:#1c1830;
-  color:#f0a1a4;border-radius:999px;padding:5px 12px;margin-bottom:16px}
-h1.big{font-size:46px;line-height:1.02;letter-spacing:-.025em;margin:0 0 16px;
-  font-weight:800}
-h1.big .hl{color:var(--sqli)}
-.lede{color:#aeb6c7;font-size:14px;max-width:52ch;margin:0 0 20px}
-.lede code{background:#1e2335;color:#d7def0;padding:1px 6px;border-radius:5px;
-  font-size:12.5px}
-.breakdown{display:flex;height:9px;border-radius:999px;overflow:hidden;
-  margin:4px 0 12px;background:#20263a}
-.breakdown span{display:block}
-.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:12px;color:#aeb6c7}
-.legend i{display:inline-block;width:9px;height:9px;border-radius:3px;
-  margin-right:6px;vertical-align:middle}
-
-/* stat row --------------------------------------------------------------- */
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
-  gap:12px;margin:-28px 0 34px;position:relative}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;
-  padding:15px 16px;box-shadow:0 6px 24px -14px rgba(16,20,40,.5)}
-.stat.hot{background:var(--sqli);border-color:var(--sqli-d);color:#fff}
-.stat .l{font:700 10px/1 ui-monospace,monospace;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--mut)}
-.stat.hot .l{color:#ffe1e2}
-.stat .v{font-size:26px;font-weight:800;margin-top:7px;letter-spacing:-.02em}
-.stat.review{background:var(--warn-bg);border-color:#efdca8}
-.stat.review .l{color:var(--warn)}
-
-/* section ---------------------------------------------------------------- */
-.sec-h{display:flex;align-items:baseline;gap:14px;margin:34px 0 14px}
-.sec-h h2{font-size:19px;letter-spacing:-.01em;margin:0}
-.sec-h .note{color:var(--mut);font-size:12.5px;margin-left:auto}
-
-/* summary table ---------------------------------------------------------- */
-table.sum{width:100%;border-collapse:separate;border-spacing:0;
-  background:var(--card);border:1px solid var(--line);border-radius:12px;
-  overflow:hidden;font-size:12.5px}
-table.sum th{font:700 9px/1.3 ui-monospace,monospace;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--faint);text-align:left;padding:10px 12px;
-  border-bottom:1px solid var(--line);background:#fbfcfe}
-table.sum td{padding:10px 12px;border-bottom:1px solid var(--line2);
-  vertical-align:middle}
-table.sum tr:last-child td{border-bottom:0}
-table.sum tr{break-inside:avoid}
-table.sum td.n{font:700 11px/1 ui-monospace,monospace;color:var(--faint)}
-table.sum td.cat b{display:block}
-table.sum td.cat .sub{color:var(--faint);font:700 10px/1.4 ui-monospace,monospace}
-table.sum .m{font:700 9.5px/1 ui-monospace,monospace;background:var(--code);
-  color:var(--mut);padding:3px 6px;border-radius:5px;margin-right:6px}
-table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
-  white-space:nowrap}
-.tag{display:inline-block;border-radius:999px;padding:3px 10px;
-  font:700 10px/1.3 ui-monospace,monospace;letter-spacing:.03em;
-  white-space:nowrap}
-.tag.confirmed{background:var(--good);color:#fff}
-.tag.notconfirmed{background:#e4e8ee;color:var(--mut)}
-.tag.inconclusive{background:var(--warn-bg);color:var(--warn)}
-.tag.error{background:var(--err);color:#fff}
-.tag.notvalidated{background:transparent;border:1px dashed #b9c0cc;
-  color:var(--faint)}
-
-/* finding dossier -------------------------------------------------------- */
-.finding{background:var(--card);border:1px solid var(--line);border-radius:14px;
-  overflow:hidden;margin:18px 0;box-shadow:0 4px 18px -12px rgba(16,20,40,.4)}
-.fhead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;
-  padding:16px 20px;color:#fff;background:linear-gradient(90deg,#1a1d29,#201218)}
-.finding.xss .fhead{background:linear-gradient(90deg,#1a1d29,#201a12)}
-.finding.code .fhead{background:linear-gradient(90deg,#1a1d29,#1e142e)}
-.finding.ssti .fhead{background:linear-gradient(90deg,#1a1d29,#0f2027)}
-.finding.crlf .fhead{background:linear-gradient(90deg,#1a1d29,#121c2e)}
-.finding.nosql .fhead{background:linear-gradient(90deg,#1a1d29,#271322)}
-.finding.other .fhead{background:linear-gradient(90deg,#1a1d29,#1e2430)}
-.fhead .idx{width:34px;height:34px;border-radius:9px;display:flex;
-  align-items:center;justify-content:center;font-weight:800;font-size:14px;
-  flex:none;color:#fff;background:var(--sqli)}
+_CSS = REPORT_BASE_CSS + """
 .finding.xss .fhead .idx{background:var(--xss)}
 .finding.code .fhead .idx{background:var(--code-cat)}
 .finding.ssti .fhead .idx{background:var(--ssti)}
 .finding.crlf .fhead .idx{background:var(--crlf)}
 .finding.nosql .fhead .idx{background:var(--nosql)}
 .finding.other .fhead .idx{background:var(--other)}
-.fhead h3{font-size:19px;margin:0;font-weight:800;letter-spacing:-.01em}
-.fhead .cwe{border:1px solid #3a4152;border-radius:6px;padding:2px 7px;
-  font:700 10px/1.4 ui-monospace,monospace;color:#c3cad8}
 .fhead .verdict{border-radius:999px;padding:4px 11px;
-  font:700 10.5px/1 ui-monospace,monospace;background:#2a3042;color:#c3cad8}
-.fhead .verdict.confirmed{background:#1f7a46;color:#c8f3da}
-.fhead .verdict.inconclusive{background:#5c4500;color:#fcd97a}
+  font:700 10.5px/1 "JetBrains Mono",ui-monospace,monospace;
+  background:var(--code);color:var(--mut)}
+.fhead .verdict.confirmed{background:#14532d;color:#bbf7d0}
+.fhead .verdict.inconclusive{background:var(--warn-bg);color:var(--warn)}
 .fhead .verdict.error{background:#7f1d1d;color:#fecaca}
-.fhead .where{margin-left:auto;font-size:12.5px;color:#aeb6c7;
-  word-break:break-all}
-.fhead .where b{color:#fff}
-.fhead .m{font:700 9.5px/1 ui-monospace,monospace;background:#2a3042;
-  color:#c3cad8;padding:3px 6px;border-radius:5px;margin-right:6px}
-.fbody{padding:18px 20px 22px}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
-.chip{border:1px solid var(--line);border-radius:999px;padding:5px 11px;
-  font-size:12px;color:var(--mut)}
-.chip b{color:var(--ink)}
-.callout{display:flex;gap:11px;background:#fdecec;border:1px solid #f6cfd0;
+.fhead .m{font:700 9.5px/1 "JetBrains Mono",ui-monospace,monospace;
+  background:var(--code);color:var(--mut);padding:3px 6px;
+  border-radius:5px;margin-right:6px}
+.callout{display:flex;gap:11px;background:var(--bg-elev);border:1px solid var(--line);
   border-radius:10px;padding:13px 15px;margin-bottom:20px}
-.finding.xss .callout{background:#fdf0e3;border-color:#f3d6b4}
-.finding.code .callout{background:#f3edfe;border-color:#ddd0fb}
-.finding.ssti .callout{background:#e6f7fa;border-color:#bae6f0}
-.finding.crlf .callout{background:#eaf1fe;border-color:#c6d9fc}
-.finding.nosql .callout{background:#fcebf3;border-color:#f5c7dd}
-.finding.other .callout{background:#f1f5f9;border-color:#cbd5e1}
 .callout .ic{flex:none;width:22px;height:22px;border-radius:6px;
   background:var(--sqli);color:#fff;display:flex;align-items:center;
   justify-content:center;font-weight:800;font-size:13px}
@@ -190,28 +80,31 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .finding.crlf .callout .ic{background:var(--crlf)}
 .finding.nosql .callout .ic{background:var(--nosql)}
 .finding.other .callout .ic{background:var(--other)}
-.callout b{display:block;margin-bottom:2px}
-.callout p{margin:0;font-size:13px;color:#3b2b2b}
-.subh{font:700 10px/1 ui-monospace,monospace;letter-spacing:.1em;
+.callout b{display:block;margin-bottom:2px;color:var(--ink)}
+.callout p{margin:0;font-size:13px;color:var(--callout-ink)}
+.subh{font:700 10px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.1em;
   text-transform:uppercase;color:var(--faint);margin:22px 0 10px}
 .flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;
   align-items:stretch;gap:10px}
 .flow .node{border:1px solid var(--line);border-radius:10px;padding:11px 13px;
-  background:#fbfcfe}
-.flow .node.sink{border-color:#f3c0c2;background:#fef5f5}
-.finding.xss .flow .node.sink{border-color:#f3d6b4;background:#fdf6ee}
-.finding.code .flow .node.sink{border-color:#ddd0fb;background:#f7f3ff}
-.finding.ssti .flow .node.sink{border-color:#bae6f0;background:#f0fafc}
-.finding.crlf .flow .node.sink{border-color:#c6d9fc;background:#f2f6ff}
-.finding.nosql .flow .node.sink{border-color:#f5c7dd;background:#fdf2f7}
-.flow .node .t{font:700 9px/1 ui-monospace,monospace;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+  background:var(--bg-elev)}
+.flow .node.sink{border-color:var(--border-hi);background:var(--card-2)}
+.finding.other .flow .node.sink{border-color:var(--border-hi);background:var(--card-2)}
+.flow .node .t{font:700 9px/1 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--mut);margin-bottom:5px}
 .flow .node.sink .t{color:var(--sqli)}
 .finding.xss .flow .node.sink .t{color:var(--xss)}
 .finding.code .flow .node.sink .t{color:var(--code-cat)}
 .finding.ssti .flow .node.sink .t{color:var(--ssti)}
 .finding.crlf .flow .node.sink .t{color:var(--crlf)}
 .finding.nosql .flow .node.sink .t{color:var(--nosql)}
+.finding.other .flow .node.sink .t{color:var(--other)}
+.stop-reason{margin:-10px 0 18px;padding:9px 12px;border-radius:8px;
+  background:var(--stop-bg);border:1px solid var(--stop-border);
+  color:var(--stop-ink);font-size:12.5px}
+.stop-reason b{font:700 10px/1 ui-monospace,monospace;letter-spacing:.06em;
+  text-transform:uppercase;margin-right:6px}
+.proof .pay .ptx{flex:1}
 .flow .node .v{font-size:12.5px;font-weight:600;word-break:break-word}
 .flow .node .s{font-size:11px;color:var(--mut);margin-top:3px;
   word-break:break-word}
@@ -237,14 +130,14 @@ table.sum a{color:var(--accent);text-decoration:none;font-weight:600;
 .proof{border:1px solid var(--line);border-radius:10px;overflow:hidden;
   margin:10px 0}
 .proof .ph{display:flex;flex-wrap:wrap;align-items:center;gap:9px;
-  padding:9px 13px;background:#fbfcfe;border-bottom:1px solid var(--line2);
+  padding:9px 13px;background:var(--bg-elev);border-bottom:1px solid var(--line2);
   font-size:12px}
 .proof .ph .lab{font-weight:700}
 .proof .ph .v{border-radius:999px;padding:2px 9px;
   font:700 10px/1.3 ui-monospace,monospace}
 .proof .ph .v.ok{background:var(--good-bg);color:var(--good)}
-.proof .ph .v.no{background:#eef1f5;color:var(--mut)}
-.proof .ph .v.rep{background:#e9edfb;color:var(--accent)}
+.proof .ph .v.no{background:var(--code);color:var(--mut)}
+.proof .ph .v.rep{background:rgba(59,130,246,.16);color:var(--accent)}
 .proof .ph .obs{margin-left:auto;color:var(--faint);font-size:11px}
 .proof .ph .obs b{color:var(--mut)}
 .proof .pay{display:flex;align-items:flex-start;gap:10px;background:#0d1017;
@@ -266,7 +159,7 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .exec{display:inline-flex;align-items:center;gap:5px;border-radius:999px;
   padding:3px 9px;font-size:11px;font-weight:600}
 .exec.on{background:var(--good-bg);color:var(--good)}
-.exec.off{background:#eef1f5;color:var(--faint)}
+.exec.off{background:var(--code);color:var(--faint)}
 .exec .d{width:6px;height:6px;border-radius:50%;background:currentColor}
 .planh{display:flex;align-items:center;gap:10px;margin:18px 0 2px;
   color:var(--mut);font-size:12px}
@@ -275,12 +168,12 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .planh .bars i.on{background:var(--good)}
 
 /* manual review ---------------------------------------------------------- */
-.review-intro{background:var(--warn-bg);border:1px solid #efdca8;
-  border-radius:10px;padding:12px 15px;font-size:13px;color:#5c4500;
+.review-intro{background:var(--warn-bg);border:1px solid var(--warn-border);
+  border-radius:10px;padding:12px 15px;font-size:13px;color:var(--warn);
   margin-bottom:14px}
 .rv{background:var(--card);border:1px solid var(--line);
-  border-left:4px solid var(--warn);border-radius:12px;margin:0 0 14px;
-  overflow:hidden;break-inside:avoid}
+  border-radius:12px;margin:0 0 14px;
+  overflow:hidden;break-inside:avoid;box-shadow:var(--shadow-sm)}
 .rv .rh{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;
   padding:12px 16px;border-bottom:1px solid var(--line2)}
 .rv .rh .idx{font:800 12px/1 ui-monospace,monospace;color:var(--warn)}
@@ -295,21 +188,6 @@ table.plan td.cap .sub{color:var(--mut);font-size:11px}
 .rv .rb .why{font-size:12.5px;color:var(--mut);margin:0 0 10px}
 .rv .rb .why b{color:var(--ink)}
 .rv .rb ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--mut)}
-
-footer{margin-top:40px;color:var(--mut);font-size:12px;
-  border-top:1px solid var(--line);padding-top:16px;display:flex;
-  flex-wrap:wrap;gap:6px 18px}
-footer b{color:var(--ink)}
-@media print{
-  body{background:#fff}
-  .wrap{max-width:100%;padding:0 10px 10px}
-  .hero{margin:0 -10px}.hero-in{max-width:100%}
-  .stats{margin-top:-24px}
-  .stat,.codebox,.proof,.flow .node,.callout{break-inside:avoid}
-  .finding{break-before:page;box-shadow:none}
-  .fhead{break-inside:avoid;break-after:avoid}
-  h1.big{font-size:38px}
-}
 """
 
 # --------------------------------------------------------------------------- #
@@ -328,6 +206,19 @@ _CATEGORY_THEME: dict[str, tuple[str, str, str]] = {
     "LDAP_XPATH_ORM_INJECTION": ("other", "--other", "LDAP / XPath / ORM Injection"),
     "PATH_TRAVERSAL": ("other", "--other", "Path Traversal"),
     "KNOWN_CVE": ("other", "--other", "Known CVE"),
+}
+
+_CATEGORY_SHORT_LABEL: dict[str, str] = {
+    "SQL_INJECTION": "SQLi",
+    "XSS": "XSS",
+    "CODE_INJECTION": "Code",
+    "SSTI": "SSTI",
+    "CRLF_INJECTION": "CRLF",
+    "NOSQL_INJECTION": "NoSQL",
+    "OS_COMMAND_INJECTION": "CMDi",
+    "LDAP_XPATH_ORM_INJECTION": "LDAP/XPath",
+    "PATH_TRAVERSAL": "Path Trav",
+    "KNOWN_CVE": "CVE",
 }
 
 _DISPLAY_LABEL_TO_TOKEN: dict[str, str] = {
@@ -485,6 +376,11 @@ def _norm(finding: dict[str, Any]) -> dict[str, Any]:
         "kind_label": display_label,
         "cwe": cwe,
         "outcome": _outcome_str(result),
+        "stop_reason": (
+            str(getattr(result, "stop_reason", "")).strip() or None
+            if getattr(result, "stop_reason", None)
+            else None
+        ),
         "proofs": proofs,
         "n_verified": n_verified,
         "status_by_id": status_by_id,
@@ -586,12 +482,14 @@ def _proof_payload_text(proof: object) -> str | None:
     return None
 
 
-def _proofs(d: dict[str, Any]) -> str:
+def _proofs(d: dict[str, Any], finding_idx: int) -> str:
     proofs = d["proofs"]
     if not proofs:
         return '<p class="empty-note">No exploitation proofs recorded for this finding.</p>'
     out: list[str] = []
-    for p in sorted(proofs, key=lambda x: not getattr(x, "verified", False)):
+    for p_idx, p in enumerate(
+        sorted(proofs, key=lambda x: not getattr(x, "verified", False)), 1
+    ):
         verified = bool(getattr(p, "verified", False))
         label = _proof_label(p, d)
         rep = getattr(p, "repeatable", None)
@@ -605,19 +503,22 @@ def _proofs(d: dict[str, Any]) -> str:
         tst = len(getattr(p, "test_observation_refs", None) or [])
         evd = len(getattr(p, "evidence_refs", None) or [])
         payload = _proof_payload_text(p)
+        copy_id = f"pay-{finding_idx}-{p_idx}"
         if payload:
             pay = (
                 '<div class="pay"><span class="k">PAYLOAD</span>'
-                f"<span>{_esc(payload, max_chars=512)}</span></div>"
+                f'<span class="ptx" data-copy-id="{copy_id}">{_esc(payload, max_chars=512)}</span>'
+                f'<button type="button" class="copy-btn dark" data-copy-for="{copy_id}" '
+                'data-label="Copy Payload">Copy Payload</button></div>'
             )
         else:
             pay = (
                 '<div class="pay"><span class="k">PAYLOAD</span>'
-                '<span class="mono">(no payload summary)</span></div>'
+                '<span class="mono ptx">(no payload summary)</span></div>'
             )
         out.append(
             f'<div class="proof"><div class="ph"><span class="lab">{_esc(label)}</span>'
-            f'{vbadge}{repbadge}<span class="obs">control obs <b>{ctl}</b> &middot; '
+            f'{vbadge}{repbadge}<span class="obs audit-meta">control obs <b>{ctl}</b> &middot; '
             f'test obs <b>{tst}</b> &middot; evidence <b>{evd}</b></span></div>{pay}</div>'
         )
     return "".join(out)
@@ -678,11 +579,16 @@ def _plan_table(d: dict[str, Any]) -> str:
         f"<span>{executed_n} of {total} cases executed &middot; {total_budget} req budget</span>"
         "</div>"
     )
-    return head + (
-        "<table class='plan'><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>"
+    return (
+        '<details class="audit-fold" data-audit-details>'
+        f"<summary>TEST PLAN &middot; {executed_n} of {total} cases executed "
+        f"&middot; {total_budget} req budget</summary>"
+        '<div class="audit-body">'
+        + head
+        + "<table class='plan'><thead><tr><th>Case</th><th>Capability</th><th>Purpose</th>"
         "<th>Hints</th><th>Budget</th><th>Execution</th></tr></thead><tbody>"
         + "".join(rows)
-        + "</tbody></table>"
+        + "</tbody></table></div></details>"
     )
 
 
@@ -690,6 +596,10 @@ def _verdict_tag(status: str) -> tuple[str, int]:
     key = "NOT_VALIDATED" if status.startswith("PLANNING_") else status
     css, label, rank = _VERDICT_TAG.get(key, ("notvalidated", key.replace("_", " "), 5))
     return f'<span class="tag {css}" title="{_esc(status)}">{_esc(label)}</span>', rank
+
+
+def _search_blob(*parts: object) -> str:
+    return " ".join(str(p) for p in parts if p).lower()
 
 
 def _summary_row(
@@ -704,6 +614,9 @@ def _summary_row(
     sink_line: object,
     tag: str,
     anchor: str,
+    *,
+    verdict_token: str,
+    category_token: str,
 ) -> str:
     file_base = sink_file.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] if sink_file else ""
     sink = (
@@ -711,8 +624,14 @@ def _summary_row(
         if file_base
         else _esc(sink_kind)
     )
+    safe_param = redact_inline_text(str(param), max_chars=120) if param else ""
+    search = _esc(
+        _search_blob(ref, label, cwe, method, path, safe_param, sink_file, verdict_token)
+    )
     return (
-        f"<tr><td class='n'>{_esc(ref)}</td>"
+        f'<tr data-finding-item="row" data-verdict="{_esc(verdict_token)}" '
+        f'data-category="{_esc(category_token)}" data-search="{search}">'
+        f"<td class='n'>{_esc(ref)}</td>"
         f"<td class='cat'><b>{_esc(label)}</b>"
         f"<span class='sub'>{_esc(cwe)}</span></td>"
         f"<td><span class='m'>{_esc(method)}</span>"
@@ -743,6 +662,8 @@ def _summary_table(norm: list[dict[str, Any]], pending: list[dict[str, Any]]) ->
                     sink.get("line"),
                     tag,
                     f"#f{i}",
+                    verdict_token=d["outcome"],
+                    category_token=d["cat_token"],
                 ),
             )
         )
@@ -767,13 +688,19 @@ def _summary_table(norm: list[dict[str, Any]], pending: list[dict[str, Any]]) ->
                     p.get("sink_line"),
                     tag,
                     f"#r{i}",
+                    verdict_token="NOT_VALIDATED",
+                    category_token=cat_token,
                 ),
             )
         )
     rows.sort(key=lambda r: (r[0], r[1]))
     body = "".join(r[2] for r in rows) or "<tr><td colspan='7'>No findings recorded.</td></tr>"
     return (
-        "<table class='sum'><thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th>"
+        "<table class='sum'>"
+        "<colgroup><col style='width:44px'><col style='width:18%'>"
+        "<col style='width:22%'><col style='width:11%'>"
+        "<col style='width:20%'><col style='width:132px'><col style='width:90px'></colgroup>"
+        "<thead><tr><th>#</th><th>Vulnerability</th><th>Endpoint</th>"
         "<th>Parameter</th><th>Sink</th><th>Status</th><th></th></tr></thead><tbody>"
         f"{body}</tbody></table>"
     )
@@ -809,7 +736,31 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     verdict_cls = f"verdict {verdict_css}".strip()
     method_html = _esc(ep.get("method"))
     ep_url_html = _esc(d["safe_ep_url"] or "-")
-    return f"""<section class="finding {d['cls']}" id="f{n}">
+    stop_reason_html = ""
+    if d["outcome"] in ("ERROR", "INCONCLUSIVE") and d["stop_reason"]:
+        stop_reason_html = (
+            '<div class="stop-reason"><b>Stop reason</b>'
+            f'{_esc(d["stop_reason"], max_chars=180)}</div>'
+        )
+    safe_param = (
+        redact_inline_text(str(d["input"].get("parameter")), max_chars=120)
+        if d["input"].get("parameter")
+        else ""
+    )
+    search_attr = _esc(
+        _search_blob(
+            d["kind_label"],
+            d["cwe"],
+            ep.get("method"),
+            d["safe_ep_url"],
+            safe_param,
+            sink.get("file"),
+            d["outcome"],
+        )
+    )
+    return f"""<section class="finding {d['cls']}" id="f{n}"
+  data-finding-item="card" data-verdict="{_esc(d['outcome'])}"
+  data-category="{_esc(d['cat_token'])}" data-search="{search_attr}">
   <div class="fhead"><div class="idx">{n:02d}</div>
     <h3>{_esc(d['kind_label'])}</h3><span class="cwe">{_esc(d['cwe'])}</span>
     <span class="{verdict_cls}">&#9679; {_esc(d['outcome'].replace('_', ' '))}</span>
@@ -820,6 +771,7 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     <div class="chips">{_chips(d)}</div>
     <div class="callout"><span class="ic">!</span><div><b>What's wrong</b>
       <p>{_esc(whatswrong, max_chars=490)}</p></div></div>
+    {stop_reason_html}
 
     <div class="subh">Verified taint flow</div>
     {_taint_flow(d)}
@@ -831,7 +783,7 @@ def _finding_detail(d: dict[str, Any], n: int) -> str:
     </div>
 
     <div class="subh">Proof of exploitation</div>
-    {_proofs(d)}
+    {_proofs(d, n)}
 
     {_plan_table(d)}
   </div>
@@ -868,7 +820,12 @@ def _review_item(p: dict[str, Any], n: int) -> str:
         f'<div class="subh">Still unproven</div><ul>{missing}</ul>' if missing else ""
     )
     safe_path = redact_endpoint(str(p.get("path") or "")) if p.get("path") else "-"
-    return f"""<div class="rv" id="r{n}">
+    safe_param = (
+        redact_inline_text(str(p.get("parameter")), max_chars=120) if p.get("parameter") else ""
+    )
+    rv_search = _esc(_search_blob(label, cwe, p.get("method"), safe_path, safe_param))
+    return f"""<div class="rv" id="r{n}" data-finding-item="card"
+  data-verdict="NOT_VALIDATED" data-category="{_esc(cat_token)}" data-search="{rv_search}">
   <div class="rh"><span class="idx">R{n:02d}</span>
     <span class="cat">{_esc(label)}</span>
     <span class="cwe">{_esc(cwe)}</span>
@@ -922,15 +879,11 @@ def _hero(
         else:
             cat_counts[key] = (d["css_var"], d["kind_label"], 1)
 
-    seg: list[str] = []
-    legend: list[str] = []
-    if total > 0:
-        for css_var, label, count in cat_counts.values():
-            pct = (count / total) * 100.0
-            seg.append(f'<span style="width:{pct:.1f}%;background:var({css_var})"></span>')
-            legend.append(
-                f'<span><i style="background:var({css_var})"></i>{count} {_esc(label)}</span>'
-            )
+    segments = [
+        (_CATEGORY_SHORT_LABEL.get(token, label), count, css_var)
+        for token, (css_var, label, count) in cat_counts.items()
+    ]
+    chart_html = render_distribution_pie_svg(segments, total_label="tested")
 
     review_stat = (
         f'<div class="stat review"><div class="l">Needs manual review</div>'
@@ -947,25 +900,39 @@ def _hero(
     if safe_generated:
         pills.append(f'<span class="pill">{safe_generated}</span>')
 
+    if confirmed == 0:
+        hero_h1 = (
+            f'<h1 class="big">0 of {total} endpoints<br>'
+            'confirmed <span class="hl-clean">exploitable.</span></h1>'
+        )
+    else:
+        hero_h1 = (
+            f'<h1 class="big">{confirmed} of {total} endpoints<br>are '
+            '<span class="hl">exploitable.</span></h1>'
+        )
+
+    confirmed_stat_cls = "stat hot" if confirmed > 0 else "stat ok"
+    badge_cls = "gate-block" if confirmed > 0 else "gate-pass"
     return f"""<div class="hero"><div class="hero-in">
-  <div class="hbar"><span class="logo">&#9678;</span>
-    <span class="brand">WebSecurity SDK<small>OWASP A05 · Injection scan report</small></span>
-    <div class="pills">{"".join(pills)}</div></div>
+  <div class="hbar">{REPORT_BRAND_LOGO_HTML}
+    <span class="brand">WebSecurity SDK</span>
+    <div class="pills">{"".join(pills)}{REPORT_THEME_TOGGLE_HTML}</div></div>
   <div class="herogrid">
-    <span class="badge-eyebrow eyebrow">Live verdict · OWASP A05 injection</span>
-    <h1 class="big">{confirmed} of {total} endpoints<br>are
-      <span class="hl">exploitable.</span></h1>
-    <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
-      backed by a verified source-to-sink taint flow and live exploitation
-      evidence.{_esc(review_note)}</p>
-    <div class="breakdown">{"".join(seg)}</div>
-    <div class="legend">{"".join(legend)}</div>
+    <div class="hero-info">
+      <span class="badge-eyebrow eyebrow {badge_cls}"><i class="dot"></i>Live verdict
+        &middot; OWASP A05 injection</span>
+      {hero_h1}
+      <p class="lede">{safe_title} on <code>{safe_target}</code>. Every confirmed finding is
+        backed by a verified source-to-sink taint flow and live exploitation
+        evidence.{_esc(review_note)}</p>
+    </div>
+    <div class="hero-chart">{chart_html}</div>
   </div>
 </div></div>
 
 <div class="wrap"><div class="stats">
   <div class="stat"><div class="l">Endpoints tested</div><div class="v">{total}</div></div>
-  <div class="stat hot">
+  <div class="{confirmed_stat_cls}">
     <div class="l">Confirmed vulnerable</div><div class="v">{confirmed}</div>
   </div>
   <div class="stat"><div class="l">Verified proofs</div><div class="v">{verified}</div></div>
@@ -1025,12 +992,62 @@ def write_injection_report(
     gen_footer = f"<span>{safe_generated}</span>" if safe_generated else ""
     suspected_total = total + len(pending_items)
 
+    def _scan_toolbar() -> str:
+        verdicts = sorted(
+            {d["outcome"] for d in norm} | ({"NOT_VALIDATED"} if pending_items else set())
+        )
+        v_btns = [
+            '<button type="button" class="fbtn active" data-filter-group="verdict" '
+            'data-filter-value="ALL" aria-pressed="true">ALL</button>'
+        ]
+        for v in verdicts:
+            label = v.replace("_", " ")
+            v_btns.append(
+                f'<button type="button" class="fbtn" data-filter-group="verdict" '
+                f'data-filter-value="{_esc(v)}" aria-pressed="false">{_esc(label)}</button>'
+            )
+        cats: dict[str, str] = {}
+        for d in norm:
+            cats.setdefault(d["cat_token"], d["kind_label"])
+        for p in pending_items:
+            ct = _canonical_category(str(p.get("category") or ""))
+            _, _, lbl, _ = _category_info(ct, fallback_label=str(p.get("category") or ""))
+            cats.setdefault(ct, lbl)
+        category_dropdown = render_custom_select_html(
+            group="category",
+            label="Category",
+            all_label="All categories",
+            options=list(cats.items()),
+        )
+        return f"""<div class="toolbar" role="region" aria-label="Report filters">
+  <div class="toolbar-row">
+    <input type="search" class="search-input" data-report-search
+      placeholder="Search endpoint, file, parameter, CWE, vulnerability..."
+      aria-label="Search findings">
+    <div class="view-tabs" role="group" aria-label="View mode">
+      <button type="button" class="vbtn" data-view-mode="exec" aria-pressed="false">
+        Executive</button>
+      <button type="button" class="vbtn active" data-view-mode="dev" aria-pressed="true">
+        Developer</button>
+      <button type="button" class="vbtn" data-view-mode="full" aria-pressed="false">
+        Full Audit</button>
+    </div>
+    <span class="count-pill" data-visible-count>{suspected_total} items</span>
+  </div>
+  <div class="toolbar-row">
+    <div class="filter-group"><span class="filter-label">Verdict</span>{"".join(v_btns)}</div>
+    {category_dropdown}
+  </div>
+</div>"""
+
     doc = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
         f"<title>{safe_title}</title><style>{_CSS}</style></head><body>"
+        f"{render_report_blobs_svg(f'scan:{safe_target}:{safe_title}:{total}')}"
         f"{hero_html}"
+        f"{_scan_toolbar()}"
         '<div class="sec-h"><h2>Findings summary</h2>'
         f'<span class="note">{suspected_total} suspected: {_esc(breakdown)}.</span></div>'
         f"{summary_html}"
@@ -1041,7 +1058,7 @@ def write_injection_report(
         f"{pending_footer}"
         f'<span>Target <b class="mono">{safe_target}</b></span>'
         f"{gen_footer}</footer>"
-        "</div></body></html>"
+        f"</div>{render_interactive_script_tag()}</body></html>"
     )
     safe_write_text(path, doc, encoding="utf-8")
     return doc
@@ -1049,10 +1066,28 @@ def write_injection_report(
 
 async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
     """Render CSP-protected injection report HTML to PDF via headless Chromium."""
+    dest = Path(pdf_path)
+    _assert_safe_directory(dest.parent)
+    _assert_not_symlink(dest)
+
     try:
         from playwright.async_api import async_playwright
     except Exception:
         return False
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_directory(dest.parent)
+    _assert_not_symlink(dest)
+
+    tmp_path = dest.parent / f".{dest.name}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp_path, flags, 0o600)
+        os.close(fd)
+    except Exception:
+        return False
+
+    replaced = False
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
@@ -1063,7 +1098,7 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
                 await page.set_content(html_text, wait_until="load")
                 await page.emulate_media(media="print")
                 await page.pdf(
-                    path=str(pdf_path),
+                    path=str(tmp_path),
                     format="A4",
                     print_background=True,
                     margin={"top": "14px", "bottom": "14px", "left": "10px", "right": "10px"},
@@ -1072,9 +1107,18 @@ async def render_injection_pdf(html_text: str, pdf_path: Path) -> bool:
                 if context is not None:
                     await context.close()
                 await browser.close()
+        _assert_not_symlink(dest)
+        os.replace(tmp_path, dest)
+        replaced = True
         return True
+    except ValueError:
+        raise
     except Exception:
         return False
+    finally:
+        if not replaced:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
 
 
 __all__ = ["render_injection_pdf", "write_injection_report"]

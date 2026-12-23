@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WebSecuritySDK — Security Audit, Verified PoC &amp; Full Scan</title>
+  <meta name="description" content="Self-contained security scanner combining fast posture audits, active A05 PoC verification, and full assessment runs.">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-in">
+      <a class="brand" href="#top">
+        <span class="brand-dot" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/></svg></span>
+        <span>WebSecuritySDK</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#modes">Modes</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#demo">Live Demo</a>
+        <a href="docs.html">Docs</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-cta" href="#quickstart">Download</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="section-bg" aria-hidden="true">
+        <svg class="bg-contours" viewBox="0 0 1440 760" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+          <path class="hi" d="M895,-50 C958,108 872,248 1030,336 C1188,424 1322,292 1510,368" />
+          <path d="M919,-50 C982,100 902,232 1052,318 C1202,404 1330,278 1510,348" />
+          <path class="soft" d="M945,-50 C1008,88 920,268 1074,296 C1218,322 1340,264 1510,326" />
+          <path class="hi" d="M970,-50 C1030,72 970,196 1094,274 C1218,352 1350,254 1510,304" />
+          <path d="M992,-50 C1048,118 994,180 1110,254 C1226,328 1356,246 1510,282" />
+          <path class="soft" d="M1012,-50 C1064,42 1014,166 1126,236 C1238,306 1362,238 1510,262" />
+        </svg>
+        <svg class="vortex-svg vortex-hero" data-vortex="hero" viewBox="0 0 560 560" aria-hidden="true"></svg>
+      </div>
+      <div class="container">
+        <h1>Prove what is actually exploitable before deploy.</h1>
+        <p class="hero-sub">
+          WebSecuritySDK reads your source code, tests the running app, and verifies real
+          vulnerabilities with working proof — all in one container with a clear offline report.
+        </p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="#demo">Open Live Demo Report &rarr;</a>
+        </div>
+
+        <div class="terminal" id="quickstart" role="region" aria-label="Docker quickstart commands">
+          <div class="term-bar">
+            <button type="button" class="term-tab active" data-cmd-tab="pull" aria-pressed="true">docker pull</button>
+            <button type="button" class="term-tab" data-cmd-tab="doctor" aria-pressed="false">doctor</button>
+            <button type="button" class="term-tab" data-cmd-tab="audit" aria-pressed="false">audit</button>
+            <button type="button" class="term-tab" data-cmd-tab="scan" aria-pressed="false">scan</button>
+            <button type="button" class="term-tab" data-cmd-tab="full" aria-pressed="false">full</button>
+            <button type="button" class="copy-btn" data-copy-cmd>Copy Command</button>
+          </div>
+          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.3.0</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Strix-style full-viewport scroll-locked showcase for 3 Core CLI Modes -->
+    <section class="section" id="modes">
+      <div class="modes-scroll-track" id="modes-scroll-track">
+        <div class="modes-sticky">
+          <div class="section-bg" aria-hidden="true">
+            <svg class="bg-contours" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <path class="hi" d="M-80,250 C105,190 278,310 264,515 C250,720 118,865 -80,888" />
+              <path d="M-80,276 C92,226 254,344 248,535 C242,726 108,856 -80,872" />
+              <path class="hi" d="M-80,304 C120,252 218,408 230,556 C242,704 96,844 -80,856" />
+              <path class="soft" d="M-80,334 C74,296 210,418 210,578 C210,738 82,832 -80,842" />
+              <path d="M-80,362 C68,328 190,450 192,598 C194,746 70,822 -80,830" />
+            </svg>
+          </div>
+          <div class="container">
+            <div class="modes-showcase">
+          <div class="modes-left">
+            <div class="section-kicker">3 Core Modes</div>
+            <h2>One container for quick audits, live proof, and full scans</h2>
+            <p class="section-lead">Every run enforces authorized scope, secret redaction, and safe atomic writes before generating reports.</p>
+
+            <div class="modes-steps" role="tablist" aria-label="CLI Modes">
+              <button type="button" class="mode-step active" data-mode-step="audit" role="tab" aria-selected="true">
+                <div class="mode-step-title">Security Posture <code>audit</code></div>
+                <div class="mode-step-sub">Secrets, auth guards, misconfigs &amp; SARIF</div>
+              </button>
+              <button type="button" class="mode-step" data-mode-step="scan" role="tab" aria-selected="false">
+                <div class="mode-step-title">Active A05 Injection <code>scan</code></div>
+                <div class="mode-step-sub">Source-to-sink analysis with live verification</div>
+              </button>
+              <button type="button" class="mode-step" data-mode-step="full" role="tab" aria-selected="false">
+                <div class="mode-step-title">Complete Assessment <code>full</code></div>
+                <div class="mode-step-sub">Runs audit &amp; scan together in one pass</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="modes-window-wrap">
+            <div class="modes-window">
+              <div class="win-bar">
+                <span class="win-dot"></span>
+                <span class="win-dot"></span>
+                <span class="win-dot"></span>
+                <span class="win-crumb">WebSecuritySDK / <b id="win-mode-crumb">audit</b></span>
+              </div>
+              <div class="win-rail" aria-hidden="true">
+                <button type="button" class="win-rail-btn active" data-mode-rail="audit" title="audit" tabindex="-1">01</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="scan" title="scan" tabindex="-1">02</button>
+                <button type="button" class="win-rail-btn" data-mode-rail="full" title="full" tabindex="-1">03</button>
+              </div>
+              <div class="win-body">
+                <div data-mode-panel="audit">
+                  <div class="win-panel-head">
+                    <div class="win-panel-label">Security Posture <code>audit</code></div>
+                    <p class="win-panel-desc">Fast deterministic checks for hardcoded secrets, missing auth guards, and static or live misconfigurations before release.</p>
+                  </div>
+                  <div class="win-kv">
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Checks</span>
+                      <span class="win-kv-v">Secrets, auth guards &amp; misconfigs</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Decision</span>
+                      <span class="win-kv-v">PASS, WARN, or BLOCK</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Reports</span>
+                      <span class="win-kv-v">HTML, SARIF 2.1.0 &amp; JSON</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Baseline</span>
+                      <span class="win-kv-v">Filter known finding IDs cleanly</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div data-mode-panel="scan" hidden>
+                  <div class="win-panel-head">
+                    <div class="win-panel-label">Active A05 Injection <code>scan</code></div>
+                    <p class="win-panel-desc">Reads your source code, traces untrusted inputs, and verifies real vulnerabilities against the running app before reporting them.</p>
+                  </div>
+                  <div class="win-kv">
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Categories</span>
+                      <span class="win-kv-v">SQLi, XSS, Code, SSTI, CRLF, NoSQL, CMDi</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Verification</span>
+                      <span class="win-kv-v">Reproducible live proof only</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Reports</span>
+                      <span class="win-kv-v">Interactive HTML, PDF &amp; JSON</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Safety</span>
+                      <span class="win-kv-v">Authorized scope &amp; redaction</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div data-mode-panel="full" hidden>
+                  <div class="win-panel-head">
+                    <div class="win-panel-label">Complete Assessment <code>full</code></div>
+                    <p class="win-panel-desc">Runs security posture audit and active injection verification together in a single command.</p>
+                  </div>
+                  <div class="win-kv">
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Coverage</span>
+                      <span class="win-kv-v">Posture audit &amp; active A05 scan</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Verification</span>
+                      <span class="win-kv-v">Live proof &amp; static checks</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Reports</span>
+                      <span class="win-kv-v">HTML, PDF, SARIF &amp; JSON</span>
+                    </div>
+                    <div class="win-kv-row">
+                      <span class="win-kv-k">Safety</span>
+                      <span class="win-kv-v">Authorized scope &amp; redaction</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scroll-highlighted frameless isometric architecture map + direct detail column -->
+    <section class="section" id="architecture">
+      <div class="arch-scroll-track" id="arch-scroll-track">
+        <div class="arch-sticky">
+          <div class="section-bg" aria-hidden="true">
+            <svg class="bg-contours" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+              <path class="hi" d="M1520,380 C1370,350 1235,455 1228,615 C1221,775 1340,885 1520,900" />
+              <path class="soft" d="M1520,408 C1384,386 1262,482 1252,628 C1242,774 1356,872 1520,886" />
+              <path class="hi" d="M1520,438 C1362,412 1296,522 1276,642 C1256,762 1372,858 1520,872" />
+              <path d="M1520,468 C1416,452 1314,538 1300,656 C1286,774 1388,844 1520,858" />
+              <path class="soft" d="M1520,496 C1432,482 1338,564 1324,670 C1310,776 1404,832 1520,846" />
+            </svg>
+          </div>
+          <div class="container">
+            <div class="arch-head-simple">
+              <div class="section-kicker">Architecture</div>
+              <h2 class="arch-title">From source and live app to verified proof</h2>
+            </div>
+
+            <div class="arch-split" id="arch-split" data-active-stage="0">
+              <!-- Left: Frameless 2:1 isometric diagonal map (click any stage or scroll) -->
+              <div class="arch-map-col" id="arch-stage-wrap" data-active-stage="0">
+                <svg class="arch-diagram" viewBox="0 0 780 450" role="img" aria-label="Interactive isometric WebSecuritySDK pipeline diagram">
+                  <defs>
+                    <filter id="iso-soft-shadow" x="-40%" y="-40%" width="180%" height="180%">
+                      <feGaussianBlur stdDeviation="5.5"></feGaussianBlur>
+                    </filter>
+                    <marker id="arch-arrow" viewBox="0 0 10 10" refX="7.4" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                      <path d="M1.5,2 Q5.4,3.4 8.8,5 Q5.4,6.6 1.5,8 Q3.2,5 1.5,2 Z" fill="context-stroke" stroke="none"></path>
+                    </marker>
+                  </defs>
+
+                  <!-- Smooth Bezier isometric flow connectors trimmed clear of all text labels -->
+                  <g class="arch-edges" aria-hidden="true">
+                    <!-- Inputs -> Analysis -->
+                    <path class="arch-edge" data-edge-stages="0,1" marker-end="url(#arch-arrow)" d="M144,274 Q188,242 232,198"></path>
+                    <path class="arch-edge" data-edge-stages="0,1" marker-end="url(#arch-arrow)" d="M144,354 Q186,332 232,306"></path>
+
+                    <!-- Upper bypass lane (y=54): starts from right edge of Static Checks, clears all titles -->
+                    <path class="arch-edge arch-edge-bypass" data-edge-stages="1,3" marker-end="url(#arch-arrow)" d="M332,168 C354,126 364,54 418,54 L544,54 Q584,54 598,82"></path>
+                    <text class="arch-edge-label" data-edge-stages="1,3" x="478" y="38" text-anchor="middle">secrets &middot; auth &middot; misconfig &middot; CVE</text>
+
+                    <!-- Analysis -> Verification -->
+                    <path class="arch-edge" data-edge-stages="1,2" marker-end="url(#arch-arrow)" d="M336,188 Q386,168 438,148"></path>
+                    <path class="arch-edge" data-edge-stages="1,2" marker-end="url(#arch-arrow)" d="M338,294 Q384,272 426,248"></path>
+
+                    <!-- Lower bypass lane (y=404): routes around labels to right side of predeploy gate -->
+                    <path class="arch-edge arch-edge-bypass" data-edge-stages="1,3" marker-end="url(#arch-arrow)" d="M334,312 C368,350 366,404 420,404 L654,404 C724,404 752,374 752,308 L752,208 Q752,182 740,176"></path>
+                    <text class="arch-edge-label" data-edge-stages="1,3" x="524" y="424" text-anchor="middle">headers &middot; cookies &middot; TLS &middot; CORS</text>
+
+                    <!-- Scope Guard -> Live Validators -->
+                    <path class="arch-edge" data-edge-stages="2" marker-end="url(#arch-arrow)" d="M478,174 Q478,185 478,196"></path>
+
+                    <!-- Verification -> Redact & Filter (enters left side, clears label below funnel) -->
+                    <path class="arch-edge" data-edge-stages="2,3" marker-end="url(#arch-arrow)" d="M532,216 C562,194 562,150 582,118"></path>
+
+                    <!-- Report & Gate fanout -->
+                    <path class="arch-edge" data-edge-stages="3" marker-end="url(#arch-arrow)" d="M640,98 Q656,88 674,78"></path>
+                    <path class="arch-edge" data-edge-stages="3" marker-end="url(#arch-arrow)" d="M638,136 Q658,150 674,164"></path>
+                  </g>
+
+                  <!-- Stage 0: Inputs (2:1 isometric bottom-left station) -->
+                  <g class="arch-stage" data-stage="0" data-arch-node="0" data-arch-step="0" role="button" tabindex="0" aria-label="Stage 1: Inputs">
+                    <rect class="iso-hit" x="28" y="190" width="144" height="232" rx="16"></rect>
+                    <text class="iso-tag" x="100" y="206" text-anchor="middle">01 &middot; INPUTS</text>
+
+                    <!-- Source Code: aligned 2:1 isometric open laptop with 3-face shading -->
+                    <g transform="translate(56,232)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="44" cy="66" rx="40" ry="17"></ellipse>
+                      <!-- Keyboard deck sides (left & right split for true 3D shading) -->
+                      <path class="iso-left" d="M8,54 Q8,56 11,58 L41,73 Q44,75 44,75 L44,80 Q44,80 40,78 L11,64 Q8,62 8,59 Z"></path>
+                      <path class="iso-right" d="M80,54 Q80,56 77,58 L47,73 Q44,75 44,75 L44,80 Q44,80 48,78 L77,64 Q80,62 80,59 Z"></path>
+                      <!-- Keyboard top deck -->
+                      <path class="iso-top" d="M44,35 Q47,35 50,37 L77,51 Q82,54 77,57 L48,72 Q44,74 40,72 L11,57 Q6,54 11,51 L38,37 Q41,35 44,35 Z"></path>
+                      <!-- Subtle keyboard key rows + trackpad -->
+                      <path class="iso-glyph-soft" d="M22,52 L44,41 L64,51 M29,56 L51,45"></path>
+                      <path class="iso-glyph-soft" d="M43,63 L52,58"></path>
+                      <!-- Screen snapped exactly to back-left edge (10,51 -> 44,34) -->
+                      <path class="iso-accent-face" d="M10,48 L10,25 Q10,20 15,17 L39,5 Q44,3 44,9 L44,32 Q44,35 40,37 L14,50 Q10,52 10,48 Z"></path>
+                      <!-- Tilted code glyph </> centered inside screen -->
+                      <path class="iso-glyph" d="M21,29 L16,35 L21,37 M33,23 L38,23 L33,31 M29,22 L25,36"></path>
+                      <text class="iso-title" x="44" y="-6" text-anchor="middle">Source Code</text>
+                    </g>
+
+                    <!-- Running App: 2:1 isometric server blades with 3-face shading -->
+                    <g transform="translate(56,324)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="44" cy="56" rx="40" ry="17"></ellipse>
+                      <!-- Bottom blade -->
+                      <path class="iso-left" d="M10,44 L10,52 Q10,55 13,57 L41,71 Q44,72 44,72 L44,61 Z"></path>
+                      <path class="iso-right" d="M78,44 L78,52 Q78,55 75,57 L47,71 Q44,72 44,72 L44,61 Z"></path>
+                      <path class="iso-top" d="M44,27 Q48,27 52,29 L75,40 Q80,43 75,46 L48,59 Q44,61 40,59 L13,46 Q8,43 13,40 L36,29 Q40,27 44,27 Z"></path>
+                      <!-- Top blade -->
+                      <path class="iso-left" d="M10,30 L10,38 Q10,41 13,43 L41,57 Q44,58 44,58 L44,47 Z"></path>
+                      <path class="iso-right" d="M78,30 L78,38 Q78,41 75,43 L47,57 Q44,58 44,58 L44,47 Z"></path>
+                      <path class="iso-accent-face" d="M44,13 Q48,13 52,15 L75,26 Q80,29 75,32 L48,45 Q44,47 40,45 L13,32 Q8,29 13,26 L36,15 Q40,13 44,13 Z"></path>
+                      <!-- Status LEDs & vent slots -->
+                      <circle class="arch-accent" cx="19" cy="40" r="2.2"></circle>
+                      <circle class="iso-dot-sm" cx="26" cy="43.5" r="1.9"></circle>
+                      <circle class="arch-accent" cx="19" cy="54" r="2.2"></circle>
+                      <circle class="iso-dot-sm" cx="26" cy="57.5" r="1.9"></circle>
+                      <line class="iso-glyph-soft" x1="54" y1="45" x2="68" y2="38"></line>
+                      <line class="iso-glyph-soft" x1="54" y1="59" x2="68" y2="52"></line>
+                      <text class="iso-title" x="44" y="90" text-anchor="middle">Running App</text>
+                    </g>
+                  </g>
+
+                  <!-- Stage 1: Parallel Analysis (2:1 isometric mid-left station) -->
+                  <g class="arch-stage" data-stage="1" data-arch-node="1" data-arch-step="1" role="button" tabindex="0" aria-label="Stage 2: Parallel Analysis">
+                    <rect class="iso-hit" x="210" y="102" width="152" height="274" rx="16"></rect>
+                    <text class="iso-tag" x="286" y="120" text-anchor="middle">02 &middot; ANALYSIS</text>
+
+                    <!-- Static Checks: rounded stacked code sheets + translucent magnifier -->
+                    <g transform="translate(236,154)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="50" cy="59" rx="44" ry="19"></ellipse>
+                      <path class="iso-right" d="M50,24 Q55,24 59,26 L87,40 Q93,43 87,46 L55,62 Q50,64 45,62 L13,46 Q7,43 13,40 L41,26 Q45,24 50,24 Z"></path>
+                      <path class="iso-left" d="M50,14 Q55,14 59,16 L87,30 Q93,33 87,36 L55,52 Q50,54 45,52 L13,36 Q7,33 13,30 L41,16 Q45,14 50,14 Z"></path>
+                      <path class="iso-accent-face" d="M50,4 Q55,4 59,6 L87,20 Q93,23 87,26 L55,42 Q50,44 45,42 L13,26 Q7,23 13,20 L41,6 Q45,4 50,4 Z"></path>
+                      <!-- Code lines tucked cleanly left of magnifier -->
+                      <line class="iso-glyph-soft" x1="27" y1="22" x2="47" y2="12"></line>
+                      <line class="iso-glyph-soft" x1="34" y1="26" x2="54" y2="16"></line>
+                      <line class="iso-glyph-soft" x1="41" y1="30" x2="54" y2="23.5"></line>
+                      <!-- Translucent glass magnifier -->
+                      <line class="iso-glyph-bold" x1="71" y1="32" x2="80" y2="41"></line>
+                      <circle class="iso-lens" cx="64" cy="24" r="9.5"></circle>
+                      <path class="iso-lens-glint" d="M59,21 Q61,18 65,18"></path>
+                      <text class="iso-title" x="50" y="-8" text-anchor="middle">Static Checks</text>
+                      <text class="iso-sub" x="50" y="88" text-anchor="middle">Taint &middot; Secrets &middot; CVE</text>
+                    </g>
+
+                    <!-- Dynamic Checks: 3D tilted radar dish with sweep wedge & blip dots -->
+                    <g transform="translate(236,264)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="50" cy="49" rx="45" ry="22"></ellipse>
+                      <path class="iso-right" d="M6,36 A44,22 0 0,0 94,36 L94,42 A44,22 0 0,1 6,42 Z"></path>
+                      <ellipse class="iso-top" cx="50" cy="36" rx="44" ry="22"></ellipse>
+                      <ellipse class="iso-left" cx="50" cy="36" rx="30" ry="15"></ellipse>
+                      <ellipse class="iso-accent-face" cx="50" cy="36" rx="16" ry="8"></ellipse>
+                      <!-- Soft radar sweep wedge -->
+                      <path class="iso-radar-wedge" d="M50,36 L82,22 A42,21 0 0,1 90,39 Z"></path>
+                      <line class="iso-glyph-bold" x1="50" y1="36" x2="80" y2="23"></line>
+                      <circle class="arch-accent" cx="50" cy="36" r="3.8"></circle>
+                      <circle class="arch-accent" cx="72" cy="34" r="2.2"></circle>
+                      <circle class="iso-dot-sm" cx="30" cy="29" r="2"></circle>
+                      <text class="iso-title" x="50" y="84" text-anchor="middle">Dynamic Checks</text>
+                      <text class="iso-sub" x="50" y="100" text-anchor="middle">Recon &middot; Config &middot; Canary</text>
+                    </g>
+                  </g>
+
+                  <!-- Stage 2: Active Verification (2:1 isometric center station) -->
+                  <g class="arch-stage" data-stage="2" data-arch-node="2" data-arch-step="2" role="button" tabindex="0" aria-label="Stage 3: Verification">
+                    <rect class="iso-hit" x="406" y="60" width="144" height="260" rx="16"></rect>
+                    <text class="iso-tag" x="478" y="76" text-anchor="middle">03 &middot; VERIFICATION</text>
+
+                    <!-- Scope Guard: rounded plinth (3-face) + smooth shield -->
+                    <g transform="translate(432,110)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="46" cy="48" rx="38" ry="17"></ellipse>
+                      <path class="iso-left" d="M14,38 L14,45 Q14,49 18,51 L43,62 Q46,63 46,63 L46,53 Z"></path>
+                      <path class="iso-right" d="M78,38 L78,45 Q78,49 74,51 L49,62 Q46,63 46,63 L46,53 Z"></path>
+                      <path class="iso-top" d="M46,21 Q51,21 55,23 L74,32 Q80,35 74,39 L51,50 Q46,52 41,50 L18,39 Q12,35 18,32 L37,23 Q41,21 46,21 Z"></path>
+                      <path class="iso-accent-face" d="M46,5 C53,8 60,11 63,12 Q65,13 64,17 L61,28 C58,36 52,42 46,45 C40,42 34,36 31,28 L28,17 Q27,13 29,12 C32,11 39,8 46,5 Z"></path>
+                      <path class="iso-glyph-bold" d="M39,25 L44,30 L54,19"></path>
+                      <text class="iso-title" x="46" y="-4" text-anchor="middle">Scope Guard</text>
+                    </g>
+
+                    <!-- Live Validators: rounded 3-face engine core + centered bolt -->
+                    <g transform="translate(428,196)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="50" cy="60" rx="46" ry="21"></ellipse>
+                      <path class="iso-left" d="M8,32 L8,48 Q8,54 14,57 L45,72 Q50,74 50,74 L50,51 Z"></path>
+                      <path class="iso-right" d="M92,32 L92,48 Q92,54 86,57 L55,72 Q50,74 50,74 L50,51 Z"></path>
+                      <path class="iso-accent-face" d="M50,7 Q55,7 60,10 L88,24 Q95,28 88,32 L56,48 Q50,51 44,48 L12,32 Q5,28 12,24 L40,10 Q45,7 50,7 Z"></path>
+                      <path class="iso-glyph-bold" d="M52,18 L43,29 L50,29 L48,39 L57,28 L50,28 Z"></path>
+                      <text class="iso-title" x="50" y="96" text-anchor="middle">Live Validators</text>
+                      <text class="iso-sub" x="50" y="112" text-anchor="middle">sqlmap &middot; dalfox &middot; nuclei</text>
+                    </g>
+                  </g>
+
+                  <!-- Stage 3: Report & Gate (2:1 isometric top-right station) -->
+                  <g class="arch-stage" data-stage="3" data-arch-node="3" data-arch-step="3" role="button" tabindex="0" aria-label="Stage 4: Report and Gate">
+                    <rect class="iso-hit" x="572" y="14" width="192" height="232" rx="16"></rect>
+                    <text class="iso-tag" x="646" y="24" text-anchor="middle">04 &middot; REPORT &amp; GATE</text>
+
+                    <!-- Redact & Filter: seamless smooth curved funnel with side shading -->
+                    <g transform="translate(578,84)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="32" cy="59" rx="22" ry="9"></ellipse>
+                      <path class="iso-left" d="M4,16 C12,27 22,33 23,41 L23,51 Q23,57 32,57 Q41,57 41,51 L41,41 C42,33 52,27 60,16 Z"></path>
+                      <path class="iso-right-shade" d="M32,26 L32,57 Q41,57 41,51 L41,41 C42,33 52,27 60,16 Z"></path>
+                      <ellipse class="iso-accent-face" cx="32" cy="16" rx="28" ry="11.5"></ellipse>
+                      <ellipse class="iso-top" cx="32" cy="16" rx="17" ry="6.5"></ellipse>
+                      <text class="iso-sub" x="32" y="84" text-anchor="middle">Redact &amp; Filter</text>
+                    </g>
+
+                    <!-- scan report: tilted document sheet with realistic right-corner fold -->
+                    <g transform="translate(674,48)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="36" cy="48" rx="30" ry="13"></ellipse>
+                      <path class="iso-left" d="M8,26 L8,31 Q8,34 12,36 L33,47 Q36,48 36,48 L36,40 Z"></path>
+                      <path class="iso-right" d="M64,26 L64,31 Q64,34 60,36 L39,47 Q36,48 36,48 L36,40 Z"></path>
+                      <path class="iso-top" d="M36,10 Q40,10 43,12 L58,19 L62,27 Q63,29 59,31 L40,40 Q36,42 32,40 L10,29 Q5,26 10,23 L29,12 Q32,10 36,10 Z"></path>
+                      <!-- Realistic folded flap on the right edge -->
+                      <path class="iso-accent-face" d="M58,19 L50,23 L62,27 Z"></path>
+                      <!-- Clean document lines -->
+                      <line class="iso-glyph" x1="20" y1="25" x2="40" y2="15"></line>
+                      <line class="iso-glyph-soft" x1="26" y1="29" x2="44" y2="20"></line>
+                      <line class="iso-glyph-soft" x1="33" y1="33" x2="47" y2="26"></line>
+                      <text class="iso-title" x="36" y="4" text-anchor="middle">scan report</text>
+                    </g>
+
+                    <!-- audit gate: rounded 2-tone pedestal with crisp checkmark -->
+                    <g transform="translate(674,142)">
+                      <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="36" cy="48" rx="32" ry="15"></ellipse>
+                      <path class="iso-left" d="M6,32 A30,15 0 0,0 36,47 L36,56 A30,15 0 0,1 6,41 Z"></path>
+                      <path class="iso-right" d="M66,32 A30,15 0 0,1 36,47 L36,56 A30,15 0 0,0 66,41 Z"></path>
+                      <ellipse class="iso-accent-face" cx="36" cy="32" rx="30" ry="15"></ellipse>
+                      <ellipse class="iso-top" cx="36" cy="32" rx="22" ry="10.5"></ellipse>
+                      <path class="iso-glyph-bold" d="M27,32 L34,37 L46,26"></path>
+                      <text class="iso-title" x="36" y="78" text-anchor="middle">audit &amp; gate</text>
+                    </g>
+                  </g>
+                </svg>
+              </div>
+
+              <!-- Right: Clean single detail column (no navigator list, no nested boxes) -->
+              <aside class="arch-panel" aria-live="polite">
+                <div class="arch-detail" data-arch-detail="0">
+                  <div class="arch-detail-kicker"><i class="arch-tab-dot"></i>01 &middot; Inputs</div>
+                  <h3>Local code &amp; authorized target</h3>
+                  <p>Start with a local repository, a running staging URL, or both. Source code is read directly on your machine and never uploaded.</p>
+                  <div class="arch-detail-kv">
+                    <div><span>Source code</span><b>Local repository via Opengrep</b></div>
+                    <div><span>Target URL</span><b>Checked against scope allowlist</b></div>
+                    <div><span>Auth</span><b>Optional headers or auth.yaml</b></div>
+                  </div>
+                </div>
+
+                <div class="arch-detail" data-arch-detail="1" hidden>
+                  <div class="arch-detail-kicker"><i class="arch-tab-dot"></i>02 &middot; Parallel Analysis</div>
+                  <h3>Static &amp; dynamic tracks run together</h3>
+                  <p>Non-exploit findings (secrets, auth guards, misconfigs, CVEs, headers/TLS/CORS) bypass active probing and go straight to the report.</p>
+                  <div class="arch-detail-kv">
+                    <div><span>Static track</span><b>Opengrep taint, secrets, auth, CVE</b></div>
+                    <div><span>Dynamic track</span><b>Recon routes, passive config, canary</b></div>
+                    <div><span>Direct path</span><b>Skips noisy probing for static items</b></div>
+                  </div>
+                </div>
+
+                <div class="arch-detail" data-arch-detail="2" hidden>
+                  <div class="arch-detail-kicker"><i class="arch-tab-dot"></i>03 &middot; Verification</div>
+                  <h3>Only proven issues are confirmed</h3>
+                  <p>Every active request passes Scope Guard before a validator runs. Unreproducible suspects are filtered out or sent to manual review.</p>
+                  <div class="arch-detail-kv">
+                    <div><span>Gatekeeper</span><b>Scope Guard on every request</b></div>
+                    <div><span>Validators</span><b>sqlmap, dalfox, nuclei, playwright</b></div>
+                    <div><span>Outcome</span><b>Verified proof or filtered out</b></div>
+                  </div>
+                </div>
+
+                <div class="arch-detail" data-arch-detail="3" hidden>
+                  <div class="arch-detail-kicker"><i class="arch-tab-dot"></i>04 &middot; Report &amp; Gate</div>
+                  <h3>Redacted reports &amp; CI decisions</h3>
+                  <p>Findings are deduplicated, filtered against baselines, and scrubbed of secrets before generating offline HTML, PDF, JSON, or SARIF.</p>
+                  <div class="arch-detail-kv">
+                    <div><span>audit mode</span><b>PASS / WARN / BLOCK + SARIF 2.1.0</b></div>
+                    <div><span>scan mode</span><b>Interactive HTML, PDF &amp; JSON</b></div>
+                    <div><span>full mode</span><b>Both reports + full-summary.json</b></div>
+                  </div>
+                </div>
+
+                <p class="arch-hint">Scroll or click any icon on the map to explore each stage.</p>
+              </aside>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="section-bg" aria-hidden="true">
+        <svg class="bg-contours" viewBox="0 0 1440 680" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path class="hi" d="M1520,56 C1335,28 1175,140 1165,315 C1155,490 1305,625 1520,645" />
+          <path d="M1520,82 C1352,62 1202,168 1188,328 C1174,488 1320,610 1520,630" />
+          <path class="hi" d="M1520,110 C1328,88 1244,218 1212,342 C1180,466 1336,594 1520,614" />
+          <path class="soft" d="M1520,138 C1388,128 1258,228 1236,356 C1214,484 1352,578 1520,598" />
+          <path d="M1520,164 C1406,158 1284,256 1260,370 C1236,484 1368,562 1520,584" />
+        </svg>
+        <svg class="vortex-svg vortex-bench" data-vortex="benchmarks" viewBox="0 0 560 560" aria-hidden="true"></svg>
+      </div>
+      <div class="container">
+        <div class="bench-head">
+          <h2>Tested on real apps</h2>
+          <p class="bench-lead">Measured end-to-end in <code>full</code> mode (<code>audit</code> + active <code>scan</code>) with <code>openai:gpt-4o</code>, capturing real API token usage and reproducible live proofs.</p>
+        </div>
+        <div class="bench-list">
+          <div class="bench-row">
+            <div class="bench-title">Express Lab <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">5 confirmed &middot; $0.063 / scan</div>
+            <div class="bench-desc">Verified SQLi, XSS, Code Injection, SSTI, and OS Command Injection live across 15.6k tokens with 4 posture findings and zero false positives.</div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-title">DVNA (Node.js) <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">3 confirmed &middot; $0.044 / scan</div>
+            <div class="bench-desc">Authenticated scan confirming SQLi, XSS, and Code Injection across 11.0k tokens (plus OS Command Injection verified in $0.00 deterministic mode) with 9 posture findings.</div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-title">OWASP PyGoat <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">3 confirmed &middot; $0.032 / scan</div>
+            <div class="bench-desc">Authenticated Django form scan confirming two Code Injection sinks and OS Command Injection across 7.9k tokens with 30 posture findings and zero duplicates.</div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-title">OWASP Juice Shop <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">1 live SQLi &middot; 38 audit &middot; $0.122 / scan</div>
+            <div class="bench-desc">Confirmed SQL Injection on product search plus 38 posture and auth-guard findings across 15 deduplicated targets (31.5k tokens) with zero false positives.</div>
+          </div>
+        </div>
+        <p class="bench-foot">All 4 apps combined: <strong>12 live-confirmed flaws</strong>, <strong>81 audit findings</strong>, <strong>zero false positives</strong>, and <strong>zero duplicates</strong> &mdash; <strong>$0.26 total</strong> on <code>gpt-4o</code> (~$0.065/app), ~$0.016 on <code>gpt-4o-mini</code>, or <strong>$0.00</strong> with <code>--deterministic</code>.</p>
+      </div>
+    </section>
+
+    <section class="section" id="demo">
+      <div class="section-bg" aria-hidden="true">
+        <svg class="bg-contours" viewBox="0 0 1440 960" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <path class="hi" d="M-80,310 C105,270 285,390 278,595 C271,800 128,925 -80,948" />
+          <path class="soft" d="M-80,338 C94,306 262,422 256,612 C250,802 118,912 -80,934" />
+          <path class="hi" d="M-80,368 C118,334 226,472 234,630 C242,788 106,898 -80,920" />
+          <path d="M-80,398 C74,376 214,486 212,648 C210,810 94,884 -80,906" />
+          <path class="soft" d="M-80,426 C64,408 190,516 190,664 C190,812 82,870 -80,892" />
+        </svg>
+      </div>
+      <div class="container">
+        <div class="section-kicker">Interactive Preview</div>
+        <h2>Live Demo Report</h2>
+        <p class="section-lead">Try filtering, searching, switching Executive / Developer / Full Audit views, and copying payloads right inside these sanitized self-contained HTML reports — no Docker required.</p>
+        <div class="demo-bar">
+          <button type="button" class="demo-tab active" data-demo-src="demo/scan-report.html" aria-pressed="true">Scan Report (A05 Injection)</button>
+          <button type="button" class="demo-tab" data-demo-src="demo/predeploy-report.html" aria-pressed="false">Security Audit Report</button>
+          <div class="demo-links">
+            <a href="demo/scan-report.html" target="_blank" rel="noopener">Open scan-report.html &#8599;</a>
+            <a href="demo/predeploy-report.html" target="_blank" rel="noopener">Open audit report &#8599;</a>
+          </div>
+        </div>
+        <iframe class="demo-frame" id="demo-frame" title="Live Demo Report" src="demo/scan-report.html" loading="lazy"></iframe>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

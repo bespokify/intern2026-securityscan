@@ -196,9 +196,20 @@ class UnifiedFinding(StrictModel):
 
 
 def _safe_redact_url(target: str) -> str:
-    if "://" not in target:
-        return redact_text(target, max_chars=max(len(target), 500))
     stripped = target.strip()
+    if "://" not in stripped:
+        has_rel_query = (
+            stripped.startswith("/")
+            and "?" in stripped
+            and not any(ch.isspace() for ch in stripped)
+        )
+        if has_rel_query:
+            try:
+                redacted = redact_url(f"http://placeholder.invalid{stripped}")
+                return redacted.removeprefix("http://placeholder.invalid")
+            except ValueError:
+                pass
+        return redact_text(target, max_chars=max(len(target), 500))
     if stripped.startswith(("http://", "https://")) and not any(ch.isspace() for ch in stripped):
         try:
             return redact_url(stripped)

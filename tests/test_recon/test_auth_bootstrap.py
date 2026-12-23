@@ -339,3 +339,225 @@ def test_important_6_predeploy_canary_auto_relogins_once_on_auth_failure(tmp_pat
     assert canary_calls == ["Bearer tok-1", "Bearer tok-2"]
     assert report.operational_errors == []
     assert report.exit_code == 0
+
+
+def test_bootstrap_credential_login_auto_extracts_nested_jwt_and_email_field() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    seen_payloads: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/user/login" and request.method == "POST":
+            seen_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"authentication": {"token": "jwt.abc.xyz"}})
+        return httpx.Response(404)
+
+    res = asyncio.run(
+        bootstrap_credential_login(
+            target_url="https://app.test",
+            login_url="/rest/user/login",
+            username="user@app.test",
+            password="MySecretPassword123!",
+            authorized_scope=["https://app.test"],
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert seen_payloads == [{"email": "user@app.test", "password": "MySecretPassword123!"}]
+    assert res.headers == {"Authorization": "Bearer jwt.abc.xyz"}
+
+
+def test_bootstrap_credential_login_auto_falls_back_to_html_form_with_csrf() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    seen_form_body = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal seen_form_body
+        if request.url.path == "/login" and request.method == "POST":
+            ctype = request.headers.get("content-type", "")
+            if "application/json" in ctype:
+                return httpx.Response(415, text="Unsupported Media Type")
+            seen_form_body = request.content.decode("utf-8")
+            return httpx.Response(302, headers={"Set-Cookie": "sessionid=sess_ok; Path=/"})
+        if request.url.path == "/login" and request.method == "GET":
+            return httpx.Response(
+                200,
+                text=(
+                    '<form><input type="hidden" name="csrfmiddlewaretoken" '
+                    'value="csrf123"></form>'
+                ),
+            )
+        return httpx.Response(404)
+
+    res = asyncio.run(
+        bootstrap_credential_login(
+            target_url="https://app.test",
+            login_url="/login",
+            username="alice",
+            password="FormPassword99!",
+            authorized_scope=["https://app.test"],
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert "username=alice" in seen_form_body
+    assert "csrfmiddlewaretoken=csrf123" in seen_form_body
+    assert res.headers["Cookie"] == "sessionid=sess_ok"
+
+
+def test_bootstrap_credential_login_json_cookie_only_session_succeeds() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/login" and request.method == "POST":
+            return httpx.Response(
+                200,
+                json={"ok": True},
+                headers={"Set-Cookie": "connect.sid=sid123; Path=/"},
+            )
+        return httpx.Response(404)
+
+    res = asyncio.run(
+        bootstrap_credential_login(
+            target_url="https://app.test",
+            login_url="/api/login",
+            username="alice",
+            password="CookiePassword99!",
+            authorized_scope=["https://app.test"],
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert res.headers == {"Cookie": "connect.sid=sid123"}
+
+
+def test_bootstrap_credential_login_blocks_out_of_scope_and_never_leaks_password() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    hit = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal hit
+        hit = True
+        return httpx.Response(401, text="Unauthorized")
+
+    secret_pw = "SuperSecretLoginPw999!"
+    with pytest.raises(AuthBootstrapError) as exc_scope:
+        asyncio.run(
+            bootstrap_credential_login(
+                target_url="https://app.test",
+                login_url="https://evil.test/login",
+                username="alice",
+                password=secret_pw,
+                authorized_scope=["https://app.test"],
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    assert hit is False
+    assert secret_pw not in str(exc_scope.value)
+
+    with pytest.raises(AuthBootstrapError) as exc_401:
+        asyncio.run(
+            bootstrap_credential_login(
+                target_url="https://app.test",
+                login_url="/rest/user/login",
+                username="alice@app.test",
+                password=secret_pw,
+                authorized_scope=["https://app.test"],
+                transport=httpx.MockTransport(handler),
+            )
+        )
+    assert hit is True
+    assert "401" in str(exc_401.value)
+    assert secret_pw not in str(exc_401.value)
+
+
+
+def test_bootstrap_credential_login_auto_falls_back_on_csrf_403() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.headers.get("content-type", "")))
+        if request.method == "POST" and "json" in request.headers.get("content-type", ""):
+            return httpx.Response(403, text="CSRF verification failed")
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                text='<form><input type="hidden" name="csrfmiddlewaretoken" value="csrf1"></form>',
+                headers={"Set-Cookie": "csrftoken=csrf1; Path=/"},
+            )
+        return httpx.Response(
+            302,
+            headers={"Location": "/", "Set-Cookie": "sessionid=sess_ok; Path=/"},
+        )
+
+    res = asyncio.run(
+        bootstrap_credential_login(
+            target_url="https://app.test",
+            login_url="/login/",
+            username="admin",
+            password="SecretPassword99!",
+            authorized_scope=["https://app.test"],
+            mode="auto",
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert "sessionid=sess_ok" in res.headers.get("Cookie", "")
+    assert any(method == "GET" for method, _ in calls)
+
+
+def test_html_form_login_rejects_200_response_with_no_new_session_cookie() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                text='<form><input type="hidden" name="csrfmiddlewaretoken" value="csrf1"></form>',
+                headers={"Set-Cookie": "csrftoken=csrf1; Path=/"},
+            )
+        return httpx.Response(200, text="<p>Invalid username or password</p>")
+
+    with pytest.raises(AuthBootstrapError, match="no new session cookie"):
+        asyncio.run(
+            bootstrap_credential_login(
+                target_url="https://app.test",
+                login_url="/login/",
+                username="wrong",
+                password="WrongPassword99!",
+                authorized_scope=["https://app.test"],
+                mode="html_form",
+                transport=httpx.MockTransport(handler),
+            )
+        )
+
+
+def test_html_form_login_rejects_200_when_only_csrf_cookie_rotates() -> None:
+    from websecuritycheck.recon.auth_bootstrap import bootstrap_credential_login
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                text='<form><input type="hidden" name="csrfmiddlewaretoken" value="csrf1"></form>',
+                headers={"Set-Cookie": "csrftoken=csrf1; Path=/"},
+            )
+        # Failed login rotates csrftoken only without setting any session cookie.
+        return httpx.Response(
+            200,
+            text="<p>Invalid credentials</p>",
+            headers={"Set-Cookie": "csrftoken=csrf2_rotated; Path=/"},
+        )
+
+    with pytest.raises(AuthBootstrapError, match="no new session cookie"):
+        asyncio.run(
+            bootstrap_credential_login(
+                target_url="https://app.test",
+                login_url="/login/",
+                username="wrong",
+                password="WrongPassword99!",
+                authorized_scope=["https://app.test"],
+                mode="html_form",
+                transport=httpx.MockTransport(handler),
+            )
+        )

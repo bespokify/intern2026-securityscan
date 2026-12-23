@@ -684,9 +684,10 @@ class ValidationPlanExecutor:
             case, cap_args, default_max=6, min_case_req=1, min_arg_req=1, max_allowed=10
         )
         assert clamped_safe_max is not None
+        safe_method = ctx.method if ctx.method in {"GET", "POST", "PUT", "PATCH"} else "GET"
         safe_in = SafeHttpVerifyCapabilityInput(
             target_url=ctx.target_url,
-            method="POST" if ctx.method == "POST" else "GET",
+            method=safe_method,  # type: ignore[arg-type]
             parameter_name=ctx.param_name,
             parameter_location=ctx.param_location or InputLocation.QUERY,
             verify_mode=SafeHttpVerifyMode(str(cap_args["verify_mode"])),

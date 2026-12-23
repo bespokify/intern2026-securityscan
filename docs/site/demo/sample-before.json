@@ -1,0 +1,116 @@
+{
+  "schema_version": "2.0.0",
+  "generated_at": "2026-12-22T07:49:49.529884Z",
+  "target_url": "https://demo-app.example.local",
+  "mode": "HYBRID",
+  "findings": [
+    {
+      "finding_id": "UF-a1b2c3d4e501",
+      "source_layers": [
+        "M3_CONFIRMED",
+        "M2_SAST"
+      ],
+      "owasp_category": "OWASP A05:2025 Injection",
+      "cwe_id": "CWE-89",
+      "severity": "CRITICAL",
+      "confidence": "CONFIRMED",
+      "title": "SQL Injection on /api/v1/products",
+      "location": "GET /api/v1/products",
+      "evidence_excerpt": "UNION SQLi verified on parameter q (SQLite)",
+      "remediation": "Use parameterized queries (prepared statements) instead of string interpolation.",
+      "rule_id": "SQL_INJECTION",
+      "category": "SQL_INJECTION",
+      "file_path": null,
+      "line": null,
+      "endpoint": "GET /api/v1/products",
+      "parameter": "q",
+      "route_group_prefix": null,
+      "is_deploy_blocker": true
+    },
+    {
+      "finding_id": "UF-a1b2c3d4e502",
+      "source_layers": [
+        "SECRETS"
+      ],
+      "owasp_category": "OWASP A02:2025 Security Misconfiguration / Secrets",
+      "cwe_id": "CWE-798",
+      "severity": "CRITICAL",
+      "confidence": "HIGH",
+      "title": "Hardcoded API Token in source config",
+      "location": "src/config/env.js:11",
+      "evidence_excerpt": "preview=sk_live_****9a2f (entropy=4.31)",
+      "remediation": "Remove hardcoded credential, rotate it immediately, and load from a secret manager.",
+      "rule_id": "SECRET:generic",
+      "category": "SECRETS",
+      "file_path": "src/config/env.js",
+      "line": 11,
+      "endpoint": null,
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": true
+    },
+    {
+      "finding_id": "UF-a1b2c3d4e503",
+      "source_layers": [
+        "MISCONFIG_DYNAMIC"
+      ],
+      "owasp_category": "OWASP A02:2025 Security Misconfiguration",
+      "cwe_id": "CWE-693",
+      "severity": "MEDIUM",
+      "confidence": "MEDIUM",
+      "title": "Missing Content-Security-Policy header",
+      "location": "GET /",
+      "evidence_excerpt": "Response from / omits Content-Security-Policy header.",
+      "remediation": "Add a strict Content-Security-Policy header limiting script-src and default-src.",
+      "rule_id": "MISSING_CSP",
+      "category": "MISSING_CSP",
+      "file_path": null,
+      "line": null,
+      "endpoint": "GET /",
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": false
+    },
+    {
+      "finding_id": "UF-a1b2c3d4e505",
+      "source_layers": [
+        "AUTH_STATIC"
+      ],
+      "owasp_category": "OWASP A01:2025 Broken Access Control",
+      "cwe_id": "CWE-306",
+      "severity": "LOW",
+      "confidence": "LOW",
+      "title": "Missing Auth Middleware on 2 routes under /api/v1/reports",
+      "location": "/api/v1/reports/* (src/routes/reports.js)",
+      "evidence_excerpt": "Grouped static routes without auth middleware: GET /api/v1/reports/daily, GET /api/v1/reports/export",
+      "remediation": "Attach authentication middleware or confirm endpoints are intentionally public.",
+      "rule_id": "AUTH_GUARD_MISSING",
+      "category": "MISSING_AUTH_GUARD",
+      "file_path": "src/routes/reports.js",
+      "line": 7,
+      "endpoint": null,
+      "parameter": null,
+      "route_group_prefix": null,
+      "is_deploy_blocker": false
+    }
+  ],
+  "confirmed_vulnerabilities": [],
+  "potential_findings": [],
+  "config_findings": [],
+  "secret_findings": [],
+  "auth_guard_anomalies": [],
+  "misconfig_findings": [],
+  "gate_policy": {
+    "fail_on_confirmed": true,
+    "fail_on_confirmed_severities": [
+      "CRITICAL",
+      "HIGH"
+    ],
+    "fail_on_real_secrets": true,
+    "fail_on_blocker_misconfig": true
+  },
+  "operational_errors": [],
+  "requests_budget_used": 0,
+  "suppressed_count": 3,
+  "baseline_filtered_count": 1
+}

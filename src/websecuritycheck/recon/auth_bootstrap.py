@@ -30,6 +30,17 @@ DEFAULT_CSRF_FIELD_NAMES: tuple[str, ...] = (
     "authenticity_token",
 )
 
+COMMON_TOKEN_PATHS: tuple[str, ...] = (
+    "token",
+    "access_token",
+    "accessToken",
+    "jwt",
+    "authentication.token",
+    "data.token",
+    "data.access_token",
+    "user.token",
+)
+
 
 class AuthBootstrapError(RuntimeError):
     """Raised when automated auth bootstrap or pre-scan auth health check fails."""
@@ -390,15 +401,35 @@ class AuthSessionManager:
                 raise AuthBootstrapError(
                     f"JSON API login returned non-JSON response at {redact_url(login_url)}"
                 ) from exc
-            token = _extract_json_path(body, self._config.token_path)
-            if not token:
+
+            cookie_pairs = [
+                f"{c.name}={c.value}" for c in client.cookies.jar if c.value is not None
+            ]
+            result_headers: dict[str, str] = {}
+            if cookie_pairs:
+                _, cookie_val = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
+                result_headers["Cookie"] = cookie_val
+
+            token: str | None = None
+            if self._config.token_path == "auto":
+                for candidate_path in COMMON_TOKEN_PATHS:
+                    token = _extract_json_path(body, candidate_path)
+                    if token:
+                        break
+            else:
+                token = _extract_json_path(body, self._config.token_path)
+
+            if token:
+                name, value = _validate_header_pair(
+                    self._config.header_name, f"{self._config.header_prefix}{token}"
+                )
+                result_headers[name] = value
+
+            if not result_headers:
                 raise AuthBootstrapError(
                     f"Token path {self._config.token_path!r} not found in login response"
                 )
-            name, value = _validate_header_pair(
-                self._config.header_name, f"{self._config.header_prefix}{token}"
-            )
-            return {name: value}
+            return result_headers
 
     async def _login_html_form(self) -> dict[str, str]:
         assert self._config.login_url is not None
@@ -432,9 +463,11 @@ class AuthSessionManager:
                 elif csrf_name in cookie_map:
                     form_data[csrf_name] = cookie_map[csrf_name]
 
+            pre_post_cookies = dict(cookie_map)
             try:
                 async with client.stream("POST", login_url, data=form_data) as post_resp:
                     post_status = post_resp.status_code
+                    post_set_cookies = post_resp.headers.get_list("set-cookie")
                     await _read_bounded_bytes(post_resp, MAX_AUTH_RESPONSE_BYTES)
             except httpx.HTTPError as exc:
                 raise AuthBootstrapError(
@@ -445,6 +478,25 @@ class AuthSessionManager:
                 raise AuthBootstrapError(
                     f"HTML form login rejected with HTTP {post_status} "
                     f"at {redact_url(login_url)}"
+                )
+
+            csrf_cookie_names = {
+                name.casefold()
+                for name in (*self._config.csrf_field_names, "csrftoken", "_csrf", "xsrf-token")
+            }
+            post_cookies = {c.name: c.value for c in client.cookies.jar if c.value is not None}
+            pre_non_csrf = {
+                k: v for k, v in pre_post_cookies.items() if k.casefold() not in csrf_cookie_names
+            }
+            post_non_csrf = {
+                k: v for k, v in post_cookies.items() if k.casefold() not in csrf_cookie_names
+            }
+            if post_status == 200 and (
+                not post_set_cookies or post_non_csrf == pre_non_csrf
+            ):
+                raise AuthBootstrapError(
+                    f"HTML form login at {redact_url(login_url)} returned HTTP 200 with "
+                    "no new session cookie (check credentials)"
                 )
 
             cookie_pairs = [
@@ -576,11 +628,93 @@ class AuthSessionManager:
             return False
 
 
+async def bootstrap_credential_login(
+    *,
+    target_url: str,
+    login_url: str,
+    username: str,
+    password: str,
+    authorized_scope: Sequence[str],
+    mode: Literal["auto", "json_api", "html_form"] = "auto",
+    user_field: str | None = None,
+    pass_field: str = "password",
+    token_path: str | None = None,
+    header_name: str = "Authorization",
+    header_prefix: str = "Bearer ",
+    timeout_seconds: float = 15.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> AuthBootstrapResult:
+    """Authenticate with username/password against an in-scope login endpoint.
+
+    In ``mode="auto"``, tries JSON API login first (auto-detecting common token
+    paths or session cookies) and falls back to HTML form login with CSRF
+    extraction unless the error was a scope violation or explicit HTTP 401
+    credential rejection (HTTP 403 CSRF rejections fall back to HTML form).
+    """
+    effective_user_field = (
+        user_field.strip()
+        if (user_field and user_field.strip())
+        else ("email" if "@" in username else "username")
+    )
+    effective_pass_field = pass_field.strip() or "password"
+
+    async def _run_json() -> AuthBootstrapResult:
+        cfg = AuthBootstrapConfig(
+            mode="json_api",
+            login_url=login_url,
+            payload={effective_user_field: username, effective_pass_field: password},
+            token_path=(token_path.strip() if (token_path and token_path.strip()) else "auto"),
+            header_name=header_name,
+            header_prefix=header_prefix,
+            timeout_seconds=timeout_seconds,
+        )
+        mgr = AuthSessionManager(
+            cfg,
+            target_url=target_url,
+            authorized_scope=authorized_scope,
+            transport=transport,
+        )
+        return await mgr.bootstrap()
+
+    async def _run_form() -> AuthBootstrapResult:
+        cfg = AuthBootstrapConfig(
+            mode="html_form",
+            login_url=login_url,
+            form_fields={effective_user_field: username, effective_pass_field: password},
+            timeout_seconds=timeout_seconds,
+        )
+        mgr = AuthSessionManager(
+            cfg,
+            target_url=target_url,
+            authorized_scope=authorized_scope,
+            transport=transport,
+        )
+        return await mgr.bootstrap()
+
+    if mode == "json_api":
+        return await _run_json()
+    if mode == "html_form":
+        return await _run_form()
+
+    try:
+        return await _run_json()
+    except AuthBootstrapError as exc:
+        msg = str(exc)
+        if any(
+            marker in msg
+            for marker in ("outside authorized_scope", "excluded_scope", "HTTP 401")
+        ):
+            raise
+        return await _run_form()
+
+
 __all__ = [
+    "COMMON_TOKEN_PATHS",
     "DEFAULT_CSRF_FIELD_NAMES",
     "AuthBootstrapConfig",
     "AuthBootstrapError",
     "AuthBootstrapResult",
     "AuthSessionManager",
+    "bootstrap_credential_login",
     "load_auth_config",
 ]

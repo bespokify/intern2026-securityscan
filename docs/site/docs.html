@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CLI Docs — WebSecuritySDK</title>
+  <meta name="description" content="Command reference and quickstart guide for WebSecuritySDK Docker image (doctor, audit, scan, full).">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-in">
+      <a class="brand" href="index.html">
+        <span class="brand-dot" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/></svg></span>
+        <span>WebSecuritySDK</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html#modes">Modes</a>
+        <a href="index.html#architecture">Architecture</a>
+        <a href="index.html#benchmarks">Benchmarks</a>
+        <a href="index.html#demo">Live Demo</a>
+        <a class="active" href="docs.html">Docs</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-cta" href="index.html#quickstart">Download</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-side" aria-label="Documentation navigation">
+      <div class="docs-side-title">Reference</div>
+      <a href="#quickstart">Quickstart</a>
+      <a href="#python-sdk">Python SDK</a>
+      <a href="#doctor">doctor</a>
+      <a href="#audit">audit</a>
+      <a href="#scan">scan</a>
+      <a href="#full">full</a>
+      <a href="#cost">Cost &amp; Models</a>
+      <a href="#safety">Safety &amp; Outputs</a>
+    </aside>
+
+    <article class="docs-main">
+      <header class="docs-hero">
+        <div class="section-kicker">CLI Documentation</div>
+        <h1>Command Reference</h1>
+        <p class="section-lead">Everything you need to pull the container, verify your environment, run fast security audits, execute live A05 injection scans, or run both together in one full pass.</p>
+      </header>
+
+      <section class="docs-sec" id="quickstart">
+        <h2>Quickstart</h2>
+        <p>Pull the latest image from GitHub Container Registry. Mount your repository directory to <code>/work</code> so the scanner can read source code and write reports.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Pull Docker image</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-pull">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-pull">docker pull ghcr.io/bespokify/websec-injection:v0.3.0</pre>
+        </div>
+        <p class="docs-note">On macOS / Windows Docker Desktop, use <code>http://host.docker.internal:&lt;port&gt;</code> to reach an app running on your host machine.</p>
+      </section>
+
+      <section class="docs-sec" id="python-sdk">
+        <h2>Python SDK</h2>
+        <p>Use the typed Python SDK directly for passive configuration checks (<code>headers</code>, <code>cookies</code>, <code>tls</code>, <code>cors</code>) with explicit scope authorization.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Install SDK</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-pip">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-pip">pip install -e ".[dev]"
+pip install -e ".[openai,browser]"  # optional integrations</pre>
+        </div>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Passive checks &amp; active A05 injection scanner</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-sdk">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-sdk">from websecuritycheck import InjectionScanner, SecurityChecker
+
+# 1. Passive security posture checks
+checker = SecurityChecker(model="openai:gpt-4o", scope=["https://myapp.com"])
+result = checker.check_headers(target="https://myapp.com")
+
+# 2. Active white-box A05 injection scan (set deterministic=True for $0.00 / no API key)
+scanner = InjectionScanner(model="openai:gpt-4o", scope=["http://localhost:4101"])
+report = scanner.scan(target="http://localhost:4101", source="./app")
+print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)</pre>
+        </div>
+        <p class="docs-note"><code>scope</code> is required and must include the URL scheme (<code>http://</code> or <code>https://</code>) — requests outside the authorized scope are blocked before execution.</p>
+      </section>
+
+      <section class="docs-sec" id="doctor">
+        <h2><code>doctor</code> &mdash; Environment check</h2>
+        <p>Checks Python runtime, installed packages, external security binaries (<code>opengrep</code>, <code>sqlmap</code>, <code>dalfox</code>, <code>nuclei</code>), and headless Playwright Chromium for PDF export.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Run preflight check</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-doctor">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-doctor">docker run --rm ghcr.io/bespokify/websec-injection:v0.3.0 doctor --strict</pre>
+        </div>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead><tr><th>Flag</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>--json</code></td><td>Emit machine-readable JSON output for automation.</td></tr>
+              <tr><td><code>--strict</code></td><td>Exit non-zero if any check (including optional LLM dependencies) is not OK.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-sec" id="scan">
+        <h2><code>scan</code> &mdash; Active A05 injection scan</h2>
+        <p>Runs white-box source analysis and active verification against a running target. Only findings with reproducible proof inside your authorized scope are marked confirmed.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Active injection scan example</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-scan">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-scan">docker run --rm \
+  --add-host=host.docker.internal:host-gateway \
+  -v /path/to/your/repo:/src:ro \
+  -v "$(pwd)/out":/out \
+  -e OPENAI_API_KEY \
+  ghcr.io/bespokify/websec-injection:v0.3.0 scan \
+  --target http://host.docker.internal:4101 \
+  --source /src \
+  --scope http://host.docker.internal:4101 \
+  --categories sqli,xss,code,ssti,crlf,nosql,cmdi \
+  --report /out/scan-report.html \
+  --json /out/scan-report.json</pre>
+        </div>
+        <p class="docs-note">Add <code>--deterministic</code> to run the full M1&rarr;M2&rarr;M3 pipeline with <strong>$0.00 / 0 LLM tokens</strong> (no API key required). Pass <code>--model openai:gpt-4o-mini</code> for ~16&times; lower LLM cost than <code>gpt-4o</code>.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead><tr><th>Flag</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>--target</code></td><td>Yes</td><td>Base URL of the running app.</td></tr>
+              <tr><td><code>--source</code></td><td>Yes</td><td>Path to local source repository (mounted <code>:ro</code>, read by Opengrep).</td></tr>
+              <tr><td><code>--categories</code></td><td>No</td><td>Comma list: <code>sqli,xss,code,ssti,crlf,nosql,cmdi</code> (default: all 7).</td></tr>
+              <tr><td><code>--header</code></td><td>No</td><td>Repeatable auth header (<code>'Name: value'</code>).</td></tr>
+              <tr><td><code>--scope</code></td><td>No</td><td>Authorized scope URL with scheme (e.g. <code>http://host.docker.internal:4101</code>); repeatable (default: <code>--target</code>).</td></tr>
+              <tr><td><code>--login-url</code></td><td>No</td><td>In-scope login path or URL for automatic username/password authentication.</td></tr>
+              <tr><td><code>--auth-user</code> / <code>--auth-pass</code></td><td>No</td><td>Credentials for <code>--login-url</code> (prefer <code>-e WEBSEC_AUTH_USER</code> / <code>-e WEBSEC_AUTH_PASS</code>).</td></tr>
+              <tr><td><code>--auth-mode</code></td><td>No</td><td>Login strategy: <code>auto</code> (JSON API then HTML form), <code>json_api</code>, or <code>html_form</code>.</td></tr>
+              <tr><td><code>--auth-user-field</code> / <code>--auth-pass-field</code></td><td>No</td><td>Custom login field names (use <code>--auth-user-field username</code> for Django/HTML forms when username contains <code>@</code>).</td></tr>
+              <tr><td><code>--auth-token-path</code></td><td>No</td><td>Dot-path to token in JSON login response (default: auto-detect common paths).</td></tr>
+              <tr><td><code>--auth-header-name</code> / <code>--auth-header-prefix</code></td><td>No</td><td>Header &amp; prefix for extracted tokens (default: <code>Authorization</code> / <code>Bearer </code>).</td></tr>
+              <tr><td><code>--auth-config</code></td><td>No</td><td>Path to <code>auth.yaml</code> for multi-step or storage-state login flows.</td></tr>
+              <tr><td><code>--deterministic</code></td><td>No</td><td>Skip the LLM planner and run deterministic M1&ndash;M3 templates ($0.00, no API key).</td></tr>
+              <tr><td><code>--approved-by</code></td><td>No</td><td>Name recorded in the scope approval (default: <code>websecuritycheck cli</code>).</td></tr>
+              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (default: <code>openai:gpt-4o</code>).</td></tr>
+              <tr><td><code>--env-file</code></td><td>No</td><td>Dotenv file for API keys (default: <code>.env</code>; empty to skip).</td></tr>
+              <tr><td><code>--report</code></td><td>No</td><td>Output path for self-contained HTML report (+ PDF by default).</td></tr>
+              <tr><td><code>--json</code></td><td>No</td><td>Output path for redacted structured JSON report (includes <code>llm_usage</code>).</td></tr>
+              <tr><td><code>--title</code></td><td>No</td><td>Custom report title.</td></tr>
+              <tr><td><code>--no-pdf</code></td><td>No</td><td>Skip headless Chromium PDF generation when <code>--report</code> is set.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="docs-note">Exit codes: <code>0</code> when findings or manual-review items are recorded, <code>1</code> when none are found, and <code>2</code> if the scan fails with an error.</p>
+      </section>
+
+      <section class="docs-sec" id="audit">
+        <h2><code>audit</code> &mdash; Security posture audit</h2>
+        <p>Checks secrets, auth guards, and static/dynamic misconfigurations cleanly and deterministically, optionally merging Canary A05 triage results. Returns clear exit codes for CI pipelines.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Security audit example</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-audit">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-audit">docker run --rm -v "$(pwd)":/work ghcr.io/bespokify/websec-injection:v0.3.0 \
+  audit --target http://host.docker.internal:4101 \
+  --source /work/app \
+  --with-canary \
+  --output-dir /work/reports/audit</pre>
+        </div>
+        <p class="docs-note"><code>predeploy</code> remains supported as a deprecated alias for backward compatibility (writes <code>predeploy-report.*</code> stems).</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead><tr><th>Flag</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>--target</code></td><td>Yes</td><td>Base URL of the staging or local app.</td></tr>
+              <tr><td><code>--source</code></td><td>No</td><td>Optional path to local source repository.</td></tr>
+              <tr><td><code>--header</code></td><td>No</td><td>Repeatable request/auth header (<code>'Name: value'</code>).</td></tr>
+              <tr><td><code>--scope</code></td><td>No</td><td>Authorized scope URL; repeatable (default: <code>--target</code>).</td></tr>
+              <tr><td><code>--auth-config</code></td><td>No</td><td>Path to <code>auth.yaml</code> for automated login flows.</td></tr>
+              <tr><td><code>--login-url</code> / <code>--auth-*</code></td><td>No</td><td>Automatic credential login flags (same <code>--auth-user</code>, <code>--auth-pass</code>, <code>--auth-mode</code>, <code>--auth-user-field</code>, <code>--auth-token-path</code> options as <code>scan</code>/<code>full</code>).</td></tr>
+              <tr><td><code>--with-canary</code></td><td>No</td><td>Also run recon and Canary A05 triage, merged into one report.</td></tr>
+              <tr><td><code>--baseline</code></td><td>No</td><td>Previous JSON report path to filter out known <code>finding_id</code>s.</td></tr>
+              <tr><td><code>--output-dir</code></td><td>No</td><td>Directory to write <code>audit-report.json</code>, <code>audit-report.sarif.json</code>, and <code>audit-report.html</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="docs-note">Exit codes map directly to CI gates: <code>0</code> for <code>PASS</code> / <code>WARN</code>, <code>2</code> for blocking findings (<code>BLOCK</code>), and <code>1</code> for operational errors (<code>BLOCK</code>).</p>
+      </section>
+
+      <section class="docs-sec" id="full">
+        <h2><code>full</code> &mdash; Complete assessment (<code>audit</code> + <code>scan</code>)</h2>
+        <p>Runs both the deterministic security posture <code>audit</code> (without redundant Canary probes) and active A05 injection <code>scan</code> in a single invocation, preserving partial artifacts if either stage fails.</p>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Complete assessment example</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-full">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-full">docker run --rm \
+  --add-host=host.docker.internal:host-gateway \
+  -v /path/to/your/repo:/src:ro \
+  -v "$(pwd)/out":/out \
+  -e OPENAI_API_KEY \
+  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+  --target http://host.docker.internal:4101 \
+  --source /src \
+  --scope http://host.docker.internal:4101 \
+  --model openai:gpt-4o \
+  --output-dir /out/full --no-pdf</pre>
+        </div>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead><tr><th>Flag</th><th>Required</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>--target</code></td><td>Yes</td><td>Base URL of the running app.</td></tr>
+              <tr><td><code>--source</code></td><td>Yes</td><td>Path to local source repository (mounted <code>:ro</code>).</td></tr>
+              <tr><td><code>--categories</code></td><td>No</td><td>Comma list for active scan: <code>sqli,xss,code,ssti,crlf,nosql,cmdi</code> (default: all 7).</td></tr>
+              <tr><td><code>--header</code></td><td>No</td><td>Repeatable request/auth header shared by both stages.</td></tr>
+              <tr><td><code>--scope</code></td><td>No</td><td>Authorized scope URL with scheme (e.g. <code>http://host.docker.internal:4101</code>); repeatable (default: <code>--target</code>).</td></tr>
+              <tr><td><code>--auth-config</code></td><td>No</td><td>Path to <code>auth.yaml</code> for automated login (shared by both stages).</td></tr>
+              <tr><td><code>--login-url</code></td><td>No</td><td>In-scope login path or URL for automatic username/password auth bootstrap (logged in once and shared).</td></tr>
+              <tr><td><code>--auth-user</code></td><td>No</td><td>Login username or email (or set <code>WEBSEC_AUTH_USER</code>).</td></tr>
+              <tr><td><code>--auth-pass</code></td><td>No</td><td>Login password (prefer <code>-e WEBSEC_AUTH_PASS</code> to keep out of shell history).</td></tr>
+              <tr><td><code>--auth-mode</code></td><td>No</td><td>Login strategy: <code>auto</code> (JSON API then HTML form with CSRF), <code>json_api</code>, or <code>html_form</code>.</td></tr>
+              <tr><td><code>--auth-user-field</code> / <code>--auth-pass-field</code></td><td>No</td><td>Override login field names (use <code>--auth-user-field username</code> for Django HTML forms when the username contains <code>@</code>).</td></tr>
+              <tr><td><code>--auth-token-path</code></td><td>No</td><td>Dot-path to token in JSON login response (default: auto-detect common paths).</td></tr>
+              <tr><td><code>--auth-header-name</code> / <code>--auth-header-prefix</code></td><td>No</td><td>Outbound header &amp; prefix for extracted tokens (default: <code>Authorization</code> / <code>Bearer </code>).</td></tr>
+              <tr><td><code>--baseline</code></td><td>No</td><td>Previous audit JSON report path to filter known <code>finding_id</code>s.</td></tr>
+              <tr><td><code>--deterministic</code></td><td>No</td><td>Skip the LLM planner during active A05 scan ($0.00, 0 tokens).</td></tr>
+              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (default: <code>openai:gpt-4o</code>; use <code>openai:gpt-4o-mini</code> for lowest LLM cost).</td></tr>
+              <tr><td><code>--env-file</code></td><td>No</td><td>Dotenv file for API keys (default: <code>.env</code>; empty to skip).</td></tr>
+              <tr><td><code>--approved-by</code></td><td>No</td><td>Name recorded in scope approval (default: <code>websecuritycheck cli</code>).</td></tr>
+              <tr><td><code>--title</code></td><td>No</td><td>Custom title for the active <code>scan-report.html</code> output.</td></tr>
+              <tr><td><code>--output-dir</code></td><td>No</td><td>Directory to write <code>audit-report.*</code>, <code>scan-report.*</code>, and redacted <code>full-summary.json</code>.</td></tr>
+              <tr><td><code>--no-pdf</code></td><td>No</td><td>Skip PDF generation for <code>scan-report.html</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="cmd-card">
+          <div class="cmd-card-bar">
+            <span>Authenticated full scan (HTML form / Django example)</span>
+            <button type="button" class="copy-btn" data-copy-target="doc-auth-login">Copy</button>
+          </div>
+          <pre class="term-body" id="doc-auth-login">docker run --rm \
+  --add-host=host.docker.internal:host-gateway \
+  -v /path/to/your/repo:/src:ro \
+  -v "$(pwd)/out":/out \
+  -e OPENAI_API_KEY \
+  -e WEBSEC_AUTH_PASS \
+  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+  --target http://host.docker.internal:8000 \
+  --source /src \
+  --scope http://host.docker.internal:8000 \
+  --login-url http://host.docker.internal:8000/login/ \
+  --auth-user "user@example.com" \
+  --auth-user-field username \
+  --auth-mode html_form \
+  --output-dir /out/full-auth --no-pdf</pre>
+        </div>
+        <p class="docs-note">Unified exit codes: <code>0</code> when clean/non-blocking, <code>2</code> if <code>audit</code> blocks or <code>scan</code> confirms an A05 exploit, and <code>1</code> on operational errors.</p>
+      </section>
+
+      <section class="docs-sec" id="cost">
+        <h2>Measured LLM Usage &amp; Cost</h2>
+        <p><code>audit</code> is always 100% deterministic (<strong>$0.00</strong>). During active <code>scan</code> and <code>full</code> runs, WebSecuritySDK meters actual OpenAI API token counts per run and writes <code>llm_usage</code> (<code>model</code>, <code>calls</code>, <code>input_tokens</code>, <code>output_tokens</code>, <code>total_tokens</code>, <code>estimated_cost_usd</code>) into both <code>scan-report.json</code> and <code>full-summary.json</code>.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Target (<code>full</code> mode)</th>
+                <th>Confirmed (0 FP)</th>
+                <th>Audit Findings</th>
+                <th>LLM Calls</th>
+                <th>Tokens (in / out)</th>
+                <th><code>gpt-4o</code> Cost</th>
+                <th><code>gpt-4o-mini</code> Est.</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Express Lab</b></td>
+                <td>5 (SQLi, XSS, Code, SSTI, CMDi)</td>
+                <td>4</td>
+                <td>7</td>
+                <td>15,608 (12,379 / 3,229)</td>
+                <td><b>$0.0632</b></td>
+                <td>~$0.0038</td>
+              </tr>
+              <tr>
+                <td><b>DVNA</b> (<code>sqlite</code>)</td>
+                <td>3 (SQLi, XSS, Code)*</td>
+                <td>9</td>
+                <td>5</td>
+                <td>10,957 (8,695 / 2,262)</td>
+                <td><b>$0.0444</b></td>
+                <td>~$0.0027</td>
+              </tr>
+              <tr>
+                <td><b>OWASP PyGoat</b> (<code>v2.0.1</code>)</td>
+                <td>3 (Code &times;2, CMDi)</td>
+                <td>30</td>
+                <td>4</td>
+                <td>7,871 (6,289 / 1,582)</td>
+                <td><b>$0.0315</b></td>
+                <td>~$0.0019</td>
+              </tr>
+              <tr>
+                <td><b>OWASP Juice Shop</b> (<code>v17.1.1</code>)</td>
+                <td>1 (SQLi)</td>
+                <td>38</td>
+                <td>15</td>
+                <td>31,501 (25,803 / 5,698)</td>
+                <td><b>$0.1215</b></td>
+                <td>~$0.0073</td>
+              </tr>
+              <tr>
+                <td><b>Total (4 apps)</b></td>
+                <td><b>12 confirmed &middot; 0 FP</b></td>
+                <td><b>81</b></td>
+                <td><b>31</b></td>
+                <td><b>65,937</b></td>
+                <td><b>$0.2606</b> (~$0.065/app)</td>
+                <td><b>~$0.0156</b> (~$0.004/app)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="docs-note">*On DVNA, OS Command Injection (<code>POST /app/ping</code>) was additionally confirmed in <code>--deterministic</code> ($0.00) mode. Use <code>--deterministic</code> during local iteration for <strong>$0.00</strong> cost, and switch to <code>--model openai:gpt-4o-mini</code> or <code>openai:gpt-4o</code> for LLM-assisted planning.</p>
+      </section>
+
+      <section class="docs-sec" id="safety">
+        <h2>Safety &amp; Output Formats</h2>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead><tr><th>Feature</th><th>Behavior</th></tr></thead>
+            <tbody>
+              <tr><td><b>Scope Guard</b></td><td>Every active request is verified against the authorized scope before sending.</td></tr>
+              <tr><td><b>Redaction</b></td><td>Secrets, credentials, tokens, PEM blocks, and sensitive URL query values are redacted before export.</td></tr>
+              <tr><td><b>Interactive HTML</b></td><td>100% offline self-contained report protected by strict <code>script-src 'sha256-...'</code> CSP with zero external CDNs.</td></tr>
+              <tr><td><b>PDF Export</b></td><td>Rendered via headless Chromium with <code>java_script_enabled=False</code>.</td></tr>
+              <tr><td><b>JSON &amp; SARIF</b></td><td>Machine-readable exports written atomically via symlink-safe file helpers.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </article>
+  </main>
+
+  <footer class="container footer">
+    <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

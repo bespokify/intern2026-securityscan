@@ -7,6 +7,7 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -63,9 +64,46 @@ def _is_waf_blocked(status: int, headers: dict[str, str], body_text: str | None)
     return False
 
 
-def _is_auth_failure(status: int, redirects: list[dict[str, Any]], body_text: str | None) -> bool:
-    if status == 401:
+_AUTH_TERMINAL_SEGMENTS = frozenset(
+    {
+        "login",
+        "signin",
+        "sign-in",
+        "sign_in",
+        "log-in",
+        "log_in",
+        "authenticate",
+    }
+)
+_AUTH_TOKEN_PARENTS = frozenset({"auth", "oauth", "oauth2", "oidc", "jwt"})
+
+
+def _is_auth_endpoint_path(target_url: str | None) -> bool:
+    if not target_url:
+        return False
+    path = urlsplit(target_url).path.strip("/")
+    if not path:
+        return False
+    segments = [seg.casefold() for seg in path.split("/") if seg]
+    last = segments[-1]
+    for ext in (".php", ".aspx", ".jsp", ".html", ".htm"):
+        if last.endswith(ext):
+            last = last[: -len(ext)]
+            break
+    if last in _AUTH_TERMINAL_SEGMENTS:
         return True
+    return last == "token" and len(segments) >= 2 and segments[-2] in _AUTH_TOKEN_PARENTS
+
+
+def _is_auth_failure(
+    status: int,
+    redirects: list[dict[str, Any]],
+    body_text: str | None,
+    *,
+    target_url: str | None = None,
+) -> bool:
+    if status == 401:
+        return not _is_auth_endpoint_path(target_url)
     for hop in redirects:
         dest = str(hop.get("to") or "").casefold()
         if "/login" in dest or "/signin" in dest:
@@ -321,6 +359,7 @@ class HttpBaselineAdapter:
                 int(s["status"]),
                 s.get("redirects") or [],
                 s.get("response_body_text"),
+                target_url=request.target_url,
             )
             for s in samples
         )

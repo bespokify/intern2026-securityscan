@@ -2,8 +2,8 @@
 
 A container that bundles everything the WebSecuritySDK needs —
 `opengrep`, `sqlmap`, `dalfox`, `nuclei`, Chromium, the SDK's Python deps **and
-the SDK itself** — so `predeploy`, `scan`, or `doctor` is one `docker run`, not
-a day of installing version-sensitive tools. The entry point is the real CLI
+the SDK itself** — so `audit`, `scan`, `full`, or `doctor` is one `docker run`,
+not a day of installing version-sensitive tools. The entry point is the real CLI
 (`python -m websecuritycheck <command> …`), so a user mounts only **their**
 source and output directory; the image carries the rest.
 
@@ -32,17 +32,18 @@ mounted output directories (e.g. `/out`) are writable by UID `10001`.
 docker run --rm websec-injection doctor --strict
 ```
 
-## Run pre-deploy checklist (`predeploy`)
+## Run security posture audit (`audit`)
 
 Runs deterministic static + dynamic checks (secrets, auth-guard, misconfig,
 optional `--with-canary` M1/A05 triage, `--auth-config`, `--baseline`) and emits
-JSON, SARIF 2.1.0, and HTML reports:
+`audit-report.json`, `audit-report.sarif.json`, and interactive `audit-report.html`
+(`predeploy` remains supported as a deprecated alias):
 
 ```bash
 docker run --rm \
   -v "$PWD:/src:ro" \
   -v "$PWD/out:/out" \
-  websec-injection predeploy \
+  websec-injection audit \
     --target http://host.docker.internal:4101 \
     --source /src \
     --with-canary \
@@ -51,6 +52,49 @@ docker run --rm \
 
 Exit codes: `0` (`PASS`/`WARN`), `1` (operational/config error), `2` (`BLOCK` —
 confirmed vulnerability or deploy-blocking secret/misconfig).
+
+## Run complete assessment (`full`)
+
+Runs `audit` (without redundant Canary probes) and active A05 `scan` together in
+one pass, writing `audit-report.*`, `scan-report.*`, and redacted
+`full-summary.json`:
+
+```bash
+docker run --rm \
+  -v /path/to/their/repo:/src \
+  -v "$PWD/out:/out" \
+  -e OPENAI_API_KEY=sk-... \
+  websec-injection full \
+    --target http://host.docker.internal:4101 \
+    --source /src \
+    --categories sqli,xss,ssti \
+    --output-dir /out/full
+```
+
+Exit codes: `0` (clean/non-blocking), `2` (`audit` blocked or `scan` confirmed an
+A05 exploit), `1` (operational error).
+
+### Automatic Login (`--login-url`)
+
+Pass `--login-url` with `--auth-user` (or `WEBSEC_AUTH_USER`) and
+`WEBSEC_AUTH_PASS` (or `--auth-pass`) to `audit`, `scan`, or `full`. The CLI
+authenticates once inside `--scope`, auto-detects JSON tokens or HTML form CSRF
+session cookies (`--auth-mode auto|json_api|html_form`), and shares the
+extracted headers across stages without logging credentials:
+
+```bash
+docker run --rm \
+  -v /path/to/their/repo:/src \
+  -v "$PWD/out:/out" \
+  -e OPENAI_API_KEY \
+  -e WEBSEC_AUTH_PASS \
+  websec-injection full \
+    --target http://host.docker.internal:3000 \
+    --source /src \
+    --login-url /rest/user/login \
+    --auth-user "user@example.com" \
+    --output-dir /out/full-auth
+```
 
 ## Build
 
@@ -76,10 +120,11 @@ docker run --rm \
     --source /src \
     --header "Authorization: Bearer <token>" \
     --categories sqli,xss \
-    --report /out/report.html
+    --report /out/report.html \
+    --json /out/report.json
 ```
 
-Output: `out/report.html` + `out/report.pdf`. Add `--deterministic` to skip the
+Output: `out/report.html` + `out/report.pdf` + redacted `out/report.json`. Add `--deterministic` to skip the
 model (no key needed; XSS still confirms, SQLi stays INCONCLUSIVE).
 
 > **`--source` must be inside a git repository.** Route-binding snapshots a git

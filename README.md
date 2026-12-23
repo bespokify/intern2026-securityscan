@@ -1,165 +1,146 @@
-# WebSecurityCheck SDK
+# WebSecuritySDK (`v0.3.0`)
 
-A typed SDK for agentic web-security checks, built on Strands Agents.
+Proof-verified web security auditing and active OWASP A05 injection testing — shipped as a self-contained Docker CLI (`ghcr.io/bespokify/websec-injection:v0.3.0`) and a typed Python SDK.
 
-Install one package, call one typed method on a target you own, get back a
-structured result — findings, errors, trace. You never write a prompt and
-never import `strands`.
-
-It reports what a target does; it does not advise how to change it. A
-finding is backed by a tool result from this run, and nothing the SDK sees
-tells it what a fix would break.
-
-```python
-from websecuritycheck import SecurityChecker
-
-checker = SecurityChecker(model="gemini:gemini-3.8-flash", scope=["https://myapp.com"])
-result = checker.check_headers(target="https://myapp.com")
-
-result.status     # passed | issues_found | partial | failed
-result.findings   # problems in the target
-result.errors     # failures of the SDK, a tool, or the model
-result.trace      # every step the agent took
-```
-
-> **Status: Passive checks (`headers`, `cookies`, `tls`, `cors`), M1 Recon, M2 Static/CVE Analysis, Blackbox Canary Triage, AI Hypothesis/Tactic Planning, M3 `ValidationPlanExecutor` (`CapabilityRegistry`), and Pre-Deploy Report export (JSON/SARIF/HTML) are implemented.**
->
-> | Working | |
-> |---|---|
-> | Passive web config checks (`headers`, `cookies`, `tls`, `cors`, `surface`) | `checker.py`, `checks/`, `engine/` |
-> | Multi-source M1 Recon + Auth bootstrap (`bootstrap_recon_auth`) | `pipeline.py`, `recon/`, `mcp_servers/websec_tools/recon/` |
-> | M2 Static & CVE Analysis (Opengrep A05, Route Binding, AST Taint, OSV CVE) | `analysis/` |
-> | Blackbox Canary Triage (SQLi, XSS, SSTI, CRLF, NoSQLi) + Canary → Hypothesis | `triage/`, `hypothesis/generate.py` |
-> | M3 `ValidationPlanExecutor` + `CapabilityRegistry` + `SingleStepRefinementFeedback` | `validation/` |
-> | Centralized redaction, Scope guard, Injection guard | `policy/redaction.py`, `policy/scope_guard.py`, `policy/injection_guard.py` |
-> | Unified Pre-Deploy Report (JSON, SARIF 2.1.0, HTML, exit codes) | `predeploy.py`, `results/predeploy.py` |
->
-> [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) walks through a check in plain
-> language. `pytest` is 235 tests, no network and no model.
+- **Zero false positives by design:** the LLM plans bounded test cases, never verdicts. Every `CONFIRMED` finding is backed by reproducible live proof inside your authorized scope.
+- **Four CLI modes:** `audit` (fast deterministic posture & CI gate), `scan` (white-box + active A05 verification across 7 categories), `full` (`audit` + `scan` in one pass with `full-summary.json`), and `doctor` (environment preflight).
+- **Offline self-contained reports:** interactive HTML protected by strict `script-src 'sha256-...'` CSP, headless Chromium PDF (`java_script_enabled=False`), SARIF 2.1.0, and redacted JSON with real `llm_usage` token & USD cost metering.
 
 ---
 
-## Injection vertical (A05) — run as a container
+## Quickstart (Docker)
 
-Beyond the passive checks, the **active A05 injection vertical** (SQLi / XSS,
-white-box) ships as a self-contained image: it bundles `opengrep`, `sqlmap`,
-`dalfox` and Chromium, so there is nothing to install but Docker. It reads your
-source locally (opengrep taint), then validates each hypothesis against the
-running app and writes an HTML/PDF report.
+The container bundles `opengrep`, `sqlmap`, `dalfox`, `nuclei`, and headless Chromium — nothing to install except Docker.
+
+```bash
+# 1. Pull image & verify environment
+docker pull ghcr.io/bespokify/websec-injection:v0.3.0
+docker run --rm ghcr.io/bespokify/websec-injection:v0.3.0 doctor --strict
+
+# 2. Fast deterministic posture audit ($0.00, no API key)
+docker run --rm \
+  --add-host=host.docker.internal:host-gateway \
+  -v "/path/to/repo:/src:ro" \
+  -v "$(pwd)/out:/out" \
+  ghcr.io/bespokify/websec-injection:v0.3.0 audit \
+    --target http://host.docker.internal:4101 \
+    --source /src \
+    --scope http://host.docker.internal:4101 \
+    --output-dir /out/audit
+
+# 3. Full assessment (audit + active A05 scan) with LLM planning
+docker run --rm \
+  --add-host=host.docker.internal:host-gateway \
+  -v "/path/to/repo:/src:ro" \
+  -v "$(pwd)/out:/out" \
+  -e OPENAI_API_KEY \
+  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+    --target http://host.docker.internal:4101 \
+    --source /src \
+    --scope http://host.docker.internal:4101 \
+    --model openai:gpt-4o \
+    --output-dir /out/full --no-pdf
+```
+
+### Automatic Authenticated Scans & `$0.00` Deterministic Mode
+
+- **Zero-token local iteration:** add `--deterministic` to `scan` or `full` to run the entire M1 → M2 → M3 pipeline with **0 LLM calls (`$0.00`)** and no `OPENAI_API_KEY`.
+- **Lower LLM cost:** pass `--model openai:gpt-4o-mini` (~16× cheaper than `gpt-4o`).
+- **Automatic login (`--login-url`):** supports JSON API (auto-detecting common token paths & cookies) and HTML form login (with automatic CSRF extraction). Pass passwords via `-e WEBSEC_AUTH_PASS` to keep them out of shell history:
 
 ```bash
 docker run --rm \
-  -v /path/to/your/repo:/src \     # white-box source (must be a git repo)
-  -v "$PWD/out:/out" \             # where the report lands
-  -e OPENAI_API_KEY=sk-... \       # LLM planner (needed for SQLi hints)
-  ghcr.io/bespokify/websec-injection:latest scan \
-    --target https://staging.your-app.com \
+  --add-host=host.docker.internal:host-gateway \
+  -v "/path/to/repo:/src:ro" \
+  -v "$(pwd)/out:/out" \
+  -e OPENAI_API_KEY \
+  -e WEBSEC_AUTH_PASS \
+  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+    --target http://host.docker.internal:8000 \
     --source /src \
-    --header "Authorization: Bearer <token>" \
-    --categories sqli,xss \
-    --report /out/report.html
+    --scope http://host.docker.internal:8000 \
+    --login-url http://host.docker.internal:8000/login/ \
+    --auth-user "user@example.com" \
+    --auth-user-field username \
+    --auth-mode html_form \
+    --output-dir /out/full-auth --no-pdf
 ```
 
-`--deterministic` skips the model (no key; XSS still confirms, SQLi stays
-inconclusive). **`scan` sends active payloads** — only run it on a target you
-are authorized to test. Full usage, the version contract and the programmatic
-`InjectionScanner` API: [deploy/e2e/README.md](deploy/e2e/README.md) and
-[docs/WRAP_SDK_STRATEGY.md](docs/WRAP_SDK_STRATEGY.md).
-
-> The image is not published yet — build it locally with
-> `docker build -t websec-injection -f deploy/e2e/Dockerfile .` and drop the
-> `ghcr.io/bespokify/` prefix until it is pushed.
+> **Note:** `--scope` must include the URL scheme (`http://` or `https://`). For Django or HTML forms where the username contains `@`, pass `--auth-user-field username`. Full CLI flag reference: [docs/site/docs.html](docs/site/docs.html) and [deploy/e2e/README.md](deploy/e2e/README.md).
 
 ---
 
-## Checks in v0.1
+## Measured Benchmarks & Real LLM Cost (`v0.3.0`)
 
-| Check | Method | Covers |
+Measured end-to-end in `full` mode (`audit` + active `scan`) using `openai:gpt-4o` (`$2.50` / `$10.00` per 1M input/output tokens). Token counts are captured directly from OpenAI API responses and recorded under `llm_usage` in `scan-report.json` and `full-summary.json`.
+
+| Target | `audit` (`$0.00`) | `M2` Dedupe | **`scan` Confirmed (0 FP)** | LLM Calls | Tokens (`in` / `out`) | **`gpt-4o` Cost** | `gpt-4o-mini` Est. |
+|---|---|---|---|---|---|---|---|
+| **Express Lab** | `WARN` (`4`) | `10 → 10` | **5** (`SQLi`, `XSS`, `Code`, `SSTI`, `CMDi`) | `7` | `15,608` (`12,379` / `3,229`) | **`$0.0632`** | `~$0.0038` |
+| **DVNA** (`sqlite`) | `WARN` (`9`) | `9 → 6` | **3** (`SQLi`, `XSS`, `Code`)* | `5` | `10,957` (`8,695` / `2,262`) | **`$0.0444`** | `~$0.0027` |
+| **OWASP PyGoat** (`v2.0.1`) | `BLOCK` (`30`) | `11 → 9` | **3** (`Code ×2`, `CMDi`) | `4` | `7,871` (`6,289` / `1,582`) | **`$0.0315`** | `~$0.0019` |
+| **OWASP Juice Shop** (`v17.1.1`) | `BLOCK` (`38`) | `22 → 15` | **1** (`SQLi /rest/products/search`) | `15` | `31,501` (`25,803` / `5,698`) | **`$0.1215`** | `~$0.0073` |
+| **Total (4 apps)** | **81 findings** | **-12 duplicates** | **12 confirmed · 0 FP** | **31** | **65,937** (`53,166` / `12,771`) | **`$0.2606`** (~`$0.065`/app) | **`~$0.0156`** (~`$0.004`/app) |
+
+- \*On **DVNA**, OS Command Injection (`POST /app/ping`) was additionally confirmed in `--deterministic` (`$0.00`) mode.
+- **PyGoat reproducibility note:** the upstream Docker Hub image `pygoat/pygoat:v2.0.1` lags behind the GitHub `v2.0.1` tag (omitting `/cmd_lab2`, `/mitre/25/lab/api`, `/xssL2`, `/xssL3`); the benchmark above runs PyGoat built directly from the GitHub `v2.0.1` source.
+- **Deterministic mode (`--deterministic`)** and **`audit`** both cost **`$0.00`** (0 LLM tokens).
+
+---
+
+## Architecture (M1 → M2 → M3 → Reports)
+
+| Stage | Responsibility | Key Modules |
 |---|---|---|
-| `headers` | `check_headers` | HSTS, CSP, X-Frame-Options, X-Content-Type-Options |
-| `cookies` | `check_cookies` | Secure, HttpOnly, SameSite |
-| `tls` | `check_tls` | protocol version, chain validity, expiry |
-| `cors` | `check_cors` | allow-origin, allow-credentials |
-
-`check_all(target)` runs all four.
+| **M1 Recon** | Multi-source endpoint discovery (OpenAPI, HTML spider, JS bundles, GraphQL, source routes) + authenticated session bootstrap | `pipeline.py`, `recon/`, `mcp_servers/websec_tools/recon/` |
+| **M2 Analysis** | Opengrep A05 taint analysis, route-to-sink binding, OSV CVE manifest matching, and hypothesis deduplication before M3 | `analysis/`, `hypothesis/`, `vertical/injection.py` |
+| **M3 Validation** | Bounded LOW-risk tactic planning (`sqlmap`, `dalfox`, `safe-http-verify`, headless Playwright browser) with deterministic proof verification & LLM cost metering | `tactic_planning/`, `validation/` |
+| **Posture Audit** | Deterministic secrets scanning, auth-guard anomaly detection, and static/dynamic misconfiguration checks | `predeploy.py`, `checks/` |
+| **Reports** | Self-contained CSP-protected HTML, JS-disabled PDF, SARIF 2.1.0, redacted JSON, and unified `full-summary.json` | `results/` |
 
 ---
 
-## Install
+## Python SDK
 
 ```bash
 pip install -e ".[dev]"
-pip install -e ".[openai,browser]"  # only when those integrations are needed
-cp .env.example .env     # only needed for a full agent run, later
+pip install -e ".[openai,browser]"  # optional LLM & Playwright PDF/DOM extras
 ```
-
-The examples import the package, so the editable install is the one setup
-step. Without it they fail with `ModuleNotFoundError: websecuritycheck`.
-
-## Run
-
-```bash
-# probe a site through a real MCP subprocess — no model needed
-python examples/probe_target.py https://example.com
-python examples/probe_target.py https://example.com --scope https://other.test  # watch it block
-python examples/probe_target.py https://example.com --json report.json
-
-# watch the policy hooks decide, on hand-built events — no network either
-python examples/inspect_hooks.py
-
-# tests: no network, no model
-pytest
-```
-
-## Module 2 source analysis
-
-The MCP server exposes `inspect_source_tree`, `read_source_file`,
-`search_source`, and `analyze_source`. The first three are bounded,
-repository-confined source tools. `analyze_source` invokes an externally
-installed Opengrep binary using trusted server-side configuration:
-
-```bash
-export WEBSEC_OPENGREP_PATH=opengrep
-export WEBSEC_OPENGREP_RULESET=p/default
-python -m mcp_servers.websec_tools.server
-```
-
-Install Opengrep separately; the Python package does not bundle or download it.
-The ruleset and executable are not caller-controlled MCP arguments, and
-Opengrep output is analyzer observation rather than a vulnerability verdict.
-
-For a direct local-fixture smoke test, use the included runner:
-
-```bash
-python examples/analyze_source.py ~/Intern/test/fixtures/vulnerable_app --tool inspect_source_tree
-python examples/analyze_source.py ~/Intern/test/fixtures/vulnerable_app --tool search_source --query eval
-python examples/analyze_source.py ~/Intern/test/fixtures/vulnerable_app --tool analyze_source
-```
-`examples/run_check.py` — one full agent run — is not written yet.
-
----
-
-## Scope is required
 
 ```python
-SecurityChecker(model="...", scope=["https://myapp.com"])   # ok
-SecurityChecker(model="...")                                # ValueError
+from websecuritycheck import InjectionScanner, SecurityChecker
+
+# Passive posture checks (headers, cookies, tls, cors)
+checker = SecurityChecker(model="openai:gpt-4o", scope=["https://myapp.com"])
+posture = checker.check_headers(target="https://myapp.com")
+
+# Active white-box A05 injection scan (set deterministic=True for $0.00 / no API key)
+scanner = InjectionScanner(model="openai:gpt-4o", scope=["http://localhost:4101"])
+report = scanner.scan(target="http://localhost:4101", source="./app")
+print(report.status, len(report.confirmed), report.llm_usage.to_dict())
 ```
-
-There is no default and no "scan anything" mode. A tool call to a target
-outside the scope is cancelled before it runs, and the block is reported in
-`result.errors`.
-
-**Only scan a target you own or have written permission to test.** Every probe
-in this SDK is passive and read-only, but passive is not the same as
-authorised.
 
 ---
 
-## Documentation
+## Safety Guarantees
 
-| | |
-|---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the layers, the turn diagram, the frozen contracts, the open questions |
-| [docs/GIT_FLOW.md](docs/GIT_FLOW.md) | branches, commits, reviews, releases |
-| [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) | what a check does, in plain language |
+- **Mandatory Scope Guard:** every outbound HTTP request, login call, and tool execution is checked against `authorized_scope` before sending. **Only scan targets you own or have written authorization to test.**
+- **Centralized Redaction:** credentials, tokens, cookies, PEM blocks, and sensitive query parameters are redacted from stdout, JSON, SARIF, HTML, and PDF exports.
+- **Hardened Output:** self-contained HTML uses strict SHA-256 CSP with zero external CDNs or DOM-XSS sinks; PDF rendering runs Chromium with JavaScript disabled; file writes are atomic and symlink-safe.
+
+---
+
+## Local Development
+
+```bash
+# Run test suite (offline, no network, no API key required)
+pytest --ignore=tests/test_engine.py
+
+# Lint
+ruff check src mcp_servers tests
+
+# Build local Docker image
+docker build -f deploy/e2e/Dockerfile -t ghcr.io/bespokify/websec-injection:v0.3.0 .
+```
+
+Interactive landing page & live demo reports live in [docs/site/index.html](docs/site/index.html) and [docs/site/docs.html](docs/site/docs.html).
