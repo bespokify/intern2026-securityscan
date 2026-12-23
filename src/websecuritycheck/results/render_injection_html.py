@@ -33,6 +33,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_BRAND_LOGO_HTML,
     REPORT_CSP_META,
+    REPORT_FAVICON_LINK_HTML,
     REPORT_THEME_TOGGLE_HTML,
     render_custom_select_html,
     render_distribution_pie_svg,
@@ -1044,6 +1045,7 @@ def write_injection_report(
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
+        f"{REPORT_FAVICON_LINK_HTML}"
         f"<title>{safe_title}</title><style>{_CSS}</style></head><body>"
         f"{render_report_blobs_svg(f'scan:{safe_target}:{safe_title}:{total}')}"
         f"{hero_html}"

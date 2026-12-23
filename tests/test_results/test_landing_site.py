@@ -254,7 +254,7 @@ def test_landing_backdrop_uses_report_style_blobs_and_two_smooth_vortices() -> N
         s_block = re.search(sticky_sel + r"([^}]*)\}", styles_css)
         assert s_block is not None and "overflow: hidden" not in s_block.group(1)
 
-    assert "--line-stroke: rgba(241, 238, 231, 0.14);" in styles_css
+    assert "--line-stroke: rgba(237, 241, 247, 0.13);" in styles_css
     for selector in (r"\.hero\s*\{", r"#benchmarks\s*\{", r"#demo\s*\{"):
         block = re.search(selector + r"([^}]*)\}", styles_css)
         assert block is not None and "overflow: hidden" in block.group(1), (

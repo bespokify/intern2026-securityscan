@@ -19,28 +19,35 @@ import html
 import math
 from collections.abc import Sequence
 
-REPORT_BRAND_LOGO_HTML = (
-    '<span class="logo" aria-hidden="true">'
+_BRAND_LOGO_SVG = (
     '<svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg">'
     '<path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939'
     "C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924"
     "C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551"
     "C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995"
-    'C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="currentColor"/>'
+    'C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="#FAA71A"/>'
     '<path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698'
     "L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094"
-    'C0 32.599 0.398806 33 0.889644 33Z" fill="currentColor"/>'
+    'C0 32.599 0.398806 33 0.889644 33Z" fill="#213E7A"/>'
     '<path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018'
     "L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497"
-    'C14.921 0.400981 14.5222 0 14.0276 0Z" fill="currentColor"/>'
+    'C14.921 0.400981 14.5222 0 14.0276 0Z" fill="#D91F26"/>'
     '<path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0'
     "C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641"
     "C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076"
     "C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982"
     "C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982"
     "C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912"
-    'C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="currentColor"/>'
-    "</svg></span>"
+    'C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="#2C2D2D"/>'
+    "</svg>"
+)
+
+REPORT_BRAND_LOGO_HTML = f'<span class="logo" aria-hidden="true">{_BRAND_LOGO_SVG}</span>'
+
+REPORT_FAVICON_LINK_HTML = (
+    '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,'
+    + base64.b64encode(_BRAND_LOGO_SVG.encode("utf-8")).decode("ascii")
+    + '">'
 )
 
 REPORT_THEME_TOGGLE_HTML = (
@@ -296,14 +303,14 @@ REPORT_INTERACTIVE_JS = """(function(){
 REPORT_BASE_CSS = """
 :root{
   color-scheme:dark;
-  --bg:#000000; --bg-elev:#0a0a0a; --card:#0f0f0f; --card-2:#161616;
-  --ink:#ffffff; --mut:#a3a3a3; --faint:#737373;
-  --line:#222222; --line2:#1a1a1a; --border-hi:#333333;
-  --pill-bg:#ffffff; --pill-ink:#000000;
-  --code:#141414; --codeink:#f5f5f5;
-  --hero:#0a0a0a; --hero2:#000000; --heroink:#ffffff; --heromut:#a3a3a3;
-  --heroline:#262626; --herocode:#141414;
-  --blob-stroke:rgba(255,255,255,.11); --blob-stroke-hi:rgba(255,255,255,.18);
+  --bg:#141821; --bg-elev:#181d28; --card:#1c222e; --card-2:#242c3b;
+  --ink:#edf1f7; --mut:#9ea8b8; --faint:#6f7b90;
+  --line:#333e52; --line2:#273041; --border-hi:#44526b;
+  --pill-bg:#edf1f7; --pill-ink:#141821;
+  --code:#10141c; --codeink:#e6ebf2;
+  --hero:#181d28; --hero2:#141821; --heroink:#edf1f7; --heromut:#9ea8b8;
+  --heroline:#333e52; --herocode:#10141c;
+  --blob-stroke:rgba(237,241,247,.11); --blob-stroke-hi:rgba(237,241,247,.18);
   --sqli:#ef4444; --sqli-d:#dc2626; --xss:#f97316; --xss-d:#ea580c;
   --code-cat:#a855f7; --ssti:#06b6d4; --crlf:#3b82f6; --nosql:#ec4899;
   --other:#737373; --good:#22c55e; --good-bg:rgba(34,197,94,.14);
@@ -825,6 +832,7 @@ __all__ = [
     "REPORT_BASE_CSS",
     "REPORT_BRAND_LOGO_HTML",
     "REPORT_CSP_META",
+    "REPORT_FAVICON_LINK_HTML",
     "REPORT_INTERACTIVE_JS",
     "REPORT_THEME_TOGGLE_HTML",
     "build_report_csp_meta",
