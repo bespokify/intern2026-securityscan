@@ -9,6 +9,7 @@ from websecuritycheck.results.report_ui import (
     REPORT_BASE_CSS,
     REPORT_BRAND_LOGO_HTML,
     REPORT_CSP_META,
+    REPORT_FAVICON_LINK_HTML,
     REPORT_THEME_TOGGLE_HTML,
     render_custom_select_html,
     render_distribution_pie_svg,
@@ -321,6 +322,7 @@ def render_predeploy_html(report: Any) -> str:
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"{REPORT_CSP_META}"
+        f"{REPORT_FAVICON_LINK_HTML}"
         f"<title>WebSecuritySDK Security Audit — {_esc(report.gate_decision)}</title>"
         f"<style>{REPORT_BASE_CSS}{_PREDEPLOY_EXTRA_CSS}</style>"
         "</head><body>"
