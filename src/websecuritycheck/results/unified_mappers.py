@@ -271,7 +271,9 @@ def is_sensitive_auth_path(path: str) -> bool:
 def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     """Map an M3 proof-verified ConfirmedFinding into UnifiedFinding."""
     cat = normalize_category(item.category)
-    is_unauth = item.source.upper() == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
+    src_upper = item.source.upper()
+    is_unauth = src_upper == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
+    is_nuclei = src_upper == "NUCLEI_SAFE_CHECK"
     if is_unauth:
         tax = CATEGORY_TAXONOMY["BROKEN_ACCESS_CONTROL"]
         source_layer = "AUTH_M3_UNAUTH"
@@ -279,6 +281,14 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         cwe = tax.cwe_id
         remediation = tax.remediation
         rule_id = "UNAUTH_ACCESS_CHECK"
+    elif is_nuclei:
+        tax = lookup_category_taxonomy(cat)
+        source_layer = "CVE_NUCLEI_CONFIRMED"
+        owasp = tax.owasp_category
+        explicit_cwe = (item.cwe or "").strip().upper()
+        cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
+        remediation = tax.remediation
+        rule_id = f"NUCLEI:{cat}"
     else:
         tax = lookup_category_taxonomy(cat)
         source_layer = "M3_CONFIRMED"

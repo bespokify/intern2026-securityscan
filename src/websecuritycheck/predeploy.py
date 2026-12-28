@@ -102,6 +102,7 @@ def build_predeploy_report(
     target_url: str,
     mode: str = "HYBRID",
     m3_results: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]] = (),
+    confirmed_findings: Sequence[ConfirmedFinding] = (),
     canary_result: CanaryRunResult | None = None,
     endpoint_lookup: Mapping[str, str] | None = None,
     potential_findings: Sequence[PotentialFinding] = (),
@@ -116,7 +117,7 @@ def build_predeploy_report(
     baseline_ids: AbstractSet[str] | Mapping[str, str] | None = None,
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
-    confirmed: list[ConfirmedFinding] = []
+    confirmed: list[ConfirmedFinding] = list(confirmed_findings)
     potentials: list[PotentialFinding] = list(potential_findings)
     configs: list[ConfigFinding] = []
     budget_used = 0
@@ -185,7 +186,14 @@ def build_predeploy_report(
     suppressed_count = 0
     if source_dir is not None:
         dynamic_or_confirmed = frozenset(
-            {"M3_CONFIRMED", "AUTH_M3_UNAUTH", "CANARY", "MISCONFIG_DYNAMIC", "CONFIG_PASSIVE"}
+            {
+                "M3_CONFIRMED",
+                "CVE_NUCLEI_CONFIRMED",
+                "AUTH_M3_UNAUTH",
+                "CANARY",
+                "MISCONFIG_DYNAMIC",
+                "CONFIG_PASSIVE",
+            }
         )
         static_only = [
             f for f in raw_unified if not (dynamic_or_confirmed & set(f.source_layers))
@@ -315,6 +323,7 @@ async def run_predeploy_sdk_checklist(
     transport: Any = None,
     with_canary: bool = False,
     live_osv: bool = False,
+    with_nuclei: bool = False,
     baseline_path: str | Path | None = None,
     canary_runner: Callable[..., Awaitable[tuple[CanaryRunResult, Mapping[str, str]]]]
     | None = None,
@@ -325,6 +334,7 @@ async def run_predeploy_sdk_checklist(
     auth_anomalies: list[AuthGuardSurfaceRecord] = []
     misconfigs: list[MisconfigAuditRecord] = []
     cves: list[DependencyCveRecord] = []
+    nuclei_confirmed: list[ConfirmedFinding] = []
     op_errors: list[str] = []
     canary_result: CanaryRunResult | None = None
     endpoint_lookup: dict[str, str] = {}
@@ -456,6 +466,24 @@ async def run_predeploy_sdk_checklist(
                 f"A05 Canary triage failed: {redact_text(str(exc), max_chars=400)}"
             )
 
+    if with_nuclei:
+        from .checks.nuclei_audit import run_allowlisted_nuclei_audit
+
+        try:
+            nuclei_res = await run_allowlisted_nuclei_audit(
+                target_url,
+                authorized_scope=scope,
+                cve_findings=cves,
+                auth_headers=effective_headers or None,
+                timeout_seconds=max(timeout_seconds, 15.0),
+            )
+            nuclei_confirmed.extend(nuclei_res.confirmed_findings)
+            op_errors.extend(nuclei_res.errors)
+        except Exception as exc:
+            op_errors.append(
+                f"Allowlisted Nuclei check failed: {redact_text(str(exc), max_chars=400)}"
+            )
+
     mode_base = "WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST"
     if with_canary:
         mode_base = f"{mode_base}_CANARY"
@@ -463,6 +491,7 @@ async def run_predeploy_sdk_checklist(
     return build_predeploy_report(
         target_url=target_url,
         mode=mode_base,
+        confirmed_findings=nuclei_confirmed,
         canary_result=canary_result,
         endpoint_lookup=endpoint_lookup,
         secret_findings=secrets,

@@ -58,19 +58,27 @@ def sort_unified_findings(findings: Iterable[UnifiedFinding]) -> tuple[UnifiedFi
 
 _LAYER_PRIORITY: dict[str, int] = {
     "M3_CONFIRMED": 0,
-    "AUTH_M3_UNAUTH": 1,
-    "CANARY": 2,
-    "M2_SAST": 3,
-    "SECRETS": 4,
-    "CVE_DEPENDENCY": 5,
-    "AUTH_STATIC": 6,
-    "MISCONFIG_DYNAMIC": 7,
-    "MISCONFIG_STATIC": 8,
-    "CONFIG_PASSIVE": 9,
+    "CVE_NUCLEI_CONFIRMED": 1,
+    "AUTH_M3_UNAUTH": 2,
+    "CANARY": 3,
+    "M2_SAST": 4,
+    "SECRETS": 5,
+    "CVE_DEPENDENCY": 6,
+    "AUTH_STATIC": 7,
+    "MISCONFIG_DYNAMIC": 8,
+    "MISCONFIG_STATIC": 9,
+    "CONFIG_PASSIVE": 10,
 }
 
 _DEDUP_ENDPOINT_LAYERS = frozenset(
-    {"M3_CONFIRMED", "CANARY", "M2_SAST", "AUTH_M3_UNAUTH", "AUTH_STATIC"}
+    {
+        "M3_CONFIRMED",
+        "CVE_NUCLEI_CONFIRMED",
+        "CANARY",
+        "M2_SAST",
+        "AUTH_M3_UNAUTH",
+        "AUTH_STATIC",
+    }
 )
 
 

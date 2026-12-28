@@ -315,6 +315,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             auth_config_path=auth_config_path,
             with_canary=bool(args.with_canary),
             live_osv=bool(args.live_osv),
+            with_nuclei=bool(args.with_nuclei),
             baseline_path=args.baseline or None,
         )
     )
@@ -399,6 +400,7 @@ def _cmd_full(args: argparse.Namespace) -> int:
                 auth_config_path=auth_config_path,
                 with_canary=False,
                 live_osv=bool(args.live_osv),
+                with_nuclei=bool(args.with_nuclei),
                 baseline_path=args.baseline or None,
             )
         )
@@ -672,6 +674,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
     )
     audit.add_argument(
+        "--with-nuclei",
+        action="store_true",
+        dest="with_nuclei",
+        help="also run SHA-256-allowlisted GET-only Nuclei CVE/exposure checks against target",
+    )
+    audit.add_argument(
         "--baseline",
         help="path to previous JSON report to filter out already-known finding_ids",
     )
@@ -719,6 +727,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="live_osv",
         help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
+    )
+    full.add_argument(
+        "--with-nuclei",
+        action="store_true",
+        dest="with_nuclei",
+        help="also run SHA-256-allowlisted GET-only Nuclei CVE/exposure checks during audit",
     )
     full.add_argument(
         "--model",
