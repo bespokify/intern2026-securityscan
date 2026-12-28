@@ -11,8 +11,13 @@ from pathlib import Path
 from websecuritycheck.domain.analysis_models import SinkKind
 from websecuritycheck.domain.enums import InputLocation
 
-from ..opengrep_adapter import _IGNORED_DIRS
-from .js_ts_tracer import _MAX_CROSS_FILE_SCAN, _analyze_js_ts_sink
+from .call_index import (
+    DEFAULT_MAX_HOP_DEPTH,
+    RepoAstCache,
+    TaintHopBudget,
+    TaintHopState,
+)
+from .js_ts_tracer import _analyze_js_ts_sink
 from .models import (
     _JS_SUFFIXES,
     _NUMERIC_COERCION_FUNCS,
@@ -436,6 +441,9 @@ def _py_is_sink_sanitizer(
     return not (sink_kind == SinkKind.NOSQL_QUERY and callee == "str" and in_where)
 
 
+_DEFAULT_PY_HOP_BUDGET = TaintHopBudget()
+
+
 @dataclass(frozen=True, slots=True)
 class _PyTraceContext:
     """Immutable per-sink tracing context for Python backward slicing."""
@@ -451,6 +459,10 @@ class _PyTraceContext:
     helper_depth: int = 0
     repo_root: Path | None = None
     param_bindings: dict[str, tuple[ast.AST, _PyTraceContext, int]] | None = None
+    budget: TaintHopBudget = _DEFAULT_PY_HOP_BUDGET
+    hop_state: TaintHopState | None = None
+    ast_cache: RepoAstCache | None = None
+    visited_frames: frozenset[tuple[str, str, str]] = frozenset()
 
 
 def _py_find_local_function(
@@ -459,6 +471,150 @@ def _py_find_local_function(
     for node in mod.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == fn_name:
             return node
+    return None
+
+
+def _py_find_enclosing_class(
+    mod: ast.Module, fn_node: ast.AST
+) -> ast.ClassDef | None:
+    for node in ast.walk(mod):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if item is fn_node:
+                    return node
+    return None
+
+
+def _py_find_method_in_class(
+    cls_node: ast.ClassDef, method_name: str
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    for item in cls_node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == method_name:
+            return item
+    return None
+
+
+def _py_resolve_import_target_file(
+    caller_rel: str,
+    module_name: str | None,
+    level: int,
+    known_files: tuple[str, ...],
+) -> str | None:
+    caller_dir = posixpath.dirname(caller_rel)
+    candidates: list[str] = []
+    if level > 0:
+        cur = caller_dir
+        for _ in range(level - 1):
+            cur = posixpath.dirname(cur)
+        if module_name:
+            joined = posixpath.normpath(posixpath.join(cur, module_name.replace(".", "/")))
+            candidates.extend([f"{joined}.py", f"{joined}/__init__.py"])
+    elif module_name:
+        target_dot = module_name
+        for kf in known_files:
+            no_ext = kf[:-3] if kf.endswith(".py") else kf
+            kf_dot = no_ext.removesuffix("/__init__").replace("/", ".")
+            if _py_module_matches_target(target_dot, kf_dot):
+                return kf
+        return None
+    known_set = set(known_files)
+    for cand in candidates:
+        norm = cand.lstrip("./")
+        if norm in known_set:
+            return norm
+    return None
+
+
+def _py_resolve_callee_function(
+    func_node: ast.AST,
+    ctx: _PyTraceContext,
+) -> tuple[str, ast.Module, ast.FunctionDef | ast.AsyncFunctionDef, bool] | None:
+    """Resolve same-file, same-class (`self.m`), or cross-file imported Python callee."""
+    if ctx.mod is None:
+        return None
+
+    if isinstance(func_node, ast.Name):
+        local_fn = _py_find_local_function(ctx.mod, func_node.id)
+        if local_fn is not None:
+            return ctx.file_path, ctx.mod, local_fn, False
+        if ctx.ast_cache is None:
+            return None
+        known = ctx.ast_cache.list_source_files("python")
+        for node in ast.walk(ctx.mod):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if bound != func_node.id:
+                    continue
+                target_file = _py_resolve_import_target_file(
+                    ctx.file_path, node.module, node.level, known
+                )
+                if target_file is None:
+                    continue
+                loaded = ctx.ast_cache.get_python_module(target_file)
+                if loaded is None:
+                    continue
+                _, target_mod = loaded
+                target_fn = _py_find_local_function(target_mod, alias.name)
+                if target_fn is not None:
+                    return target_file, target_mod, target_fn, False
+        return None
+
+    if isinstance(func_node, ast.Attribute):
+        if isinstance(func_node.value, ast.Name) and func_node.value.id in {"self", "cls"}:
+            if ctx.enclosing_fn is not None:
+                encl_cls = _py_find_enclosing_class(ctx.mod, ctx.enclosing_fn)
+                if encl_cls is not None:
+                    meth = _py_find_method_in_class(encl_cls, func_node.attr)
+                    if meth is not None:
+                        return ctx.file_path, ctx.mod, meth, True
+            return None
+
+        if ctx.ast_cache is None:
+            return None
+        recv = _py_attr_chain_text(func_node.value)
+        if not recv:
+            return None
+        known = ctx.ast_cache.list_source_files("python")
+        for node in ast.walk(ctx.mod):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if bound != recv:
+                        continue
+                    target_file = _py_resolve_import_target_file(
+                        ctx.file_path, alias.name, 0, known
+                    )
+                    if target_file is None:
+                        continue
+                    loaded = ctx.ast_cache.get_python_module(target_file)
+                    if loaded is None:
+                        continue
+                    _, target_mod = loaded
+                    target_fn = _py_find_local_function(target_mod, func_node.attr)
+                    if target_fn is not None:
+                        return target_file, target_mod, target_fn, False
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if bound != recv:
+                        continue
+                    mod_spec = (
+                        f"{node.module}.{alias.name}" if node.module else alias.name
+                    )
+                    target_file = _py_resolve_import_target_file(
+                        ctx.file_path, mod_spec, node.level, known
+                    )
+                    if target_file is None:
+                        continue
+                    loaded = ctx.ast_cache.get_python_module(target_file)
+                    if loaded is None:
+                        continue
+                    _, target_mod = loaded
+                    target_fn = _py_find_local_function(target_mod, func_node.attr)
+                    if target_fn is not None:
+                        return target_file, target_mod, target_fn, False
     return None
 
 
@@ -565,48 +721,48 @@ def _py_trace_local_import_callers(
     param_idx: int | None,
     trail: tuple[str, ...],
     in_where: bool,
+    *,
+    enclosing_class_name: str | None = None,
 ) -> tuple[list[ResolvedTaintInput], bool]:
-    """Bounded 1-hop cross-file local-import caller search for Python helpers."""
+    """Bounded multi-hop cross-file local-import caller search for Python helpers/methods."""
     if ctx.repo_root is None:
         return [], False
+    cache = ctx.ast_cache or RepoAstCache(
+        ctx.repo_root, max_files_scanned=ctx.budget.max_files_scanned
+    )
+    hop_state = ctx.hop_state or TaintHopState()
     hop_found: list[ResolvedTaintInput] = []
     hop_san = False
-    scanned = 0
+    sites_used = 0
+    next_depth = ctx.helper_depth + 1
 
-    for cand in sorted(ctx.repo_root.rglob("*.py")):
-        if scanned >= _MAX_CROSS_FILE_SCAN:
+    for rel_posix in cache.list_source_files("python"):
+        if sites_used >= ctx.budget.max_call_sites_per_hop:
             break
-        if not cand.is_file():
+        if rel_posix == ctx.file_path:
             continue
-        try:
-            rel_posix = cand.relative_to(ctx.repo_root).as_posix()
-        except ValueError:
+        loaded = cache.get_python_module(rel_posix)
+        if loaded is None:
             continue
-        if rel_posix == ctx.file_path or any(
-            part in _IGNORED_DIRS for part in Path(rel_posix).parts
-        ):
-            continue
-        safe_path = _resolve_repo_file(ctx.repo_root, rel_posix)
-        if safe_path is None:
-            continue
-        scanned += 1
-        try:
-            caller_src = safe_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        caller_src, caller_mod = loaded
         if helper_name not in caller_src:
-            continue
-        try:
-            caller_mod = ast.parse(caller_src, filename=rel_posix)
-        except SyntaxError:
             continue
         direct_aliases, module_aliases = _py_extract_imported_bindings(
             rel_posix, caller_mod, ctx.file_path, helper_name
         )
-        if not direct_aliases and not module_aliases:
+        class_aliases: set[str] = set()
+        if enclosing_class_name:
+            cls_direct, cls_mod = _py_extract_imported_bindings(
+                rel_posix, caller_mod, ctx.file_path, enclosing_class_name
+            )
+            class_aliases = cls_direct
+            module_aliases |= cls_mod
+        if not direct_aliases and not module_aliases and not class_aliases:
             continue
 
         for candidate in ast.walk(caller_mod):
+            if sites_used >= ctx.budget.max_call_sites_per_hop:
+                break
             if not isinstance(candidate, ast.Call):
                 continue
             callee_match = False
@@ -614,7 +770,11 @@ def _py_trace_local_import_callers(
                 callee_match = candidate.func.id in direct_aliases
             elif isinstance(candidate.func, ast.Attribute) and candidate.func.attr == helper_name:
                 recv = _py_attr_chain_text(candidate.func.value)
-                callee_match = recv is not None and recv in module_aliases
+                if recv is not None and (recv in module_aliases or recv in class_aliases):
+                    callee_match = True
+                elif class_aliases:
+                    # Match instance calls like `svc.handle(...)` when `SearchService` is imported
+                    callee_match = True
             if not callee_match:
                 continue
             arg_expr: ast.AST | None = None
@@ -628,6 +788,13 @@ def _py_trace_local_import_callers(
                 continue
             c_line = getattr(candidate, "lineno", 1)
             caller_fn = _py_find_enclosing_fn(caller_mod, c_line)
+            caller_fn_name = getattr(caller_fn, "name", f"line_{c_line}")
+            frame_key = (rel_posix, caller_fn_name, f"call:{helper_name}:{param_name}")
+            if frame_key in ctx.visited_frames:
+                continue
+            if not hop_state.try_consume_hop(next_depth, ctx.budget):
+                break
+            sites_used += 1
             c_defs, c_guards = _py_collect_active_defs_and_guards(caller_fn, c_line)
             caller_param_srcs = _py_extract_handler_param_sources(caller_fn, ctx.route_path)
             hop_step = f"{rel_posix}:{c_line} (call_arg: {helper_name}({param_name}))"
@@ -640,7 +807,12 @@ def _py_trace_local_import_callers(
                 mod=caller_mod,
                 enclosing_fn=caller_fn,
                 route_path=ctx.route_path,
-                helper_depth=1,
+                helper_depth=next_depth,
+                repo_root=ctx.repo_root,
+                budget=ctx.budget,
+                hop_state=hop_state,
+                ast_cache=cache,
+                visited_frames=ctx.visited_frames | {frame_key},
             )
             res, san = _py_resolve_expr(
                 arg_expr,
@@ -749,36 +921,55 @@ def _py_resolve_expr(
                     any_san = any_san or san
                 return out, any_san and not out
             return _rec(node.func.value)
-        # Bounded 1-hop same-file return-value helper tracing
-        if ctx.helper_depth == 0 and ctx.mod is not None and isinstance(node.func, ast.Name):
-            local_fn = _py_find_local_function(ctx.mod, node.func.id)
-            if local_fn is not None:
-                ret_exprs = _py_collect_return_exprs(local_fn)
-                if ret_exprs:
-                    pos_params = [a.arg for a in local_fn.args.args]
-                    kw_params = {a.arg for a in local_fn.args.kwonlyargs}
+        # Bounded multi-hop same-file, same-class, & cross-file return-value helper tracing
+        if ctx.mod is not None and isinstance(node.func, (ast.Name, ast.Attribute)):
+            resolved_callee = _py_resolve_callee_function(node.func, ctx)
+            if resolved_callee is not None:
+                target_file, target_mod, target_fn, is_bound_method = resolved_callee
+                ret_exprs = _py_collect_return_exprs(target_fn)
+                frame_key = (target_file, target_fn.name, "ret")
+                hop_state = ctx.hop_state or TaintHopState()
+                next_depth = ctx.helper_depth + 1
+                if (
+                    ret_exprs
+                    and frame_key not in ctx.visited_frames
+                    and hop_state.try_consume_hop(next_depth, ctx.budget)
+                ):
+                    pos_params = [a.arg for a in target_fn.args.args]
+                    if is_bound_method and pos_params and pos_params[0] in {"self", "cls"}:
+                        pos_params = pos_params[1:]
+                    kw_params = {a.arg for a in target_fn.args.kwonlyargs}
                     bindings: dict[str, tuple[ast.AST, _PyTraceContext, int]] = {}
-                    caller_ctx_1 = replace(ctx, helper_depth=1)
+                    caller_ctx_next = replace(
+                        ctx,
+                        helper_depth=next_depth,
+                        hop_state=hop_state,
+                        visited_frames=ctx.visited_frames | {frame_key},
+                    )
                     for idx, p_name in enumerate(pos_params):
                         if idx < len(node.args):
-                            bindings[p_name] = (node.args[idx], caller_ctx_1, use_line)
+                            bindings[p_name] = (node.args[idx], caller_ctx_next, use_line)
                     for kw in node.keywords:
                         if kw.arg and (kw.arg in pos_params or kw.arg in kw_params):
-                            bindings[kw.arg] = (kw.value, caller_ctx_1, use_line)
+                            bindings[kw.arg] = (kw.value, caller_ctx_next, use_line)
                     ret_found: list[ResolvedTaintInput] = []
                     ret_san = False
                     for ret_line, ret_expr in ret_exprs:
-                        h_defs, h_guards = _py_collect_active_defs_and_guards(local_fn, ret_line)
+                        h_defs, h_guards = _py_collect_active_defs_and_guards(target_fn, ret_line)
                         helper_ctx = replace(
                             ctx,
+                            file_path=target_file,
                             defs=h_defs,
                             guards=h_guards,
                             handler_param_sources={},
-                            enclosing_fn=local_fn,
-                            helper_depth=1,
+                            mod=target_mod,
+                            enclosing_fn=target_fn,
+                            helper_depth=next_depth,
                             param_bindings=bindings,
+                            hop_state=hop_state,
+                            visited_frames=ctx.visited_frames | {frame_key},
                         )
-                        hop_step = f"{ctx.file_path}:{ret_line} (return_helper: {node.func.id})"
+                        hop_step = f"{target_file}:{ret_line} (return_helper: {target_fn.name})"
                         res, san = _py_resolve_expr(
                             ret_expr,
                             helper_ctx,
@@ -830,31 +1021,46 @@ def _py_resolve_expr(
                 )
             ], False
 
-        # Bounded 1-hop intra-file (or local-import) helper parameter tracing.
+        # Bounded multi-hop intra-file, same-class, & cross-file helper parameter tracing.
         if (
-            ctx.helper_depth == 0
-            and ctx.mod is not None
+            ctx.mod is not None
             and isinstance(ctx.enclosing_fn, (ast.FunctionDef, ast.AsyncFunctionDef))
         ):
-            fn_params = [a.arg for a in ctx.enclosing_fn.args.args]
+            encl_cls = _py_find_enclosing_class(ctx.mod, ctx.enclosing_fn)
+            raw_fn_params = [a.arg for a in ctx.enclosing_fn.args.args]
+            is_method = encl_cls is not None and bool(raw_fn_params) and raw_fn_params[0] in {
+                "self",
+                "cls",
+            }
+            eff_pos_params = raw_fn_params[1:] if is_method else raw_fn_params
             kw_params = [a.arg for a in ctx.enclosing_fn.args.kwonlyargs]
-            if node.id in fn_params or node.id in kw_params:
-                param_idx = fn_params.index(node.id) if node.id in fn_params else None
+            if node.id in eff_pos_params or node.id in kw_params:
+                param_idx = eff_pos_params.index(node.id) if node.id in eff_pos_params else None
                 helper_name = ctx.enclosing_fn.name
                 h_start = ctx.enclosing_fn.lineno
                 h_end = getattr(ctx.enclosing_fn, "end_lineno", h_start)
+                hop_state = ctx.hop_state or TaintHopState()
+                next_depth = ctx.helper_depth + 1
                 hop_found: list[ResolvedTaintInput] = []
                 hop_san = False
                 same_file_calls = 0
                 for candidate in ast.walk(ctx.mod):
+                    if same_file_calls >= ctx.budget.max_call_sites_per_hop:
+                        break
                     if not isinstance(candidate, ast.Call):
                         continue
                     c_line = getattr(candidate, "lineno", 0)
                     if h_start <= c_line <= h_end:
                         continue
-                    if not (
+                    direct_match = (
                         isinstance(candidate.func, ast.Name) and candidate.func.id == helper_name
-                    ):
+                    )
+                    method_match = (
+                        is_method
+                        and isinstance(candidate.func, ast.Attribute)
+                        and candidate.func.attr == helper_name
+                    )
+                    if not (direct_match or method_match):
                         continue
                     arg_expr = None
                     for kw in candidate.keywords:
@@ -869,8 +1075,14 @@ def _py_resolve_expr(
                         arg_expr = candidate.args[param_idx]
                     if arg_expr is None:
                         continue
-                    same_file_calls += 1
                     caller_fn = _py_find_enclosing_fn(ctx.mod, c_line)
+                    caller_fn_name = getattr(caller_fn, "name", f"line_{c_line}")
+                    frame_key = (ctx.file_path, caller_fn_name, f"call:{helper_name}:{node.id}")
+                    if frame_key in ctx.visited_frames:
+                        continue
+                    if not hop_state.try_consume_hop(next_depth, ctx.budget):
+                        break
+                    same_file_calls += 1
                     c_defs, c_guards = _py_collect_active_defs_and_guards(caller_fn, c_line)
                     caller_param_srcs = _py_extract_handler_param_sources(caller_fn, ctx.route_path)
                     hop_step = f"{ctx.file_path}:{c_line} (call_arg: {helper_name}({node.id}))"
@@ -880,7 +1092,9 @@ def _py_resolve_expr(
                         guards=c_guards,
                         handler_param_sources=caller_param_srcs,
                         enclosing_fn=caller_fn,
-                        helper_depth=1,
+                        helper_depth=next_depth,
+                        hop_state=hop_state,
+                        visited_frames=ctx.visited_frames | {frame_key},
                     )
                     res, san = _py_resolve_expr(
                         arg_expr,
@@ -894,7 +1108,13 @@ def _py_resolve_expr(
                     hop_san = hop_san or san
                 if same_file_calls == 0 and ctx.repo_root is not None:
                     return _py_trace_local_import_callers(
-                        ctx, helper_name, node.id, param_idx, trail, in_where
+                        ctx,
+                        helper_name,
+                        node.id,
+                        param_idx,
+                        trail,
+                        in_where,
+                        enclosing_class_name=encl_cls.name if encl_cls is not None else None,
                     )
                 return hop_found, hop_san and not hop_found
 
@@ -931,18 +1151,24 @@ def _analyze_python_sink(
     handler_span: tuple[int, int] | None,
     route_path: str | None = None,
     repo_root: Path | None = None,
+    max_hop_depth: int = DEFAULT_MAX_HOP_DEPTH,
+    ast_cache: RepoAstCache | None = None,
+    parsed_mod: ast.Module | None = None,
 ) -> AstTaintTraceResult:
     lines = content_str.splitlines()
     raw_line = lines[sink_line - 1].strip() if 1 <= sink_line <= len(lines) else None
-    try:
-        mod = ast.parse(content_str, filename=file_path)
-    except SyntaxError:
-        return AstTaintTraceResult(
-            file_path=file_path,
-            sink_line=sink_line,
-            sink_kind=sink_kind,
-            sink_code_line=raw_line,
-        )
+    if parsed_mod is not None:
+        mod = parsed_mod
+    else:
+        try:
+            mod = ast.parse(content_str, filename=file_path)
+        except SyntaxError:
+            return AstTaintTraceResult(
+                file_path=file_path,
+                sink_line=sink_line,
+                sink_kind=sink_kind,
+                sink_code_line=raw_line,
+            )
 
     enclosing_fn = _py_find_enclosing_fn(mod, sink_line)
     eff_start = handler_span[0] if handler_span else getattr(enclosing_fn, "lineno", 1)
@@ -1065,6 +1291,13 @@ def _analyze_python_sink(
         )
 
     sink_step = f"{file_path}:{sink_line} (sink: {raw_line or 'sink_call'})"
+    budget = TaintHopBudget(max_hop_depth=max(0, max_hop_depth))
+    hop_state = TaintHopState()
+    eff_cache = ast_cache or (
+        RepoAstCache(repo_root, max_files_scanned=budget.max_files_scanned)
+        if repo_root is not None
+        else None
+    )
     ctx = _PyTraceContext(
         file_path=file_path,
         defs=defs,
@@ -1076,6 +1309,9 @@ def _analyze_python_sink(
         route_path=route_path,
         helper_depth=0,
         repo_root=repo_root,
+        budget=budget,
+        hop_state=hop_state,
+        ast_cache=eff_cache,
     )
     all_resolved: list[ResolvedTaintInput] = []
     any_sanitized = False
@@ -1104,6 +1340,8 @@ def _analyze_python_sink(
             is_sanitized_or_parameterized=True,
             sanitization_reason="Pre-sink sanitizer, numeric coercion, or strict regex guard",
             candidate_input_names_in_handler=tuple(sorted(candidate_names)),
+            hop_count=hop_state.max_depth_reached,
+            hop_budget_exhausted=hop_state.budget_exhausted,
         )
 
     steps = list(unique_resolved[0].propagation_steps) if unique_resolved else []
@@ -1118,6 +1356,8 @@ def _analyze_python_sink(
         resolved_sources=unique_resolved,
         dataflow_steps=tuple(steps),
         candidate_input_names_in_handler=tuple(sorted(candidate_names)),
+        hop_count=hop_state.max_depth_reached,
+        hop_budget_exhausted=hop_state.budget_exhausted,
     )
 
 
@@ -1129,8 +1369,10 @@ def trace_intraprocedural_sink_taint(
     sink_kind: SinkKind,
     handler_span: tuple[int, int] | None = None,
     route_path: str | None = None,
+    max_hop_depth: int = DEFAULT_MAX_HOP_DEPTH,
+    ast_cache: RepoAstCache | None = None,
 ) -> AstTaintTraceResult:
-    """Run intra-procedural (+ 1-hop helper) AST backward slicing for a JS/TS or Python sink."""
+    """Run bounded multi-hop AST backward slicing for a JS/TS or Python sink."""
     norm_file_path = posixpath.normpath(file_path.replace("\\", "/")).lstrip("./")
     resolved = _resolve_repo_file(repo_root, norm_file_path)
     if resolved is None:
@@ -1141,16 +1383,17 @@ def trace_intraprocedural_sink_taint(
         )
 
     root_resolved = Path(repo_root).resolve()
+    eff_cache = ast_cache if ast_cache is not None else RepoAstCache(root_resolved)
     suffix = resolved.suffix.lower()
     if suffix in _JS_SUFFIXES or suffix in _TS_SUFFIXES:
-        try:
-            content_bytes = resolved.read_bytes()
-        except OSError:
+        loaded_js = eff_cache.get_js_ts_tree(norm_file_path)
+        if loaded_js is None:
             return AstTaintTraceResult(
                 file_path=norm_file_path,
                 sink_line=sink_line,
                 sink_kind=sink_kind,
             )
+        content_bytes, _decoded, parsed_tree = loaded_js
         return _analyze_js_ts_sink(
             content_bytes,
             file_path=norm_file_path,
@@ -1160,17 +1403,20 @@ def trace_intraprocedural_sink_taint(
             handler_span=handler_span,
             route_path=route_path,
             repo_root=root_resolved,
+            max_hop_depth=max_hop_depth,
+            ast_cache=eff_cache,
+            parsed_tree=parsed_tree,
         )
 
     if suffix == ".py":
-        try:
-            content_str = resolved.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        loaded_py = eff_cache.get_python_module(norm_file_path)
+        if loaded_py is None:
             return AstTaintTraceResult(
                 file_path=norm_file_path,
                 sink_line=sink_line,
                 sink_kind=sink_kind,
             )
+        content_str, parsed_mod = loaded_py
         return _analyze_python_sink(
             content_str,
             file_path=norm_file_path,
@@ -1179,6 +1425,9 @@ def trace_intraprocedural_sink_taint(
             handler_span=handler_span,
             route_path=route_path,
             repo_root=root_resolved,
+            max_hop_depth=max_hop_depth,
+            ast_cache=eff_cache,
+            parsed_mod=parsed_mod,
         )
 
     return AstTaintTraceResult(

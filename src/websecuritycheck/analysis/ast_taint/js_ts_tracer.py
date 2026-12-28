@@ -898,11 +898,14 @@ def _analyze_js_ts_sink(
     handler_span: tuple[int, int] | None,
     route_path: str | None,
     repo_root: Path | None = None,
+    max_hop_depth: int = 4,
+    ast_cache: Any = None,
+    parsed_tree: Any = None,
 ) -> AstTaintTraceResult:
     text_lines = content_bytes.decode("utf-8", errors="replace").splitlines()
     raw_line = text_lines[sink_line - 1].strip() if 1 <= sink_line <= len(text_lines) else None
 
-    tree = _js_parse(content_bytes, is_ts=is_ts)
+    tree = parsed_tree if parsed_tree is not None else _js_parse(content_bytes, is_ts=is_ts)
     if tree is None:
         return AstTaintTraceResult(
             file_path=file_path,
