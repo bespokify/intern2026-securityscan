@@ -42,6 +42,47 @@ def test_estimate_llm_cost_usd_matches_models_and_cached_tokens() -> None:
     assert unknown_basis is None
 
 
+def test_estimate_llm_cost_usd_supports_gpt5_and_gpt6_terra_pricing() -> None:
+    cost_terra, basis_terra = estimate_llm_cost_usd(
+        "openai:gpt-6.1-terra",
+        input_tokens=10_000,
+        output_tokens=2_000,
+        cached_input_tokens=4_000,
+    )
+    # 6k uncached @ $1.00/1M = 0.006, 4k cached @ $0.05/1M = 0.0002, 2k out @ $5.00/1M = 0.01
+    assert cost_terra == pytest.approx(0.0162, abs=1e-6)
+    assert basis_terra is not None and "gpt-6.1-terra" in basis_terra
+
+    cost_terra_dated, basis_terra_dated = estimate_llm_cost_usd(
+        "openai:GPT-6.1-Terra-2026-10-26",
+        input_tokens=10_000,
+        output_tokens=2_000,
+        cached_input_tokens=4_000,
+    )
+    assert cost_terra_dated == pytest.approx(0.0162, abs=1e-6)
+    assert basis_terra_dated == basis_terra
+
+    cost_54, basis_54 = estimate_llm_cost_usd("openai:gpt-5.4", 20_000, 4_000)
+    # 20k @ $2.50/1M = 0.05, 4k @ $15.00/1M = 0.06 => $0.11
+    assert cost_54 == pytest.approx(0.11, abs=1e-6)
+    assert basis_54 is not None and "gpt-5.4" in basis_54
+
+    cost_52, basis_52 = estimate_llm_cost_usd("openai:gpt-5.2", 20_000, 4_000)
+    # 20k @ $1.75/1M = 0.035, 4k @ $14.00/1M = 0.056 => $0.091
+    assert cost_52 == pytest.approx(0.091, abs=1e-6)
+    assert basis_52 is not None and "gpt-5.2" in basis_52
+
+    cost_5_mini, basis_5_mini = estimate_llm_cost_usd("openai:gpt-5-mini", 20_000, 4_000)
+    # 20k @ $0.25/1M = 0.005, 4k @ $2.00/1M = 0.008 => $0.013 (must not match gpt-5)
+    assert cost_5_mini == pytest.approx(0.013, abs=1e-6)
+    assert basis_5_mini is not None and "gpt-5-mini" in basis_5_mini
+
+    cost_5, basis_5 = estimate_llm_cost_usd("openai:gpt-5", 20_000, 4_000)
+    # 20k @ $1.25/1M = 0.025, 4k @ $10.00/1M = 0.04 => $0.065
+    assert cost_5 == pytest.approx(0.065, abs=1e-6)
+    assert basis_5 is not None and "gpt-5 (" in basis_5
+
+
 def test_metered_planner_captures_openai_parse_usage_and_restores_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

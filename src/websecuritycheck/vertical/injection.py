@@ -161,6 +161,11 @@ class LlmUsageSummary:
 
 #: Published per-1M-token USD rates: (input, cached_input, output).
 _MODEL_PRICING_PER_MILLION_USD: dict[str, tuple[float, float, float]] = {
+    "gpt-6.1-terra": (1.00, 0.05, 5.00),
+    "gpt-5.4": (2.50, 0.25, 15.00),
+    "gpt-5.2": (1.75, 0.18, 14.00),
+    "gpt-5-mini": (0.25, 0.025, 2.00),
+    "gpt-5": (1.25, 0.125, 10.00),
     "gpt-4o-mini": (0.15, 0.075, 0.60),
     "gpt-4o": (2.50, 1.25, 10.00),
     "gpt-4.1-nano": (0.10, 0.025, 0.40),
