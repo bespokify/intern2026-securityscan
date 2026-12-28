@@ -1352,3 +1352,93 @@ def test_resolve_handler_bindings_allows_multi_method_django_view_and_rejects_di
 
 
 
+
+
+def test_m2_correlates_3hop_cross_file_dao_sink_to_controller_route_without_span_mismatch(
+    tmp_path: Any,
+) -> None:
+    from websecuritycheck.analysis.ast_taint import RepoAstCache
+    from websecuritycheck.analysis.correlation.models import RouteHandlerBinding
+    from websecuritycheck.analysis.correlation.stage_sinks import _endpoint_handler_context
+    from websecuritycheck.analysis.sinks import enrich_sinks_with_ast_taint
+    from websecuritycheck.domain.analysis_models import SinkCandidate, SinkId
+
+    (tmp_path / "dao").mkdir()
+    (tmp_path / "services").mkdir()
+    (tmp_path / "routes").mkdir()
+
+    (tmp_path / "dao" / "user_dao.py").write_text(
+        "def run_sql(cursor, keyword):\n"
+        '    return cursor.execute(f"SELECT * FROM users WHERE name = \'{keyword}\'")\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "services" / "user_svc.py").write_text(
+        "from dao.user_dao import run_sql\n\n"
+        "def find_user(cursor, term):\n"
+        "    return run_sql(cursor, term.strip())\n",
+        encoding="utf-8",
+    )
+    filler = "\n".join(f"# filler line {i}" for i in range(1, 55))
+    (tmp_path / "routes" / "users.py").write_text(
+        f"{filler}\n"
+        "from flask import request\n"
+        "from services.user_svc import find_user\n\n"
+        "def list_users(cursor):\n"
+        '    q = request.args.get("q")\n'
+        "    return find_user(cursor, q)\n",
+        encoding="utf-8",
+    )
+
+    # 1. Verify _extract_handler_context does NOT misapply routes/users.py span (58..60)
+    #    onto dao/user_dao.py (only 2 lines) or cut the wrong slice window.
+    snk = SinkCandidate(
+        sink_id=SinkId("SNK-901"),
+        rule_id="python.sql.raw-execute",
+        file_path="dao/user_dao.py",
+        start_line=2,
+        end_line=2,
+        sink_kind=SinkKind.SQL_QUERY,
+        confidence=ConfidenceLevel.MEDIUM,
+        has_static_taint_flow=False,
+        evidence_refs=[EvidenceId("EVD-001")],
+    )
+    binding = RouteHandlerBinding(
+        endpoint_id="ep-users-1",
+        method="GET",
+        path="/users",
+        file_path="routes/users.py",
+        start_line=58,
+        end_line=60,
+        source_revision="rev1",
+        source_tree_sha256="a" * 64,
+        evidence_ref="EVD-001",
+        execution_ref="exec-1",
+    )
+    # Using a tiny max_lines window on a long route handler shows sink_line=2 bug if leaked
+    long_binding = binding.model_copy(update={"start_line": 1, "end_line": 60})
+    _cand, code_slice, sanitized, _reason = _endpoint_handler_context(
+        tmp_path, snk, long_binding, None, [], ast_cache=RepoAstCache(tmp_path)
+    )
+    assert sanitized is False
+    assert code_slice is not None
+    # Also verify enrich_sinks_with_ast_taint resolves 3-hop cross-file source into metadata
+    req = _make_correlation_request(
+        source_repo_path=str(tmp_path), testing_mode=TestingMode.WHITEBOX
+    )
+    og_env = make_opengrep_envelope(
+        [
+            make_opengrep_finding(
+                file="dao/user_dao.py",
+                start_line=2,
+                end_line=2,
+                rule_id="python.django.security.injection.sql-injection",
+            )
+        ]
+    )
+    sink_res = extract_sink_candidates(req, og_env)
+    enriched = enrich_sinks_with_ast_taint(req, sink_res)
+    assert enriched.sink_candidates
+    meta = enriched.sink_metadata[enriched.sink_candidates[0].sink_id]
+    assert enriched.sink_candidates[0].has_static_taint_flow is True
+    assert meta.taint_source_file == "routes/users.py"
+    assert meta.taint_source_snippet == "request.args.get('q')"

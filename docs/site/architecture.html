@@ -127,7 +127,7 @@
               <tr>
                 <td><b>Opengrep + AST Taint</b></td>
                 <td><code>analysis/opengrep_adapter/</code><br><code>analysis/ast_taint/</code></td>
-                <td>Runs curated OWASP A05 rulepacks via <b>Opengrep</b>, then performs intraprocedural backward def-use <b>AST</b> slicing inside request handlers to verify source-to-sink dataflow and recover HTTP parameter names/locations.</td>
+                <td>Runs curated OWASP A05 rulepacks via <b>Opengrep</b>, then performs bounded multi-hop inter-procedural &amp; cross-file backward def-use <b>AST</b> slicing (up to 4 hops across routes, services, class methods, and imported helpers with cycle guards and per-run <code>RepoAstCache</code>) to verify source-to-sink dataflow and recover HTTP parameter names/locations.</td>
               </tr>
               <tr>
                 <td><b>Hardcoded Secrets</b></td>
