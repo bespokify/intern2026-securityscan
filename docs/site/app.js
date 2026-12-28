@@ -539,4 +539,28 @@
       });
     });
   });
+
+  // Internals pipeline mode filter (architecture.html)
+  var intModeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-int-mode]"));
+  var intStageCards = Array.prototype.slice.call(
+    document.querySelectorAll("[data-int-pipeline] [data-int-modes]")
+  );
+  if (intModeBtns.length && intStageCards.length) {
+    intModeBtns.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var selected = btn.dataset.intMode || "all";
+        intModeBtns.forEach(function (b) {
+          var active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        intStageCards.forEach(function (card) {
+          var modes = (card.dataset.intModes || "").split(",");
+          var match = selected === "all" || modes.indexOf(selected) !== -1;
+          card.classList.toggle("is-dimmed", !match);
+          card.classList.toggle("is-highlighted", selected !== "all" && match);
+        });
+      });
+    });
+  }
 })();
