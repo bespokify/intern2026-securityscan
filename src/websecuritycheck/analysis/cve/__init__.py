@@ -42,6 +42,11 @@ from .provider import (
     LocalSeedCVEProvider,
     VulnerabilityKnowledgeProvider,
 )
+from .repo_audit import (
+    DependencyCveRecord,
+    RepoCveAuditResult,
+    scan_repository_cves,
+)
 from .version_matcher import (
     evaluate_version_applicability,
     normalize_technology_fingerprint,
@@ -60,6 +65,7 @@ __all__ = [
     "CVEExtractionResult",
     "CVEProviderError",
     "CachedOSVCVEProvider",
+    "DependencyCveRecord",
     "InjectionScopeEvaluation",
     "InjectionScopePolicy",
     "InjectionScopeStatus",
@@ -70,6 +76,7 @@ __all__ = [
     "ManifestExtractionResult",
     "ManifestTechSeedingResult",
     "ProductMatchKind",
+    "RepoCveAuditResult",
     "TrustedInjectionClassification",
     "VersionApplicability",
     "VersionScheme",
@@ -80,5 +87,6 @@ __all__ = [
     "extract_dependency_manifests",
     "normalize_technology_fingerprint",
     "osv_record_to_advisories",
+    "scan_repository_cves",
     "seed_manifest_technologies",
 ]

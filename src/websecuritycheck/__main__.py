@@ -314,14 +314,19 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             auth_headers=headers or None,
             auth_config_path=auth_config_path,
             with_canary=bool(args.with_canary),
+            live_osv=bool(args.live_osv),
+            with_nuclei=bool(args.with_nuclei),
             baseline_path=args.baseline or None,
         )
     )
     print(
-        f"findings={len(report.findings)} suppressed={report.suppressed_count} "
+        f"findings={len(report.findings)} cves={len(report.cve_findings)} "
+        f"suppressed={report.suppressed_count} "
         f"baseline_filtered={report.baseline_filtered_count} "
         f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
+    for warn in report.warnings:
+        print(f"warning: {redact_inline_text(warn, max_chars=490)}", file=sys.stderr)
     for err in report.operational_errors:
         print(f"error: {redact_inline_text(err, max_chars=490)}", file=sys.stderr)
     if args.output_dir:
@@ -396,6 +401,8 @@ def _cmd_full(args: argparse.Namespace) -> int:
                 auth_headers=headers or None,
                 auth_config_path=auth_config_path,
                 with_canary=False,
+                live_osv=bool(args.live_osv),
+                with_nuclei=bool(args.with_nuclei),
                 baseline_path=args.baseline or None,
             )
         )
@@ -451,6 +458,9 @@ def _cmd_full(args: argparse.Namespace) -> int:
         f"full: audit_gate={audit_gate} scan_status={scan_status} "
         f"scan_confirmed={confirmed_count} exit_code={exit_code}"
     )
+    if audit_report is not None:
+        for warn in audit_report.warnings:
+            print(f"warning: {redact_inline_text(warn, max_chars=490)}", file=sys.stderr)
     if scan_report is not None and getattr(scan_report, "llm_usage", None) is not None:
         usage = scan_report.llm_usage
         cost_str = (
@@ -509,8 +519,13 @@ def _cmd_full(args: argparse.Namespace) -> int:
                     "gate_decision": audit_report.gate_decision,
                     "exit_code": audit_report.exit_code,
                     "findings_count": len(audit_report.findings),
+                    "cve_findings_count": len(audit_report.cve_findings),
                     "suppressed_count": audit_report.suppressed_count,
                     "baseline_filtered_count": audit_report.baseline_filtered_count,
+                    "warnings": [
+                        redact_inline_text(str(w), max_chars=490)
+                        for w in audit_report.warnings
+                    ],
                     "operational_errors": [
                         redact_inline_text(str(e), max_chars=490)
                         for e in audit_report.operational_errors
@@ -638,7 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser(
         "audit",
         aliases=["predeploy"],
-        help="run fast deterministic security audit (secrets, auth guards, misconfigurations)",
+        help="run fast deterministic security audit (secrets, auth guards, misconfigs, CVEs)",
     )
     audit.add_argument("--target", required=True, help="base URL of the staging/local app")
     audit.add_argument("--source", help="optional path to local source repository")
@@ -660,6 +675,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="with_canary",
         help="also run M1 recon + A05 Canary triage and merge into UnifiedFinding report",
+    )
+    audit.add_argument(
+        "--live-osv",
+        action="store_true",
+        dest="live_osv",
+        help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
+    )
+    audit.add_argument(
+        "--with-nuclei",
+        action="store_true",
+        dest="with_nuclei",
+        help="also run SHA-256-allowlisted GET-only Nuclei CVE/exposure checks against target",
     )
     audit.add_argument(
         "--baseline",
@@ -703,6 +730,18 @@ def build_parser() -> argparse.ArgumentParser:
     full.add_argument(
         "--baseline",
         help="path to previous audit JSON report to filter out already-known finding_ids",
+    )
+    full.add_argument(
+        "--live-osv",
+        action="store_true",
+        dest="live_osv",
+        help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
+    )
+    full.add_argument(
+        "--with-nuclei",
+        action="store_true",
+        dest="with_nuclei",
+        help="also run SHA-256-allowlisted GET-only Nuclei CVE/exposure checks during audit",
     )
     full.add_argument(
         "--model",

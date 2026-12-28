@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import Field
 
 from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
+from websecuritycheck.analysis.cve.repo_audit import DependencyCveRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
@@ -270,7 +271,9 @@ def is_sensitive_auth_path(path: str) -> bool:
 def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     """Map an M3 proof-verified ConfirmedFinding into UnifiedFinding."""
     cat = normalize_category(item.category)
-    is_unauth = item.source.upper() == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
+    src_upper = item.source.upper()
+    is_unauth = src_upper == "UNAUTH_ACCESS_CHECK" or cat == "BROKEN_ACCESS_CONTROL"
+    is_nuclei = src_upper == "NUCLEI_SAFE_CHECK"
     if is_unauth:
         tax = CATEGORY_TAXONOMY["BROKEN_ACCESS_CONTROL"]
         source_layer = "AUTH_M3_UNAUTH"
@@ -278,6 +281,14 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         cwe = tax.cwe_id
         remediation = tax.remediation
         rule_id = "UNAUTH_ACCESS_CHECK"
+    elif is_nuclei:
+        tax = lookup_category_taxonomy(cat)
+        source_layer = "CVE_NUCLEI_CONFIRMED"
+        owasp = tax.owasp_category
+        explicit_cwe = (item.cwe or "").strip().upper()
+        cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
+        remediation = tax.remediation
+        rule_id = item.rule_id or f"NUCLEI:{cat}"
     else:
         tax = lookup_category_taxonomy(cat)
         source_layer = "M3_CONFIRMED"
@@ -297,6 +308,8 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     safe_ep = redact_endpoint(item.endpoint)
     location = _format_location(file_path=item.file_path, line=item.line, endpoint=safe_ep)
     param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
+    sev = normalize_severity(item.severity, default="HIGH")
+    is_blocker = sev in {"CRITICAL", "HIGH"} if is_nuclei else True
     return UnifiedFinding(
         finding_id=compute_finding_id(
             category=cat,
@@ -307,7 +320,7 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         source_layers=(source_layer,),
         owasp_category=owasp,
         cwe_id=cwe,
-        severity=normalize_severity(item.severity, default="HIGH"),
+        severity=sev,
         confidence="CONFIRMED",
         title=f"Confirmed {cat.replace('_', ' ').title()}{param_suffix}",
         location=location,
@@ -319,7 +332,7 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         line=item.line,
         endpoint=safe_ep,
         parameter=item.parameter,
-        is_deploy_blocker=True,
+        is_deploy_blocker=is_blocker,
     )
 
 
@@ -525,4 +538,51 @@ def map_config_to_unified(item: ConfigFinding, *, target_url: str) -> UnifiedFin
         category="WEB_CONFIG",
         endpoint=safe_target,
         is_deploy_blocker=False,
+    )
+
+
+def map_cve_to_unified(item: DependencyCveRecord) -> UnifiedFinding:
+    """Map a DependencyCveRecord into canonical UnifiedFinding (OWASP A03:2025)."""
+    tax = CATEGORY_TAXONOMY["KNOWN_CVE"]
+    rule_id = f"CVE:{item.cve_id}"
+    pkg_spec = f"{item.package_name}@{item.package_version}"
+    location = f"{item.manifest_file} ({item.ecosystem}:{pkg_spec})"
+    cvss_part = f" CVSS={item.cvss_score:.1f}" if item.cvss_score is not None else ""
+    url_part = (
+        f" Advisory: {_safe_redact_url(item.advisory_url)}" if item.advisory_url else ""
+    )
+    evidence = redact_inline_text(
+        f"{item.cve_id} ({item.injection_subtype}{cvss_part}) affects "
+        f"{item.ecosystem}:{pkg_spec} [range: {item.affected_range}]. "
+        f"{item.summary}{url_part}",
+        max_chars=490,
+    )
+    remediation = redact_inline_text(
+        f"Upgrade {item.package_name} ({item.ecosystem}) in {item.manifest_file} "
+        f"outside affected range '{item.affected_range}' and re-run dependency CVE checks."
+        f"{url_part}",
+        max_chars=490,
+    )
+    explicit_cwe = (item.cwe_id or "").strip().upper()
+    cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
+
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category="KNOWN_CVE",
+            location_key=f"{item.ecosystem}:{item.package_name}@{item.package_version}",
+            rule_id=rule_id,
+        ),
+        source_layers=("CVE_DEPENDENCY",),
+        owasp_category=tax.owasp_category,
+        cwe_id=cwe,
+        severity=normalize_severity(item.severity, default="HIGH"),
+        confidence=normalize_confidence(item.confidence, default="MEDIUM"),
+        title=f"Known Vulnerability {item.cve_id} in {pkg_spec}",
+        location=location,
+        evidence_excerpt=evidence,
+        remediation=remediation,
+        rule_id=rule_id,
+        category="KNOWN_CVE",
+        file_path=item.manifest_file,
+        is_deploy_blocker=item.is_deploy_blocker,
     )

@@ -91,11 +91,20 @@ def render_predeploy_sarif(report: Any) -> dict[str, Any]:
         {
             "executionSuccessful": not report.operational_errors,
             "toolExecutionNotifications": [
-                {
-                    "level": "error",
-                    "message": {"text": redact_inline_text(err, max_chars=490)},
-                }
-                for err in report.operational_errors
+                *(
+                    {
+                        "level": "error",
+                        "message": {"text": redact_inline_text(err, max_chars=490)},
+                    }
+                    for err in report.operational_errors
+                ),
+                *(
+                    {
+                        "level": "warning",
+                        "message": {"text": redact_inline_text(warn, max_chars=490)},
+                    }
+                    for warn in getattr(report, "warnings", ())
+                ),
             ],
         }
     ]

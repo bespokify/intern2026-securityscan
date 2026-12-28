@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surface
+from .analysis.cve.repo_audit import DependencyCveRecord, scan_repository_cves
 from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
 from .checks.misconfig_audit import run_misconfig_probes_detailed
@@ -36,6 +37,7 @@ from .results.unified import (
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
+    map_cve_to_unified,
     map_misconfig_to_unified,
     map_potential_to_unified,
     map_secret_to_unified,
@@ -100,6 +102,7 @@ def build_predeploy_report(
     target_url: str,
     mode: str = "HYBRID",
     m3_results: Sequence[tuple[PlanExecutionResult, Mapping[str, Any]]] = (),
+    confirmed_findings: Sequence[ConfirmedFinding] = (),
     canary_result: CanaryRunResult | None = None,
     endpoint_lookup: Mapping[str, str] | None = None,
     potential_findings: Sequence[PotentialFinding] = (),
@@ -107,13 +110,15 @@ def build_predeploy_report(
     secret_findings: Sequence[SecretFindingRecord] = (),
     auth_guard_anomalies: Sequence[AuthGuardSurfaceRecord] = (),
     misconfig_findings: Sequence[MisconfigAuditRecord] = (),
+    cve_findings: Sequence[DependencyCveRecord] = (),
     gate_policy: DeployGatePolicy | None = None,
+    warnings: Sequence[str] = (),
     operational_errors: Sequence[str] = (),
     source_dir: str | Path | None = None,
     baseline_ids: AbstractSet[str] | Mapping[str, str] | None = None,
 ) -> PreDeployScanReport:
     """Aggregate M3 confirmed proofs, Canary/static potentials, and web config findings."""
-    confirmed: list[ConfirmedFinding] = []
+    confirmed: list[ConfirmedFinding] = list(confirmed_findings)
     potentials: list[PotentialFinding] = list(potential_findings)
     configs: list[ConfigFinding] = []
     budget_used = 0
@@ -174,6 +179,7 @@ def build_predeploy_report(
     raw_unified.extend(map_secret_to_unified(s) for s in secret_findings)
     raw_unified.extend(map_auth_guard_to_unified(a) for a in auth_guard_anomalies)
     raw_unified.extend(map_misconfig_to_unified(m) for m in misconfig_findings)
+    raw_unified.extend(map_cve_to_unified(cve) for cve in cve_findings)
     raw_unified.extend(map_config_to_unified(cfg, target_url=target_url) for cfg in configs)
 
     # Order: static ignore (exempting dynamic/confirmed runtime findings)
@@ -181,7 +187,14 @@ def build_predeploy_report(
     suppressed_count = 0
     if source_dir is not None:
         dynamic_or_confirmed = frozenset(
-            {"M3_CONFIRMED", "AUTH_M3_UNAUTH", "CANARY", "MISCONFIG_DYNAMIC", "CONFIG_PASSIVE"}
+            {
+                "M3_CONFIRMED",
+                "CVE_NUCLEI_CONFIRMED",
+                "AUTH_M3_UNAUTH",
+                "CANARY",
+                "MISCONFIG_DYNAMIC",
+                "CONFIG_PASSIVE",
+            }
         )
         static_only = [
             f for f in raw_unified if not (dynamic_or_confirmed & set(f.source_layers))
@@ -211,7 +224,9 @@ def build_predeploy_report(
         secret_findings=list(secret_findings),
         auth_guard_anomalies=list(auth_guard_anomalies),
         misconfig_findings=list(misconfig_findings),
+        cve_findings=list(cve_findings),
         gate_policy=gate_policy or DeployGatePolicy(),
+        warnings=list(warnings),
         operational_errors=list(operational_errors),
         requests_budget_used=budget_used,
         suppressed_count=suppressed_count,
@@ -309,15 +324,20 @@ async def run_predeploy_sdk_checklist(
     timeout_seconds: float = 10.0,
     transport: Any = None,
     with_canary: bool = False,
+    live_osv: bool = False,
+    with_nuclei: bool = False,
     baseline_path: str | Path | None = None,
     canary_runner: Callable[..., Awaitable[tuple[CanaryRunResult, Mapping[str, str]]]]
     | None = None,
 ) -> PreDeployScanReport:
-    """Run deterministic SDK checklist (Secrets, Auth-Guard, Misconfig, optional Canary)."""
+    """Run deterministic SDK checklist (Secrets, Auth-Guard, Misconfig, CVE, optional Canary)."""
     scope = list(authorized_scope) if authorized_scope else [target_url]
     secrets: list[SecretFindingRecord] = []
     auth_anomalies: list[AuthGuardSurfaceRecord] = []
     misconfigs: list[MisconfigAuditRecord] = []
+    cves: list[DependencyCveRecord] = []
+    nuclei_confirmed: list[ConfirmedFinding] = []
+    op_warnings: list[str] = []
     op_errors: list[str] = []
     canary_result: CanaryRunResult | None = None
     endpoint_lookup: dict[str, str] = {}
@@ -367,6 +387,18 @@ async def run_predeploy_sdk_checklist(
             ag_res = analyze_auth_guard_surface(repo)
             auth_anomalies.extend(ag_res.anomalies)
             misconfigs.extend(scan_repository_misconfigurations(repo))
+            try:
+                cve_res = await scan_repository_cves(
+                    repo,
+                    live_osv=live_osv,
+                    timeout_seconds=min(timeout_seconds, 5.0),
+                )
+                cves.extend(cve_res.findings)
+                op_warnings.extend(cve_res.warnings)
+            except Exception as exc:
+                op_errors.append(
+                    f"Dependency CVE audit failed: {redact_text(str(exc), max_chars=400)}"
+                )
 
     try:
         probe_result = await run_misconfig_probes_detailed(
@@ -438,6 +470,25 @@ async def run_predeploy_sdk_checklist(
                 f"A05 Canary triage failed: {redact_text(str(exc), max_chars=400)}"
             )
 
+    if with_nuclei:
+        from .checks.nuclei_audit import run_allowlisted_nuclei_audit
+
+        try:
+            nuclei_res = await run_allowlisted_nuclei_audit(
+                target_url,
+                authorized_scope=scope,
+                cve_findings=cves,
+                auth_headers=effective_headers or None,
+                timeout_seconds=max(timeout_seconds, 15.0),
+            )
+            nuclei_confirmed.extend(nuclei_res.confirmed_findings)
+            op_warnings.extend(nuclei_res.warnings)
+            op_errors.extend(nuclei_res.errors)
+        except Exception as exc:
+            op_errors.append(
+                f"Allowlisted Nuclei check failed: {redact_text(str(exc), max_chars=400)}"
+            )
+
     mode_base = "WHITEBOX_CHECKLIST" if source_dir is not None else "BLACKBOX_CHECKLIST"
     if with_canary:
         mode_base = f"{mode_base}_CANARY"
@@ -445,12 +496,15 @@ async def run_predeploy_sdk_checklist(
     return build_predeploy_report(
         target_url=target_url,
         mode=mode_base,
+        confirmed_findings=nuclei_confirmed,
         canary_result=canary_result,
         endpoint_lookup=endpoint_lookup,
         secret_findings=secrets,
         auth_guard_anomalies=auth_anomalies,
         misconfig_findings=misconfigs,
+        cve_findings=cves,
         gate_policy=gate_policy,
+        warnings=op_warnings,
         operational_errors=op_errors,
         source_dir=valid_source,
         baseline_ids=baseline_entries,

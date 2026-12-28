@@ -3,7 +3,7 @@
 Proof-verified web security auditing and active OWASP A05 injection testing — shipped as a self-contained Docker CLI (`ghcr.io/bespokify/websec-injection:v0.3.0`) and a typed Python SDK.
 
 - **Zero false positives by design:** the LLM plans bounded test cases, never verdicts. Every `CONFIRMED` finding is backed by reproducible live proof inside your authorized scope.
-- **Four CLI modes:** `audit` (fast deterministic posture & CI gate), `scan` (white-box + active A05 verification across 7 categories), `full` (`audit` + `scan` in one pass with `full-summary.json`), and `doctor` (environment preflight).
+- **Four CLI modes:** `audit` (fast deterministic posture, dependency CVEs & CI gate), `scan` (white-box + active A05 verification across 7 categories), `full` (`audit` + `scan` in one pass with `full-summary.json`), and `doctor` (environment preflight).
 - **Offline self-contained reports:** interactive HTML protected by strict `script-src 'sha256-...'` CSP, headless Chromium PDF (`java_script_enabled=False`), SARIF 2.1.0, and redacted JSON with real `llm_usage` token & USD cost metering.
 
 ---
@@ -95,7 +95,7 @@ Measured end-to-end in `full` mode (`audit` + active `scan`) using `openai:gpt-4
 | **M1 Recon** | Multi-source endpoint discovery (OpenAPI, HTML spider, JS bundles, GraphQL, source routes) + authenticated session bootstrap | `pipeline.py`, `recon/`, `mcp_servers/websec_tools/recon/` |
 | **M2 Analysis** | Opengrep A05 taint analysis, route-to-sink binding, OSV CVE manifest matching, and hypothesis deduplication before M3 | `analysis/`, `hypothesis/`, `vertical/injection.py` |
 | **M3 Validation** | Bounded LOW-risk tactic planning (`sqlmap`, `dalfox`, `safe-http-verify`, headless Playwright browser) with deterministic proof verification & LLM cost metering | `tactic_planning/`, `validation/` |
-| **Posture Audit** | Deterministic secrets scanning, auth-guard anomaly detection, and static/dynamic misconfiguration checks | `predeploy.py`, `checks/` |
+| **Posture & CVE Audit** | Deterministic secrets scanning, auth-guard anomaly detection, static/dynamic misconfig checks, offline/live OSV dependency CVE audit (`--live-osv`), and opt-in SHA-256-allowlisted Nuclei checks (`--with-nuclei`) | `predeploy.py`, `analysis/cve/`, `checks/` |
 | **Reports** | Self-contained CSP-protected HTML, JS-disabled PDF, SARIF 2.1.0, redacted JSON, and unified `full-summary.json` | `results/` |
 
 ---
@@ -143,4 +143,4 @@ ruff check src mcp_servers tests
 docker build -f deploy/e2e/Dockerfile -t ghcr.io/bespokify/websec-injection:v0.3.0 .
 ```
 
-Interactive landing page & live demo reports live in [docs/site/index.html](docs/site/index.html) and [docs/site/docs.html](docs/site/docs.html).
+Interactive landing page, open-source internals breakdown, CLI docs, and live demo reports live in [docs/site/index.html](docs/site/index.html), [docs/site/architecture.html](docs/site/architecture.html), and [docs/site/docs.html](docs/site/docs.html).

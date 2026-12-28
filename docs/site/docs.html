@@ -6,7 +6,7 @@
   <title>CLI Docs — WebSecuritySDK</title>
   <meta name="description" content="Command reference and quickstart guide for WebSecuritySDK Docker image (doctor, audit, scan, full).">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <header class="nav">
@@ -20,6 +20,7 @@
         <a href="index.html#architecture">Architecture</a>
         <a href="index.html#benchmarks">Benchmarks</a>
         <a href="index.html#demo">Live Demo</a>
+        <a href="architecture.html">Internals</a>
         <a class="active" href="docs.html">Docs</a>
       </nav>
       <div class="nav-actions">
@@ -174,8 +175,8 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
       </section>
 
       <section class="docs-sec" id="audit">
-        <h2><code>audit</code> &mdash; Security posture audit</h2>
-        <p>Checks secrets, auth guards, and static/dynamic misconfigurations cleanly and deterministically, optionally merging Canary A05 triage results. Returns clear exit codes for CI pipelines.</p>
+        <h2><code>audit</code> &mdash; Security posture &amp; CVE audit</h2>
+        <p>Checks secrets, auth guards, static/dynamic misconfigurations, and npm/Python dependency CVEs (offline OSV cache by default, $0.00), optionally merging Canary A05 triage and allowlisted Nuclei safe checks. Returns clear exit codes for CI pipelines.</p>
         <div class="cmd-card">
           <div class="cmd-card-bar">
             <span>Security audit example</span>
@@ -199,6 +200,8 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
               <tr><td><code>--auth-config</code></td><td>No</td><td>Path to <code>auth.yaml</code> for automated login flows.</td></tr>
               <tr><td><code>--login-url</code> / <code>--auth-*</code></td><td>No</td><td>Automatic credential login flags (same <code>--auth-user</code>, <code>--auth-pass</code>, <code>--auth-mode</code>, <code>--auth-user-field</code>, <code>--auth-token-path</code> options as <code>scan</code>/<code>full</code>).</td></tr>
               <tr><td><code>--with-canary</code></td><td>No</td><td>Also run recon and Canary A05 triage, merged into one report.</td></tr>
+              <tr><td><code>--live-osv</code></td><td>No</td><td>Query live <code>api.osv.dev</code> for dependency CVEs (default: offline OSV cache, $0.00; auto-falls back to cache on network errors).</td></tr>
+              <tr><td><code>--with-nuclei</code></td><td>No</td><td>Also run SHA-256-allowlisted GET-only Nuclei CVE &amp; exposure checks against <code>--target</code>.</td></tr>
               <tr><td><code>--baseline</code></td><td>No</td><td>Previous JSON report path to filter out known <code>finding_id</code>s.</td></tr>
               <tr><td><code>--output-dir</code></td><td>No</td><td>Directory to write <code>audit-report.json</code>, <code>audit-report.sarif.json</code>, and <code>audit-report.html</code>.</td></tr>
             </tbody>
@@ -245,6 +248,8 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
               <tr><td><code>--auth-token-path</code></td><td>No</td><td>Dot-path to token in JSON login response (default: auto-detect common paths).</td></tr>
               <tr><td><code>--auth-header-name</code> / <code>--auth-header-prefix</code></td><td>No</td><td>Outbound header &amp; prefix for extracted tokens (default: <code>Authorization</code> / <code>Bearer </code>).</td></tr>
               <tr><td><code>--baseline</code></td><td>No</td><td>Previous audit JSON report path to filter known <code>finding_id</code>s.</td></tr>
+              <tr><td><code>--live-osv</code></td><td>No</td><td>Query live <code>api.osv.dev</code> for dependency CVEs during the audit stage (default: offline cache, $0.00).</td></tr>
+              <tr><td><code>--with-nuclei</code></td><td>No</td><td>Also run SHA-256-allowlisted GET-only Nuclei CVE &amp; exposure checks during the audit stage.</td></tr>
               <tr><td><code>--deterministic</code></td><td>No</td><td>Skip the LLM planner during active A05 scan ($0.00, 0 tokens).</td></tr>
               <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (default: <code>openai:gpt-4o</code>; use <code>openai:gpt-4o-mini</code> for lowest LLM cost).</td></tr>
               <tr><td><code>--env-file</code></td><td>No</td><td>Dotenv file for API keys (default: <code>.env</code>; empty to skip).</td></tr>
@@ -370,6 +375,6 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
     <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>

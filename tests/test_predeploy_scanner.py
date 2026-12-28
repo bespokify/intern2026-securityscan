@@ -210,3 +210,42 @@ def test_deploy_gate_policy_checklist_runner_and_cli_predeploy(tmp_path: Path) -
     )
     assert parsed.command == "predeploy"
     assert parsed.target == "https://staging.app.test"
+
+
+def test_run_predeploy_sdk_checklist_includes_offline_dependency_cves(tmp_path: Path) -> None:
+    import asyncio
+
+    import httpx
+
+    from websecuritycheck.predeploy import run_predeploy_sdk_checklist
+
+    repo = tmp_path / "repo-cve"
+    repo.mkdir()
+    (repo / "requirements.txt").write_text("PyYAML==5.1\n", encoding="utf-8")
+
+    def clean_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://staging.app.test",
+            source_dir=repo,
+            authorized_scope=["https://staging.app.test"],
+            transport=httpx.MockTransport(clean_handler),
+        )
+    )
+    assert any(c.cve_id == "CVE-2020-14343" for c in report.cve_findings)
+    assert any("CVE_DEPENDENCY" in f.source_layers for f in report.findings)
+    assert report.gate_decision == "BLOCK"
+    assert report.exit_code == 2
+
+    # Without source_dir, static CVE check is skipped cleanly
+    blackbox_report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://staging.app.test",
+            source_dir=None,
+            authorized_scope=["https://staging.app.test"],
+            transport=httpx.MockTransport(clean_handler),
+        )
+    )
+    assert blackbox_report.cve_findings == []

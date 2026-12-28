@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Architecture &amp; Open-Source Internals — WebSecuritySDK</title>
+  <meta name="description" content="Transparent technical breakdown of WebSecuritySDK's open-source components, deterministic vs LLM stages, CVE engine, active validators, guardrails, and known scope boundaries.">
+  <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
+  <link rel="stylesheet" href="styles.css?v=2">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-in">
+      <a class="brand" href="index.html">
+        <span class="brand-dot" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="#FAA71A"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="#213E7A"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="#D91F26"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="#2C2D2D"/></svg></span>
+        <span>WebSecuritySDK</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="index.html#modes">Modes</a>
+        <a href="index.html#architecture">Architecture</a>
+        <a href="index.html#benchmarks">Benchmarks</a>
+        <a href="index.html#demo">Live Demo</a>
+        <a class="active" href="architecture.html">Internals</a>
+        <a href="docs.html">Docs</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="nav-cta" href="index.html#quickstart">Download</a>
+        <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container docs-layout">
+    <aside class="docs-side" aria-label="Architecture navigation">
+      <div class="docs-side-title">Internals</div>
+      <a href="#pipeline">End-to-End Pipeline</a>
+      <a href="#static-engine">Static &amp; CVE Engine</a>
+      <a href="#dynamic-recon">Recon, Auth &amp; Nuclei</a>
+      <a href="#active-verification">LLM vs Deterministic &amp; M3</a>
+      <a href="#guardrails">Guardrails &amp; Reports</a>
+      <a href="#open-source-stack">Open-Source Stack &amp; Limits</a>
+    </aside>
+
+    <article class="docs-main">
+      <header class="docs-hero">
+        <div class="section-kicker">Open-Source Architecture</div>
+        <h1>How WebSecuritySDK Works Inside</h1>
+        <p class="section-lead">Every stage is inspectable, modular, and built on open-source security tools. This page explains what runs deterministically ($0.00), where an LLM actually participates, how live verification prevents false positives, and where current boundaries lie.</p>
+      </header>
+
+      <section class="docs-sec" id="pipeline">
+        <h2>1. End-to-End Pipeline (<code>audit</code> vs <code>scan</code> vs <code>full</code>)</h2>
+        <p>WebSecuritySDK separates fast deterministic posture checks from active proof-of-exploit verification so teams can run cheap gates on every commit and deeper verification on release branches.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Used By</th>
+                <th>LLM?</th>
+                <th>Core Responsibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Posture &amp; Supply Chain</b></td>
+                <td><code>audit</code>, <code>full</code></td>
+                <td><b>No ($0.00)</b></td>
+                <td>Secrets, auth-guard anomalies, static/dynamic misconfigurations, Dependency CVE matching, optional Canary &amp; allowlisted Nuclei checks.</td>
+              </tr>
+              <tr>
+                <td><b>M1 Recon &amp; Auth</b></td>
+                <td><code>scan</code>, <code>full</code>, <code>audit --with-canary</code></td>
+                <td><b>No ($0.00)</b></td>
+                <td>Discovers live endpoints (OpenAPI, HTML spider, source route extraction) and bootstraps authenticated sessions inside authorized scope.</td>
+              </tr>
+              <tr>
+                <td><b>M2 Analysis &amp; Dedupe</b></td>
+                <td><code>scan</code>, <code>full</code></td>
+                <td><b>No ($0.00)</b></td>
+                <td>Runs Opengrep + intraprocedural AST taint slicing, binds routes to sinks, and deduplicates hypotheses before M3 execution.</td>
+              </tr>
+              <tr>
+                <td><b>M3 Tactic Planning</b></td>
+                <td><code>scan</code>, <code>full</code></td>
+                <td><b>Optional</b></td>
+                <td>Derives bounded LOW-risk validation plans &amp; sink hints (<code>openai:gpt-4o</code>, <code>gpt-4o-mini</code>, or <code>--deterministic</code> for $0.00).</td>
+              </tr>
+              <tr>
+                <td><b>M3 Active Validators</b></td>
+                <td><code>scan</code>, <code>full</code></td>
+                <td><b>No ($0.00)</b></td>
+                <td>Executes gated validators (<code>sqlmap</code>, <code>dalfox</code>, <code>Playwright</code>, <code>SAFE_HTTP_VERIFY</code>) and checks deterministic proof verifiers.</td>
+              </tr>
+              <tr>
+                <td><b>Redaction &amp; Reports</b></td>
+                <td>All modes</td>
+                <td><b>No ($0.00)</b></td>
+                <td>Redacts secrets, filters baselines, evaluates CI gate policy, and emits offline HTML, PDF, SARIF 2.1.0, and JSON.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-sec" id="static-engine">
+        <h2>2. Static Analysis &amp; Dependency CVE Engine</h2>
+        <p>All static analyzers read the mounted repository locally (read-only <code>:ro</code>) with symlink/junction containment checks and strict file-size caps.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Module Path</th>
+                <th>Mechanism</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Opengrep + AST Taint</b></td>
+                <td><code>analysis/opengrep_adapter/</code><br><code>analysis/ast_taint/</code></td>
+                <td>Runs curated OWASP A05 rulepacks via <b>Opengrep</b>, then performs intraprocedural backward def-use <b>AST</b> slicing inside request handlers to verify source-to-sink dataflow and recover HTTP parameter names/locations.</td>
+              </tr>
+              <tr>
+                <td><b>Hardcoded Secrets</b></td>
+                <td><code>analysis/secrets/</code></td>
+                <td>Combines regex patterns and Shannon entropy thresholds with hard masking; downgrades test/example paths to <code>INFO</code> while blocking real secrets.</td>
+              </tr>
+              <tr>
+                <td><b>Auth-Guard Surface</b></td>
+                <td><code>analysis/auth_guard/</code></td>
+                <td>Computes middleware coverage ratios across sibling routes sharing a prefix and flags unprotected routes in predominantly authenticated groups.</td>
+              </tr>
+              <tr>
+                <td><b>Static Misconfig</b></td>
+                <td><code>analysis/misconfig/</code></td>
+                <td>Detects insecure production defaults (debug flags, hardcoded JWT secrets, weak cookie attributes, permissive CORS) directly in source/config files.</td>
+              </tr>
+              <tr>
+                <td><b>Dependency CVE Audit</b></td>
+                <td><code>analysis/cve/</code></td>
+                <td>Parses npm &amp; Python manifests fail-closed (<code>package-lock.json</code>, <code>yarn.lock</code>, <code>package.json</code>, <code>poetry.lock</code>, <code>Pipfile.lock</code>, <code>requirements.txt</code>, <code>pyproject.toml</code>). Uses offline <code>CachedOSVCVEProvider</code> ($0.00 default) or opt-in <code>LiveOSVCVEProvider</code> (<code>--live-osv</code>, auto-falling back to cache on network failure), filters advisories via <code>InjectionScopePolicy</code>, and matches exact versions or full-subset bounded semver intervals (<code>^</code>, <code>~</code>) with zero wildcard false positives.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="docs-note">Dependency CVEs map to <b>OWASP A03:2025 Software Supply Chain Failures</b> (layer <code>CVE_DEPENDENCY</code>). By default, only <code>CRITICAL</code> (CVSS &ge; 9.0) exact-pinned CVEs trigger CI <code>BLOCK</code>; <code>HIGH</code>/<code>MEDIUM</code>/<code>LOW</code> and interval matches report cleanly as <code>WARN</code> and support <code>--baseline</code> &amp; <code>.websecignore</code>.</p>
+      </section>
+
+      <section class="docs-sec" id="dynamic-recon">
+        <h2>3. Recon, Auto-Login &amp; Opt-In Nuclei Validation</h2>
+        <p>Before active verification runs, WebSecuritySDK maps the live attack surface and establishes authenticated context without leaking credentials into logs or reports.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Module Path</th>
+                <th>Mechanism</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Multi-Source Recon</b></td>
+                <td><code>recon/</code>, <code>pipeline.py</code></td>
+                <td>Combines OpenAPI/Swagger specs, HTML form/link spidering, optional browser navigation, and static route definitions into a unified <code>TargetModel</code>.</td>
+              </tr>
+              <tr>
+                <td><b>Auth Bootstrap</b></td>
+                <td><code>recon/auth_bootstrap.py</code></td>
+                <td>Supports <code>json_api</code> (auto-extracting JWT/bearer tokens and cookies), <code>html_form</code> (fetching CSRF tokens and verifying a new non-CSRF session cookie), <code>auto</code> fallback, and multi-step <code>auth.yaml</code>.</td>
+              </tr>
+              <tr>
+                <td><b>Dynamic Posture Probes</b></td>
+                <td><code>checks/misconfig_audit.py</code></td>
+                <td>Non-destructive checks for exposed <code>/.env</code>, <code>/.git/</code>, API docs, stacktraces, insecure session cookies, and CORS credential reflection.</td>
+              </tr>
+              <tr>
+                <td><b>Bounded Canary Triage</b></td>
+                <td><code>triage/</code></td>
+                <td>Optional <code>audit --with-canary</code> probe budget that flags likely A05 reflection/evaluation signals for black-box targets without running full exploit tools.</td>
+              </tr>
+              <tr>
+                <td><b>Allowlisted Nuclei Checks</b></td>
+                <td><code>validation/nuclei_adapter.py</code><br><code>checks/nuclei_audit.py</code></td>
+                <td>Opt-in via <code>--with-nuclei</code> on <code>audit</code> and <code>full</code>. Uses <code>NucleiCveAdapter</code> to run only SHA-256-pinned, GET-only templates from <code>config/nuclei_templates/allowlist.json</code> matching discovered CVEs or safe exposure tags, emitting live-verified proofs alongside static CVEs under <code>CVE_NUCLEI_CONFIRMED</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-sec" id="active-verification">
+        <h2>4. LLM Planning vs Deterministic Mode &amp; Active Validators (M3)</h2>
+        <p>A core open-source design principle of WebSecuritySDK is <strong>strict separation between planning and verdict</strong>: the LLM never decides whether a vulnerability is confirmed.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Mechanism</th>
+                <th>How It Works</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>M2 Deduplication</b></td>
+                <td>Collapses duplicate hypotheses sharing <code>(category, method, normalized_path, parameter, location)</code> before planning so LLM calls and active traffic are never wasted on repeats.</td>
+              </tr>
+              <tr>
+                <td><b>LLM Tactic Planner</b></td>
+                <td>Generates bounded <code>LOW</code>-risk validation plans and sink-specific hints (e.g., parameter formatting or quoting context). Real token counts and USD cost are metered per run via <code>_MeteredPlanner</code> and exported under <code>llm_usage</code>.</td>
+              </tr>
+              <tr>
+                <td><b><code>--deterministic</code> ($0.00)</b></td>
+                <td>Bypasses LLM calls entirely and executes deterministic M1&ndash;M3 templates — ideal for offline CI, air-gapped environments, and zero-cost local iteration.</td>
+              </tr>
+              <tr>
+                <td><b>7 Active Validators</b></td>
+                <td>
+                  <code>sqlmap</code> (SQLi), <code>dalfox</code> + headless <code>Playwright</code> (Reflected/DOM XSS), and <code>SAFE_HTTP_VERIFY</code> (Code Injection, SSTI, CRLF, NoSQL, OS Command Injection) with automatic baseline stability and login-redirect (<code>E_AUTH_EXPIRED</code>) detection.
+                </td>
+              </tr>
+              <tr>
+                <td><b>Zero-FP Proof Gate</b></td>
+                <td>Every validator output passes a deterministic proof verifier. Only findings with verified live evidence become <code>CONFIRMED</code>; blocked, unstable, or unreproducible hypotheses move to <code>not_validated</code> for manual review.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-sec" id="guardrails">
+        <h2>5. Guardrails, Redaction &amp; Self-Contained Reports</h2>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Control</th>
+                <th>Guarantee</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b><code>ScopeGuard</code></b></td>
+                <td>Every active HTTP request, auth bootstrap call, and validator invocation is checked against scheme-validated <code>--scope</code> allowlists before execution; out-of-scope URLs fail closed.</td>
+              </tr>
+              <tr>
+                <td><b>Centralized Redaction</b></td>
+                <td>Scrubs bearer tokens, cookies, API keys, PEM blocks, and sensitive URL query parameters across CLI stdout, JSON, SARIF 2.1.0, HTML, and PDF exports.</td>
+              </tr>
+              <tr>
+                <td><b>Offline HTML &amp; PDF</b></td>
+                <td>HTML reports embed zero external CDNs and enforce strict <code>script-src 'sha256-...'</code> CSP with zero DOM-XSS sinks. PDF export runs headless Chromium with <code>java_script_enabled=False</code>.</td>
+              </tr>
+              <tr>
+                <td><b>Atomic Exports &amp; Baselines</b></td>
+                <td>All artifacts write atomically via symlink-safe helpers. Known findings can be filtered cleanly with <code>--baseline</code> (tier-aware anti-downgrade) and <code>.websecignore</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-sec" id="open-source-stack">
+        <h2>6. Open-Source Components &amp; Known Boundaries</h2>
+        <p>WebSecuritySDK builds directly on battle-tested open-source projects inside one reproducible Docker image.</p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Open-Source Project</th>
+                <th>Role in WebSecuritySDK</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><b>Opengrep</b></td><td>Static AST/pattern rule engine for OWASP A05 source-to-sink discovery.</td></tr>
+              <tr><td><b>OSV.dev Schema &amp; API</b></td><td>Offline A05 advisory snapshot (<code>CachedOSVCVEProvider</code>) and optional live query (<code>LiveOSVCVEProvider</code>).</td></tr>
+              <tr><td><b>sqlmap</b></td><td>Bounded active SQL Injection verification inside authorized scope.</td></tr>
+              <tr><td><b>dalfox</b></td><td>Reflected XSS parameter verification paired with deterministic proof parsing.</td></tr>
+              <tr><td><b>nuclei</b></td><td>SHA-256-pinned GET-only CVE &amp; exposure checks via <code>NucleiCveAdapter</code> (<code>--with-nuclei</code>).</td></tr>
+              <tr><td><b>Playwright (Chromium)</b></td><td>Headless DOM/browser verification and JS-disabled PDF report rendering.</td></tr>
+              <tr><td><b>Pydantic v2 &amp; httpx</b></td><td>Strict fail-closed data contracts and async HTTP client with custom transport isolation.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Known Scope Boundaries (Where Contributors Can Help)</h3>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Boundary</th>
+                <th>Current Behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>Cross-request / second-order flows</b></td>
+                <td>AST taint tracks multi-hop flows inside a single handler, but does not yet correlate stored database writes in one request with reads in another (e.g. stored profile templates).</td>
+              </tr>
+              <tr>
+                <td><b>Blind OOB / side-channel sinks</b></td>
+                <td>Validators require observable in-band proof; blind evaluations that return static responses without OOB callbacks remain in <code>not_validated</code>.</td>
+              </tr>
+              <tr>
+                <td><b>Client-only SPA DOM sinks</b></td>
+                <td>Pure front-end routing/DOM sinks without server-side source-to-sink paths are not targeted by the server-focused M2 taint stage.</td>
+              </tr>
+              <tr>
+                <td><b>Allowlisted Nuclei coverage</b></td>
+                <td><code>config/nuclei_templates/allowlist.json</code> intentionally pins a small set of audited GET-only templates; dependency CVEs without a matching template are reported via OSV manifest matching rather than active Nuclei probing.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="docs-note">Ready to run it? See the <a href="docs.html">CLI Command Reference</a> or inspect the <a href="index.html#demo">Live Demo Reports</a>.</p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="container footer">
+    <span><b>WebSecuritySDK</b> &middot; Open-source proof-verified security reporting</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+  </footer>
+
+  <script src="app.js?v=2"></script>
+</body>
+</html>
