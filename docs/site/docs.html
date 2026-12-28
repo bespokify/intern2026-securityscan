@@ -6,7 +6,7 @@
   <title>CLI Docs — WebSecuritySDK</title>
   <meta name="description" content="Command reference and quickstart guide for WebSecuritySDK Docker image (doctor, audit, scan, full).">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
   <header class="nav">
@@ -66,7 +66,7 @@
             <span>Pull Docker image</span>
             <button type="button" class="copy-btn" data-copy-target="doc-pull">Copy</button>
           </div>
-          <pre class="term-body" id="doc-pull">docker pull ghcr.io/bespokify/websec-injection:v0.3.0</pre>
+          <pre class="term-body" id="doc-pull">docker pull ghcr.io/bespokify/websec-injection:v0.4.0</pre>
         </div>
         <p class="docs-note">On macOS / Windows Docker Desktop, use <code>http://host.docker.internal:&lt;port&gt;</code> to reach an app running on your host machine.</p>
       </section>
@@ -94,7 +94,7 @@ checker = SecurityChecker(model="openai:gpt-4o", scope=["https://myapp.com"])
 result = checker.check_headers(target="https://myapp.com")
 
 # 2. Active white-box A05 injection scan (set deterministic=True for $0.00 / no API key)
-scanner = InjectionScanner(model="openai:gpt-4o", scope=["http://localhost:4101"])
+scanner = InjectionScanner(model="openai:gpt-6.1-terra", scope=["http://localhost:4101"])
 report = scanner.scan(target="http://localhost:4101", source="./app")
 print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)</pre>
         </div>
@@ -109,7 +109,7 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
             <span>Run preflight check</span>
             <button type="button" class="copy-btn" data-copy-target="doc-doctor">Copy</button>
           </div>
-          <pre class="term-body" id="doc-doctor">docker run --rm ghcr.io/bespokify/websec-injection:v0.3.0 doctor --strict</pre>
+          <pre class="term-body" id="doc-doctor">docker run --rm ghcr.io/bespokify/websec-injection:v0.4.0 doctor --strict</pre>
         </div>
         <div class="docs-table-wrap">
           <table class="docs-table">
@@ -135,15 +135,16 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
   -v /path/to/your/repo:/src:ro \
   -v "$(pwd)/out":/out \
   -e OPENAI_API_KEY \
-  ghcr.io/bespokify/websec-injection:v0.3.0 scan \
+  ghcr.io/bespokify/websec-injection:v0.4.0 scan \
   --target http://host.docker.internal:4101 \
   --source /src \
   --scope http://host.docker.internal:4101 \
+  --model openai:gpt-6.1-terra \
   --categories sqli,xss,code,ssti,crlf,nosql,cmdi \
   --report /out/scan-report.html \
   --json /out/scan-report.json</pre>
         </div>
-        <p class="docs-note">Add <code>--deterministic</code> to run the full M1&rarr;M2&rarr;M3 pipeline with <strong>$0.00 / 0 LLM tokens</strong> (no API key required). Pass <code>--model openai:gpt-4o-mini</code> for ~16&times; lower LLM cost than <code>gpt-4o</code>.</p>
+        <p class="docs-note">Add <code>--deterministic</code> to run the full M1&rarr;M2&rarr;M3 pipeline with <strong>$0.00 / 0 LLM tokens</strong> (no API key required). <code>v0.4.0</code> natively supports <code>openai:gpt-6.1-terra</code> (~50% cheaper than <code>gpt-4o</code> with prompt caching), <code>gpt-5.4</code>, <code>gpt-5.2</code>, <code>gpt-5-mini</code>, and <code>gpt-4o</code>.</p>
         <div class="docs-table-wrap">
           <table class="docs-table">
             <thead><tr><th>Flag</th><th>Required</th><th>Description</th></tr></thead>
@@ -155,14 +156,14 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
               <tr><td><code>--scope</code></td><td>No</td><td>Authorized scope URL with scheme (e.g. <code>http://host.docker.internal:4101</code>); repeatable (default: <code>--target</code>).</td></tr>
               <tr><td><code>--login-url</code></td><td>No</td><td>In-scope login path or URL for automatic username/password authentication.</td></tr>
               <tr><td><code>--auth-user</code> / <code>--auth-pass</code></td><td>No</td><td>Credentials for <code>--login-url</code> (prefer <code>-e WEBSEC_AUTH_USER</code> / <code>-e WEBSEC_AUTH_PASS</code>).</td></tr>
-              <tr><td><code>--auth-mode</code></td><td>No</td><td>Login strategy: <code>auto</code> (JSON API then HTML form), <code>json_api</code>, or <code>html_form</code>.</td></tr>
+              <tr><td><code>--auth-mode</code></td><td>No</td><td>Login strategy: <code>auto</code> (JSON API then HTML form), <code>json_api</code>, or <code>html_form</code>. Automatically syncs <code>X-CSRFToken</code> / <code>X-XSRF-TOKEN</code> companion headers from session cookies.</td></tr>
               <tr><td><code>--auth-user-field</code> / <code>--auth-pass-field</code></td><td>No</td><td>Custom login field names (use <code>--auth-user-field username</code> for Django/HTML forms when username contains <code>@</code>).</td></tr>
               <tr><td><code>--auth-token-path</code></td><td>No</td><td>Dot-path to token in JSON login response (default: auto-detect common paths).</td></tr>
               <tr><td><code>--auth-header-name</code> / <code>--auth-header-prefix</code></td><td>No</td><td>Header &amp; prefix for extracted tokens (default: <code>Authorization</code> / <code>Bearer </code>).</td></tr>
               <tr><td><code>--auth-config</code></td><td>No</td><td>Path to <code>auth.yaml</code> for multi-step or storage-state login flows.</td></tr>
               <tr><td><code>--deterministic</code></td><td>No</td><td>Skip the LLM planner and run deterministic M1&ndash;M3 templates ($0.00, no API key).</td></tr>
               <tr><td><code>--approved-by</code></td><td>No</td><td>Name recorded in the scope approval (default: <code>websecuritycheck cli</code>).</td></tr>
-              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (default: <code>openai:gpt-4o</code>).</td></tr>
+              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (supports <code>openai:gpt-6.1-terra</code>, <code>gpt-5.4</code>, <code>gpt-5.2</code>, <code>gpt-5-mini</code>, <code>gpt-4o</code>, and Bedrock models).</td></tr>
               <tr><td><code>--env-file</code></td><td>No</td><td>Dotenv file for API keys (default: <code>.env</code>; empty to skip).</td></tr>
               <tr><td><code>--report</code></td><td>No</td><td>Output path for self-contained HTML report (+ PDF by default).</td></tr>
               <tr><td><code>--json</code></td><td>No</td><td>Output path for redacted structured JSON report (includes <code>llm_usage</code>).</td></tr>
@@ -182,10 +183,10 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
             <span>Security audit example</span>
             <button type="button" class="copy-btn" data-copy-target="doc-audit">Copy</button>
           </div>
-          <pre class="term-body" id="doc-audit">docker run --rm -v "$(pwd)":/work ghcr.io/bespokify/websec-injection:v0.3.0 \
+          <pre class="term-body" id="doc-audit">docker run --rm -v "$(pwd)":/work ghcr.io/bespokify/websec-injection:v0.4.0 \
   audit --target http://host.docker.internal:4101 \
   --source /work/app \
-  --with-canary \
+  --live-osv --with-nuclei \
   --output-dir /work/reports/audit</pre>
         </div>
         <p class="docs-note"><code>predeploy</code> remains supported as a deprecated alias for backward compatibility (writes <code>predeploy-report.*</code> stems).</p>
@@ -223,11 +224,12 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
   -v /path/to/your/repo:/src:ro \
   -v "$(pwd)/out":/out \
   -e OPENAI_API_KEY \
-  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+  ghcr.io/bespokify/websec-injection:v0.4.0 full \
   --target http://host.docker.internal:4101 \
   --source /src \
   --scope http://host.docker.internal:4101 \
-  --model openai:gpt-4o \
+  --model openai:gpt-6.1-terra \
+  --live-osv --with-nuclei \
   --output-dir /out/full --no-pdf</pre>
         </div>
         <div class="docs-table-wrap">
@@ -251,7 +253,7 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
               <tr><td><code>--live-osv</code></td><td>No</td><td>Query live <code>api.osv.dev</code> for dependency CVEs during the audit stage (default: offline cache, $0.00).</td></tr>
               <tr><td><code>--with-nuclei</code></td><td>No</td><td>Also run SHA-256-allowlisted GET-only Nuclei CVE &amp; exposure checks during the audit stage.</td></tr>
               <tr><td><code>--deterministic</code></td><td>No</td><td>Skip the LLM planner during active A05 scan ($0.00, 0 tokens).</td></tr>
-              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (default: <code>openai:gpt-4o</code>; use <code>openai:gpt-4o-mini</code> for lowest LLM cost).</td></tr>
+              <tr><td><code>--model</code></td><td>No</td><td><code>provider:model</code> for LLM planning (recommended: <code>openai:gpt-6.1-terra</code>; also supports <code>gpt-5.4</code>, <code>gpt-5.2</code>, <code>gpt-5-mini</code>, <code>gpt-4o</code>, Bedrock).</td></tr>
               <tr><td><code>--env-file</code></td><td>No</td><td>Dotenv file for API keys (default: <code>.env</code>; empty to skip).</td></tr>
               <tr><td><code>--approved-by</code></td><td>No</td><td>Name recorded in scope approval (default: <code>websecuritycheck cli</code>).</td></tr>
               <tr><td><code>--title</code></td><td>No</td><td>Custom title for the active <code>scan-report.html</code> output.</td></tr>
@@ -271,7 +273,7 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
   -v "$(pwd)/out":/out \
   -e OPENAI_API_KEY \
   -e WEBSEC_AUTH_PASS \
-  ghcr.io/bespokify/websec-injection:v0.3.0 full \
+  ghcr.io/bespokify/websec-injection:v0.4.0 full \
   --target http://host.docker.internal:8000 \
   --source /src \
   --scope http://host.docker.internal:8000 \
@@ -279,77 +281,78 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
   --auth-user "user@example.com" \
   --auth-user-field username \
   --auth-mode html_form \
+  --model openai:gpt-6.1-terra \
   --output-dir /out/full-auth --no-pdf</pre>
         </div>
         <p class="docs-note">Unified exit codes: <code>0</code> when clean/non-blocking, <code>2</code> if <code>audit</code> blocks or <code>scan</code> confirms an A05 exploit, and <code>1</code> on operational errors.</p>
       </section>
 
       <section class="docs-sec" id="cost">
-        <h2>Measured LLM Usage &amp; Cost</h2>
-        <p><code>audit</code> is always 100% deterministic (<strong>$0.00</strong>). During active <code>scan</code> and <code>full</code> runs, WebSecuritySDK meters actual OpenAI API token counts per run and writes <code>llm_usage</code> (<code>model</code>, <code>calls</code>, <code>input_tokens</code>, <code>output_tokens</code>, <code>total_tokens</code>, <code>estimated_cost_usd</code>) into both <code>scan-report.json</code> and <code>full-summary.json</code>.</p>
+        <h2>Measured LLM Usage &amp; Cost (<code>v0.4.0</code>)</h2>
+        <p><code>audit</code> is always 100% deterministic (<strong>$0.00</strong>). During active <code>scan</code> and <code>full</code> runs, WebSecuritySDK meters actual API token counts (including prompt caching and reasoning tokens) and writes <code>llm_usage</code> (<code>model</code>, <code>calls</code>, <code>input_tokens</code>, <code>output_tokens</code>, <code>cached_input_tokens</code>, <code>total_tokens</code>, <code>estimated_cost_usd</code>) into both <code>scan-report.json</code> and <code>full-summary.json</code>.</p>
         <div class="docs-table-wrap">
           <table class="docs-table">
             <thead>
               <tr>
                 <th>Target (<code>full</code> mode)</th>
                 <th>Confirmed (0 FP)</th>
-                <th>Audit Findings</th>
-                <th>LLM Calls</th>
+                <th>Audit / CVE</th>
+                <th>Model</th>
+                <th>Calls</th>
                 <th>Tokens (in / out)</th>
-                <th><code>gpt-4o</code> Cost</th>
-                <th><code>gpt-4o-mini</code> Est.</th>
+                <th>Measured Cost</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><b>Express Lab</b></td>
-                <td>5 (SQLi, XSS, Code, SSTI, CMDi)</td>
-                <td>4</td>
-                <td>7</td>
-                <td>15,608 (12,379 / 3,229)</td>
-                <td><b>$0.0632</b></td>
-                <td>~$0.0038</td>
-              </tr>
-              <tr>
                 <td><b>DVNA</b> (<code>sqlite</code>)</td>
-                <td>3 (SQLi, XSS, Code)*</td>
-                <td>9</td>
+                <td><b>4</b> (SQLi, XSS, Code, CMDi)</td>
+                <td>10 (1 CVE)</td>
+                <td><code>gpt-6.1-terra</code></td>
                 <td>5</td>
-                <td>10,957 (8,695 / 2,262)</td>
-                <td><b>$0.0444</b></td>
-                <td>~$0.0027</td>
+                <td>12,832 (8,803 / 4,029)</td>
+                <td><b>$0.0245</b></td>
               </tr>
               <tr>
                 <td><b>OWASP PyGoat</b> (<code>v2.0.1</code>)</td>
-                <td>3 (Code &times;2, CMDi)</td>
-                <td>30</td>
+                <td><b>4</b> (XSS L2, Code &times;2, CMDi)</td>
+                <td>31 (1 CVE)</td>
+                <td><code>gpt-6.1-terra</code></td>
                 <td>4</td>
-                <td>7,871 (6,289 / 1,582)</td>
-                <td><b>$0.0315</b></td>
-                <td>~$0.0019</td>
+                <td>9,538 (6,691 / 2,847)</td>
+                <td><b>$0.0159</b></td>
               </tr>
               <tr>
                 <td><b>OWASP Juice Shop</b> (<code>v17.1.1</code>)</td>
-                <td>1 (SQLi)</td>
-                <td>38</td>
+                <td><b>1</b> (SQLi, 2 proofs)</td>
+                <td>41 (1 CVE)</td>
+                <td><code>gpt-6.1-terra</code></td>
                 <td>15</td>
-                <td>31,501 (25,803 / 5,698)</td>
-                <td><b>$0.1215</b></td>
-                <td>~$0.0073</td>
+                <td>37,752 (26,292 / 11,460)</td>
+                <td><b>$0.0587</b></td>
+              </tr>
+              <tr>
+                <td><b>Express Lab</b> (baseline)</td>
+                <td><b>5</b> (SQLi, XSS, Code, SSTI, CMDi)</td>
+                <td>4</td>
+                <td><code>gpt-4o</code></td>
+                <td>7</td>
+                <td>15,608 (12,379 / 3,229)</td>
+                <td><b>$0.0632</b></td>
               </tr>
               <tr>
                 <td><b>Total (4 apps)</b></td>
-                <td><b>12 confirmed &middot; 0 FP</b></td>
-                <td><b>81</b></td>
+                <td><b>14 confirmed &middot; 0 FP</b></td>
+                <td><b>86 (3 CVEs)</b></td>
+                <td>&mdash;</td>
                 <td><b>31</b></td>
-                <td><b>65,937</b></td>
-                <td><b>$0.2606</b> (~$0.065/app)</td>
-                <td><b>~$0.0156</b> (~$0.004/app)</td>
+                <td><b>75,730</b></td>
+                <td><b>$0.1623</b> (3 OWASP/Node: <b>$0.0991</b>)</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="docs-note">*On DVNA, OS Command Injection (<code>POST /app/ping</code>) was additionally confirmed in <code>--deterministic</code> ($0.00) mode. Use <code>--deterministic</code> during local iteration for <strong>$0.00</strong> cost, and switch to <code>--model openai:gpt-4o-mini</code> or <code>openai:gpt-4o</code> for LLM-assisted planning.</p>
+        <p class="docs-note">On the 3 OWASP/Node apps, <code>openai:gpt-6.1-terra</code> (<code>$1.00</code>/<code>$5.00</code> per 1M tokens, <code>$0.05</code> cached) cut total LLM cost by <strong>~50%</strong> vs <code>gpt-4o</code> (<strong>$0.0991</strong> vs $0.1974) with <strong>0 retries</strong> and <strong>0 <code>not_validated</code></strong> items. Use <code>--deterministic</code> during local iteration for <strong>$0.00</strong> cost.</p>
       </section>
 
       <section class="docs-sec" id="safety">
@@ -372,9 +375,9 @@ print(report.status, len(report.confirmed), report.llm_usage.estimated_cost_usd)
 
   <footer class="container footer">
     <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
-    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.4.0</span>
   </footer>
 
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

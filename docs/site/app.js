@@ -2,24 +2,27 @@
   "use strict";
 
   var COMMANDS = {
-    pull: "docker pull ghcr.io/bespokify/websec-injection:v0.3.0",
+    pull: "docker pull ghcr.io/bespokify/websec-injection:v0.4.0",
     doctor:
-      "docker run --rm ghcr.io/bespokify/websec-injection:v0.3.0 doctor",
+      "docker run --rm ghcr.io/bespokify/websec-injection:v0.4.0 doctor --strict",
     audit:
-      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
+      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.4.0 \\\n" +
       "  audit --target http://host.docker.internal:4101 \\\n" +
-      "  --source /work/app --with-canary \\\n" +
+      "  --source /work/app --live-osv --with-nuclei \\\n" +
       "  --output-dir /work/reports/audit",
     scan:
-      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
+      "docker run --rm -v \"$(pwd)\":/work -e OPENAI_API_KEY \\\n" +
+      "  ghcr.io/bespokify/websec-injection:v0.4.0 \\\n" +
       "  scan --target http://host.docker.internal:4101 \\\n" +
-      "  --source /work/app --categories sqli,xss,ssti \\\n" +
+      "  --source /work/app --model openai:gpt-6.1-terra \\\n" +
       "  --report /work/reports/scan-report.html \\\n" +
       "  --json /work/reports/scan-report.json",
     full:
-      "docker run --rm -v \"$(pwd)\":/work ghcr.io/bespokify/websec-injection:v0.3.0 \\\n" +
+      "docker run --rm -v \"$(pwd)\":/work -e OPENAI_API_KEY \\\n" +
+      "  ghcr.io/bespokify/websec-injection:v0.4.0 \\\n" +
       "  full --target http://host.docker.internal:4101 \\\n" +
-      "  --source /work/app --categories sqli,xss,ssti \\\n" +
+      "  --source /work/app --model openai:gpt-6.1-terra \\\n" +
+      "  --live-osv --with-nuclei \\\n" +
       "  --output-dir /work/reports/full"
   };
 

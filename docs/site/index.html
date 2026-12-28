@@ -6,7 +6,7 @@
   <title>WebSecuritySDK — Security Audit, Verified PoC &amp; Full Scan</title>
   <meta name="description" content="Self-contained security scanner combining fast posture audits, active A05 PoC verification, and full assessment runs.">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
   <header class="nav">
@@ -70,7 +70,7 @@
             <button type="button" class="term-tab" data-cmd-tab="full" aria-pressed="false">full</button>
             <button type="button" class="copy-btn" data-copy-cmd>Copy Command</button>
           </div>
-          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.3.0</pre>
+          <pre class="term-body" id="cmd-output">docker pull ghcr.io/bespokify/websec-injection:v0.4.0</pre>
         </div>
       </div>
     </section>
@@ -436,7 +436,7 @@
                   <div class="arch-detail-kv">
                     <div><span>Source code</span><b>Local repository via Opengrep</b></div>
                     <div><span>Target URL</span><b>Checked against scope allowlist</b></div>
-                    <div><span>Auth</span><b>Optional headers or auth.yaml</b></div>
+                    <div><span>Auth</span><b>Auto login, CSRF sync &amp; auth.yaml</b></div>
                   </div>
                 </div>
 
@@ -445,7 +445,7 @@
                   <h3>Static &amp; dynamic tracks run together</h3>
                   <p>Non-exploit findings (secrets, auth guards, misconfigs, CVEs, headers/TLS/CORS) bypass active probing and go straight to the report.</p>
                   <div class="arch-detail-kv">
-                    <div><span>Static track</span><b>Opengrep taint, secrets, auth, CVE</b></div>
+                    <div><span>Static track</span><b>4-hop AST taint, secrets, auth, CVE</b></div>
                     <div><span>Dynamic track</span><b>Recon routes, passive config, canary</b></div>
                     <div><span>Direct path</span><b>Skips noisy probing for static items</b></div>
                   </div>
@@ -495,31 +495,31 @@
       <div class="container">
         <div class="bench-head">
           <h2>Tested on real apps</h2>
-          <p class="bench-lead">Measured end-to-end in <code>full</code> mode (<code>audit</code> + active <code>scan</code>) with <code>openai:gpt-4o</code>, capturing real API token usage and reproducible live proofs.</p>
+          <p class="bench-lead">Measured end-to-end in <code>v0.4.0</code> <code>full</code> mode (<code>audit</code> + active <code>scan</code>) with <code>openai:gpt-6.1-terra</code>, capturing real API token usage, prompt caching, and reproducible live proofs.</p>
         </div>
         <div class="bench-list">
           <div class="bench-row">
-            <div class="bench-title">Express Lab <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">5 confirmed &middot; $0.063 / scan</div>
-            <div class="bench-desc">Verified SQLi, XSS, Code Injection, SSTI, and OS Command Injection live across 15.6k tokens with 4 posture findings and zero false positives.</div>
-          </div>
-          <div class="bench-row">
             <div class="bench-title">DVNA (Node.js) <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">3 confirmed &middot; $0.044 / scan</div>
-            <div class="bench-desc">Authenticated scan confirming SQLi, XSS, and Code Injection across 11.0k tokens (plus OS Command Injection verified in $0.00 deterministic mode) with 9 posture findings.</div>
+            <div class="bench-metric">4 confirmed &middot; $0.025 / scan</div>
+            <div class="bench-desc">Authenticated scan confirming all 4 real flaws (SQLi, XSS, Code Injection, OS Command Injection &mdash; 7 proofs) across 12.8k tokens with 10 posture/CVE findings, zero retries, and zero false positives.</div>
           </div>
           <div class="bench-row">
             <div class="bench-title">OWASP PyGoat <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">3 confirmed &middot; $0.032 / scan</div>
-            <div class="bench-desc">Authenticated Django form scan confirming two Code Injection sinks and OS Command Injection across 7.9k tokens with 30 posture findings and zero duplicates.</div>
+            <div class="bench-metric">4 confirmed &middot; $0.016 / scan</div>
+            <div class="bench-desc">Authenticated Django scan confirming XSS (<code>/xssL2</code> via auto-CSRF), two Code Injection sinks, and OS Command Injection across 9.5k tokens with 31 posture/CVE findings and zero retries.</div>
           </div>
           <div class="bench-row">
             <div class="bench-title">OWASP Juice Shop <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
-            <div class="bench-metric">1 live SQLi &middot; 38 audit &middot; $0.122 / scan</div>
-            <div class="bench-desc">Confirmed SQL Injection on product search plus 38 posture and auth-guard findings across 15 deduplicated targets (31.5k tokens) with zero false positives.</div>
+            <div class="bench-metric">1 live SQLi &middot; 41 audit &middot; $0.059 / scan</div>
+            <div class="bench-desc">Authenticated <code>--live-osv --with-nuclei</code> run confirming SQL Injection (2 proofs) plus 41 posture, dependency CVE, and live exposure findings across 37.8k tokens with zero false positives.</div>
+          </div>
+          <div class="bench-row">
+            <div class="bench-title">Express Lab <span class="bench-arr" aria-hidden="true">&rarr;</span></div>
+            <div class="bench-metric">5 confirmed &middot; $0.063 / scan</div>
+            <div class="bench-desc">Verified SQLi, XSS, Code Injection, SSTI, and OS Command Injection live across 15.6k tokens (<code>gpt-4o</code> baseline) with 4 posture findings and zero false positives.</div>
           </div>
         </div>
-        <p class="bench-foot">All 4 apps combined: <strong>12 live-confirmed flaws</strong>, <strong>81 audit findings</strong>, <strong>zero false positives</strong>, and <strong>zero duplicates</strong> &mdash; <strong>$0.26 total</strong> on <code>gpt-4o</code> (~$0.065/app), ~$0.016 on <code>gpt-4o-mini</code>, or <strong>$0.00</strong> with <code>--deterministic</code>.</p>
+        <p class="bench-foot">All 4 apps combined: <strong>14 live-confirmed flaws</strong>, <strong>86 audit &amp; CVE findings</strong>, and <strong>zero false positives</strong> &mdash; <strong>$0.099 total</strong> across the 3 OWASP/Node apps on <code>gpt-6.1-terra</code> (~$0.033/app, ~50% cheaper than <code>gpt-4o</code>), or <strong>$0.00</strong> with <code>--deterministic</code>.</p>
       </div>
     </section>
 
@@ -552,9 +552,9 @@
 
   <footer class="container footer">
     <span><b>WebSecuritySDK</b> &middot; Self-contained security reporting</span>
-    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.4.0</span>
   </footer>
 
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

@@ -26,7 +26,7 @@ def test_landing_site_files_exist_and_contain_required_sections_and_benchmarks()
     app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
 
     assert styles_css.strip()
-    assert "ghcr.io/bespokify/websec-injection:v0.3.0" in index_html
+    assert "ghcr.io/bespokify/websec-injection:v0.4.0" in index_html
     for token in (
         "docker pull",
         "doctor",
@@ -37,11 +37,12 @@ def test_landing_site_files_exist_and_contain_required_sections_and_benchmarks()
         "DVNA",
         "OWASP PyGoat",
         "OWASP Juice Shop",
+        "$0.025",
+        "$0.016",
+        "$0.059",
         "$0.063",
-        "$0.044",
-        "$0.032",
-        "$0.122",
-        "$0.26",
+        "$0.099",
+        "gpt-6.1-terra",
         "zero false positives",
         "demo/scan-report.html",
         "demo/predeploy-report.html",
@@ -54,7 +55,8 @@ def test_landing_site_files_exist_and_contain_required_sections_and_benchmarks()
         "--auth-user-field",
         "--deterministic",
         "llm_usage",
-        "$0.2606",
+        "$0.0991",
+        "gpt-6.1-terra",
     ):
         assert doc_token in docs_html, f"Missing expected docs content: {doc_token}"
     for target_id in re.findall(r'data-copy-target="([^"]+)"', docs_html):
@@ -288,7 +290,7 @@ def test_docs_page_exists_and_all_copy_targets_resolve() -> None:
     assert "--title" in docs_html
     assert "--login-url" in docs_html
     assert "WEBSEC_AUTH_PASS" in docs_html
-    assert "v0.3.0" in docs_html
+    assert "v0.4.0" in docs_html
 
 
 def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
@@ -312,12 +314,16 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
     for keyword in (
         "Opengrep",
         "AST",
+        "4-Hop",
+        "RepoAstCache",
         "CachedOSVCVEProvider",
         "LiveOSVCVEProvider",
         "--live-osv",
         "--with-nuclei",
         "NucleiCveAdapter",
         "ScopeGuard",
+        "X-CSRFToken",
+        "gpt-6.1-terra",
         "sqlmap",
         "dalfox",
         "nuclei",
@@ -325,6 +331,11 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
         "SAFE_HTTP_VERIFY",
         "not_validated",
         "second-order",
+        "int-pipeline",
+        "data-int-mode",
+        "int-chain",
+        "int-split",
+        "int-val-grid",
     ):
         assert keyword in arch_html, f"Missing internals keyword '{keyword}' in architecture.html"
 
@@ -333,8 +344,11 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
         ("docs.html", docs_html),
         ("architecture.html", arch_html),
     ):
-        assert 'href="styles.css?v=2"' in html_doc, f"{page_name} must cache-bust styles.css?v=2"
+        assert 'href="styles.css?v=3"' in html_doc, f"{page_name} must cache-bust styles.css?v=3"
+        assert 'src="app.js?v=3"' in html_doc, f"{page_name} must cache-bust app.js?v=3"
         assert 'href="logo.svg?v=2"' in html_doc, f"{page_name} must cache-bust logo.svg?v=2"
+        assert "v0.4.0" in html_doc, f"{page_name} must reference v0.4.0"
+        assert "v0.3.0" not in html_doc, f"{page_name} must not retain stale v0.3.0"
         assert "architecture.html" in html_doc, f"{page_name} must link to architecture.html"
         assert "docs.html" in html_doc, f"{page_name} must link to docs.html"
 
