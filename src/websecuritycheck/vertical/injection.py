@@ -26,7 +26,7 @@ import json
 import os
 import tempfile
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -188,7 +188,7 @@ def estimate_llm_cost_usd(
         return (0.0, "deterministic ($0.00)")
 
     _, _, model_id = raw.partition(":")
-    normalized = model_id or raw
+    normalized = (model_id or raw).strip()
 
     # Longest-prefix match so "gpt-4o-mini" matches before "gpt-4o".
     matched_key = next(
@@ -218,6 +218,22 @@ _ACTIVE_METERED_PLANNER: contextvars.ContextVar[_MeteredPlanner | None] = contex
     "wsc_active_metered_planner", default=None
 )
 _OPENAI_HOOK_LOCK = threading.Lock()
+
+
+def _prepare_hypothesis_plan_safely(
+    prepare_fn: Callable[..., object],
+    *args: object,
+    **kwargs: object,
+) -> tuple[object | None, str | None, str | None]:
+    """Run Stage B planning for one hypothesis, isolating unexpected exceptions."""
+    try:
+        return prepare_fn(*args, **kwargs), None, None
+    except Exception as exc:
+        return (
+            None,
+            "PLANNING_ERROR",
+            f"planning raised {type(exc).__name__}: {exc}; nothing sent to the target.",
+        )
 
 
 def _install_openai_parse_usage_hooks() -> None:
@@ -657,7 +673,8 @@ class InjectionScanner:
             trace.append(f"M3 {spec.label}: {len(hyps)} hypothesis(es) via {spec.tool}")
             for idx, hypothesis in enumerate(hyps, start=1):
                 with tempfile.TemporaryDirectory() as tmp:
-                    prep = prepare_validation_plan(
+                    prep, prep_err_status, prep_err_reason = _prepare_hypothesis_plan_safely(
+                        prepare_validation_plan,
                         generation,
                         hypothesis.hypothesis_id,
                         envelope,
@@ -670,6 +687,17 @@ class InjectionScanner:
                         safety_policy=spec.policy,
                         model_name=model_name,
                     )
+                if prep_err_status is not None or prep is None:
+                    item = self._pending(
+                        hypothesis,
+                        envelope,
+                        request,
+                        status=prep_err_status or "PLANNING_ERROR",
+                        reason=prep_err_reason or "planning failed; nothing sent to the target.",
+                    )
+                    pending.append(item)
+                    raw_pending.append(self._pending_raw(item, hypothesis))
+                    continue
                 if prep.status != PlanningStatus.READY or prep.plan is None:
                     codes = [getattr(e, "code", str(e)) for e in prep.errors]
                     sval = getattr(prep.status, "value", str(prep.status))

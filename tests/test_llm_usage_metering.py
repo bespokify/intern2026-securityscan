@@ -83,6 +83,36 @@ def test_estimate_llm_cost_usd_supports_gpt5_and_gpt6_terra_pricing() -> None:
     assert basis_5 is not None and "gpt-5 (" in basis_5
 
 
+def test_estimate_llm_cost_usd_strips_whitespace_after_provider_colon() -> None:
+    cost, basis = estimate_llm_cost_usd(
+        "openai: gpt-6.1-terra",
+        input_tokens=10_000,
+        output_tokens=2_000,
+        cached_input_tokens=4_000,
+    )
+    assert cost == pytest.approx(0.0162, abs=1e-6)
+    assert basis is not None and "gpt-6.1-terra" in basis
+
+
+def test_safe_prepare_validation_plan_isolates_unexpected_exception() -> None:
+    from websecuritycheck.vertical.injection import _prepare_hypothesis_plan_safely
+
+    def _boom():
+        raise RuntimeError("boom")
+
+    prep, err_status, err_reason = _prepare_hypothesis_plan_safely(_boom)
+    assert prep is None
+    assert err_status == "PLANNING_ERROR"
+    assert err_reason is not None
+    assert "RuntimeError" in err_reason
+    assert "boom" in err_reason
+
+    ok_prep, ok_status, ok_reason = _prepare_hypothesis_plan_safely(lambda: "ready-prep")
+    assert ok_prep == "ready-prep"
+    assert ok_status is None
+    assert ok_reason is None
+
+
 def test_metered_planner_captures_openai_parse_usage_and_restores_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
