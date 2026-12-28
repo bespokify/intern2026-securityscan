@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surface
-from .analysis.cve.repo_audit import DependencyCveRecord
+from .analysis.cve.repo_audit import DependencyCveRecord, scan_repository_cves
 from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
 from .checks.misconfig_audit import run_misconfig_probes_detailed
@@ -314,15 +314,17 @@ async def run_predeploy_sdk_checklist(
     timeout_seconds: float = 10.0,
     transport: Any = None,
     with_canary: bool = False,
+    live_osv: bool = False,
     baseline_path: str | Path | None = None,
     canary_runner: Callable[..., Awaitable[tuple[CanaryRunResult, Mapping[str, str]]]]
     | None = None,
 ) -> PreDeployScanReport:
-    """Run deterministic SDK checklist (Secrets, Auth-Guard, Misconfig, optional Canary)."""
+    """Run deterministic SDK checklist (Secrets, Auth-Guard, Misconfig, CVE, optional Canary)."""
     scope = list(authorized_scope) if authorized_scope else [target_url]
     secrets: list[SecretFindingRecord] = []
     auth_anomalies: list[AuthGuardSurfaceRecord] = []
     misconfigs: list[MisconfigAuditRecord] = []
+    cves: list[DependencyCveRecord] = []
     op_errors: list[str] = []
     canary_result: CanaryRunResult | None = None
     endpoint_lookup: dict[str, str] = {}
@@ -372,6 +374,17 @@ async def run_predeploy_sdk_checklist(
             ag_res = analyze_auth_guard_surface(repo)
             auth_anomalies.extend(ag_res.anomalies)
             misconfigs.extend(scan_repository_misconfigurations(repo))
+            try:
+                cve_res = await scan_repository_cves(
+                    repo,
+                    live_osv=live_osv,
+                    timeout_seconds=min(timeout_seconds, 5.0),
+                )
+                cves.extend(cve_res.findings)
+            except Exception as exc:
+                op_errors.append(
+                    f"Dependency CVE audit failed: {redact_text(str(exc), max_chars=400)}"
+                )
 
     try:
         probe_result = await run_misconfig_probes_detailed(
@@ -455,6 +468,7 @@ async def run_predeploy_sdk_checklist(
         secret_findings=secrets,
         auth_guard_anomalies=auth_anomalies,
         misconfig_findings=misconfigs,
+        cve_findings=cves,
         gate_policy=gate_policy,
         operational_errors=op_errors,
         source_dir=valid_source,

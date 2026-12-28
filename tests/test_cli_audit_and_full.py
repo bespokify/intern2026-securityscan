@@ -1040,3 +1040,62 @@ def test_cli_default_categories_include_cmdi() -> None:
 
 
 
+
+
+def test_cli_audit_and_full_parse_and_forward_live_osv_flag(tmp_path: Path) -> None:
+    parser = build_parser()
+    parsed_default = parser.parse_args(
+        ["audit", "--target", "http://127.0.0.1:4101", "--source", str(tmp_path)]
+    )
+    assert parsed_default.live_osv is False
+
+    parsed_live = parser.parse_args(
+        ["audit", "--target", "http://127.0.0.1:4101", "--source", str(tmp_path), "--live-osv"]
+    )
+    assert parsed_live.live_osv is True
+
+    fake_audit = _sample_audit_report()
+    fake_scan = _sample_scan_report(confirmed=False)
+    mock_audit = AsyncMock(return_value=fake_audit)
+    out_dir = tmp_path / "full-out"
+
+    with (
+        patch("websecuritycheck.predeploy.run_predeploy_sdk_checklist", new=mock_audit),
+        patch("websecuritycheck.InjectionScanner.scan", return_value=fake_scan),
+    ):
+        rc_audit = main(
+            [
+                "audit",
+                "--target",
+                "http://127.0.0.1:4101",
+                "--source",
+                str(tmp_path),
+                "--live-osv",
+            ]
+        )
+        assert rc_audit == 0
+        assert mock_audit.await_args is not None
+        assert mock_audit.await_args.kwargs["live_osv"] is True
+
+        mock_audit.reset_mock()
+        rc_full = main(
+            [
+                "full",
+                "--target",
+                "http://127.0.0.1:4101",
+                "--source",
+                str(tmp_path),
+                "--live-osv",
+                "--deterministic",
+                "--output-dir",
+                str(out_dir),
+                "--no-pdf",
+            ]
+        )
+        assert rc_full == 0
+        assert mock_audit.await_args is not None
+        assert mock_audit.await_args.kwargs["live_osv"] is True
+
+    summary = json.loads((out_dir / "full-summary.json").read_text(encoding="utf-8"))
+    assert "cve_findings_count" in summary["audit"]
+    assert summary["audit"]["cve_findings_count"] == 0

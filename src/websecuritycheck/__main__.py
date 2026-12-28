@@ -314,11 +314,13 @@ def _cmd_audit(args: argparse.Namespace) -> int:
             auth_headers=headers or None,
             auth_config_path=auth_config_path,
             with_canary=bool(args.with_canary),
+            live_osv=bool(args.live_osv),
             baseline_path=args.baseline or None,
         )
     )
     print(
-        f"findings={len(report.findings)} suppressed={report.suppressed_count} "
+        f"findings={len(report.findings)} cves={len(report.cve_findings)} "
+        f"suppressed={report.suppressed_count} "
         f"baseline_filtered={report.baseline_filtered_count} "
         f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
@@ -396,6 +398,7 @@ def _cmd_full(args: argparse.Namespace) -> int:
                 auth_headers=headers or None,
                 auth_config_path=auth_config_path,
                 with_canary=False,
+                live_osv=bool(args.live_osv),
                 baseline_path=args.baseline or None,
             )
         )
@@ -509,6 +512,7 @@ def _cmd_full(args: argparse.Namespace) -> int:
                     "gate_decision": audit_report.gate_decision,
                     "exit_code": audit_report.exit_code,
                     "findings_count": len(audit_report.findings),
+                    "cve_findings_count": len(audit_report.cve_findings),
                     "suppressed_count": audit_report.suppressed_count,
                     "baseline_filtered_count": audit_report.baseline_filtered_count,
                     "operational_errors": [
@@ -638,7 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser(
         "audit",
         aliases=["predeploy"],
-        help="run fast deterministic security audit (secrets, auth guards, misconfigurations)",
+        help="run fast deterministic security audit (secrets, auth guards, misconfigs, CVEs)",
     )
     audit.add_argument("--target", required=True, help="base URL of the staging/local app")
     audit.add_argument("--source", help="optional path to local source repository")
@@ -660,6 +664,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="with_canary",
         help="also run M1 recon + A05 Canary triage and merge into UnifiedFinding report",
+    )
+    audit.add_argument(
+        "--live-osv",
+        action="store_true",
+        dest="live_osv",
+        help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
     )
     audit.add_argument(
         "--baseline",
@@ -703,6 +713,12 @@ def build_parser() -> argparse.ArgumentParser:
     full.add_argument(
         "--baseline",
         help="path to previous audit JSON report to filter out already-known finding_ids",
+    )
+    full.add_argument(
+        "--live-osv",
+        action="store_true",
+        dest="live_osv",
+        help="query live api.osv.dev for dependency CVEs (default: offline OSV cache, $0.00)",
     )
     full.add_argument(
         "--model",
