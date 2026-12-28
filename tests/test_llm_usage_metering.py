@@ -113,6 +113,54 @@ def test_safe_prepare_validation_plan_isolates_unexpected_exception() -> None:
     assert ok_reason is None
 
 
+def test_metered_planner_tracks_fresh_non_openai_agents_across_calls() -> None:
+    class _FakeMetrics:
+        def __init__(self, usage: dict[str, int]) -> None:
+            self.accumulated_usage = usage
+
+    class _FakeAgent:
+        def __init__(self, usage: dict[str, int]) -> None:
+            self.event_loop_metrics = _FakeMetrics(usage)
+
+    usages = [
+        {"inputTokens": 1000, "outputTokens": 300, "totalTokens": 1300},
+        {"inputTokens": 400, "outputTokens": 100, "totalTokens": 500},
+    ]
+
+    class _FreshAgentDelegate:
+        def __init__(self) -> None:
+            self._last_agent = None
+
+        def plan(self, context, *, attempt=0, feedback=()):
+            self._last_agent = _FakeAgent(usages.pop(0))
+            return "draft-ok"
+
+    metered = _MeteredPlanner(_FreshAgentDelegate(), model="bedrock:anthropic.claude")
+    assert metered.plan(context=None) == "draft-ok"
+    assert metered.plan(context=None) == "draft-ok"
+
+    summary = metered.summary()
+    assert summary.calls == 2
+    assert summary.input_tokens == 1400
+    assert summary.output_tokens == 400
+    assert summary.total_tokens == 1800
+
+
+def test_safe_prepare_validation_plan_redacts_and_bounds_exception_message() -> None:
+    from websecuritycheck.vertical.injection import _prepare_hypothesis_plan_safely
+
+    def _leaky_boom():
+        raise RuntimeError("failed with Bearer super-secret-jwt-token " + ("x" * 400))
+
+    prep, err_status, err_reason = _prepare_hypothesis_plan_safely(_leaky_boom)
+    assert prep is None
+    assert err_status == "PLANNING_ERROR"
+    assert err_reason is not None
+    assert "super-secret-jwt-token" not in err_reason
+    assert "[REDACTED]" in err_reason
+    assert len(err_reason) < 350
+
+
 def test_metered_planner_captures_openai_parse_usage_and_restores_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

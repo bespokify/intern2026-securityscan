@@ -189,6 +189,7 @@ class StrandsPlanner:
         self.api_key = api_key
         self.temperature = temperature
         self._model = None
+        self._last_agent = None
 
     def plan(
         self, context: PlanningContext, *, attempt: int = 0, feedback: Sequence[str] = ()
@@ -208,6 +209,7 @@ class StrandsPlanner:
             system_prompt=spec.planner_system_prompt,
             callback_handler=None,
         )
+        self._last_agent = agent
         prompt = prompt_for(context, feedback=feedback)
         try:
             return agent.structured_output(TestPlanDraft, prompt)

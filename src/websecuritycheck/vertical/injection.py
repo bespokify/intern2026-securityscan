@@ -48,6 +48,7 @@ from ..pipeline import (
     collect_m1_with_diagnostics,
     run_module2,
 )
+from ..policy.redaction import redact_text
 from ..results.render_injection_html import render_injection_pdf, write_injection_report
 from ..results.render_injection_json import (
     build_injection_json_payload,
@@ -229,10 +230,11 @@ def _prepare_hypothesis_plan_safely(
     try:
         return prepare_fn(*args, **kwargs), None, None
     except Exception as exc:
+        safe_msg = redact_text(str(exc), max_chars=240)
         return (
             None,
             "PLANNING_ERROR",
-            f"planning raised {type(exc).__name__}: {exc}; nothing sent to the target.",
+            f"planning raised {type(exc).__name__}: {safe_msg}; nothing sent to the target.",
         )
 
 
@@ -316,36 +318,41 @@ class _MeteredPlanner:
         self._captured_via_sdk = False
         _install_openai_parse_usage_hooks()
 
-        prev_agent_usage = self._snapshot_agent_usage()
+        prev_agent, prev_agent_usage = self._snapshot_agent_usage()
         token = _ACTIVE_METERED_PLANNER.set(self)
         try:
             return self._delegate.plan(context, attempt=attempt, feedback=feedback)
         finally:
             _ACTIVE_METERED_PLANNER.reset(token)
             if not self._captured_via_sdk:
-                curr = self._snapshot_agent_usage()
-                if curr is not None and prev_agent_usage is not None:
-                    d_in = max(0, curr[0] - prev_agent_usage[0])
-                    d_out = max(0, curr[1] - prev_agent_usage[1])
-                    d_tot = max(0, curr[2] - prev_agent_usage[2])
+                curr_agent, curr = self._snapshot_agent_usage()
+                if curr_agent is not None:
+                    if curr_agent is prev_agent:
+                        d_in = max(0, curr[0] - prev_agent_usage[0])
+                        d_out = max(0, curr[1] - prev_agent_usage[1])
+                        d_tot = max(0, curr[2] - prev_agent_usage[2])
+                    else:
+                        d_in, d_out, d_tot = curr[0], curr[1], curr[2]
                     if d_in or d_out or d_tot:
                         self.input_tokens += d_in
                         self.output_tokens += d_out
                         self.total_tokens += d_tot or (d_in + d_out)
 
-    def _snapshot_agent_usage(self) -> tuple[int, int, int] | None:
-        agent = getattr(self._delegate, "_agent", None)
+    def _snapshot_agent_usage(self) -> tuple[object | None, tuple[int, int, int]]:
+        agent = getattr(self._delegate, "_last_agent", None) or getattr(
+            self._delegate, "_agent", None
+        )
         metrics = getattr(agent, "event_loop_metrics", None)
         usage = getattr(metrics, "accumulated_usage", None)
         if usage is None:
-            return (0, 0, 0)
+            return agent, (0, 0, 0)
         if isinstance(usage, dict):
-            return (
+            return agent, (
                 int(usage.get("inputTokens") or 0),
                 int(usage.get("outputTokens") or 0),
                 int(usage.get("totalTokens") or 0),
             )
-        return (
+        return agent, (
             int(getattr(usage, "inputTokens", 0) or 0),
             int(getattr(usage, "outputTokens", 0) or 0),
             int(getattr(usage, "totalTokens", 0) or 0),
