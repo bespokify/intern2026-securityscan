@@ -100,3 +100,7 @@ def test_redact_masks_django_x_csrftoken_header_without_hyphen() -> None:
 
     mcp_json = redact_sensitive_text('{"header": "X-CSRFToken: tok_secret_123"}')
     assert "tok_secret_123" not in mcp_json
+
+    sdk_json = redact_text('{"X-CSRFToken": "tok_secret_123", "X-XSRF-TOKEN": "xsrf_secret_456"}')
+    assert "tok_secret_123" not in sdk_json
+    assert "xsrf_secret_456" not in sdk_json

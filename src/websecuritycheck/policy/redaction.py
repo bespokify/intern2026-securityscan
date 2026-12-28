@@ -48,6 +48,7 @@ _JSON_SECRET_RE = re.compile(
     r"(?i)"
     r'("(?:password|passwd|secret|token|access_token|refresh_token|id_token|auth_token|'
     r'api_secret|api[-_]?key|apikey|x-api-key|connect\.sid|'
+    r'x-csrftoken|x-csrf-token|x-xsrf-token|csrf(?:middleware)?token|xsrf[-_]?token|'
     r'client_secret|authorization|private[-_]?key|cookie|session_?id|jwt)"\s*:\s*)'
     r'"(?:\\.|[^"\\])*"'
 )
