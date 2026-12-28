@@ -316,6 +316,11 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
     assert "int-shell" in arch_html
     assert "int-jumpbar" in arch_html
     assert len(re.findall(r'<svg class="bp-svg', arch_html)) == 3
+    assert len(re.findall(r"bp-iso-node", arch_html)) == 7
+    assert 'id="iso-soft-shadow"' in arch_html
+    assert "feGaussianBlur" in arch_html
+    assert "iso-accent-face" in arch_html
+    assert "iso-hit" in arch_html
     inspect_nodes = set(re.findall(r'data-inspect-node="([^"]+)"', arch_html))
     inspect_panels = set(re.findall(r'data-inspect-panel="([^"]+)"', arch_html))
     assert len(inspect_nodes) >= 15
@@ -356,7 +361,7 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
         ("docs.html", docs_html),
         ("architecture.html", arch_html),
     ):
-        assert 'href="styles.css?v=4"' in html_doc, f"{page_name} must cache-bust styles.css?v=4"
+        assert 'href="styles.css?v=5"' in html_doc, f"{page_name} must cache-bust styles.css?v=5"
         assert 'src="app.js?v=4"' in html_doc, f"{page_name} must cache-bust app.js?v=4"
         assert 'href="logo.svg?v=2"' in html_doc, f"{page_name} must cache-bust logo.svg?v=2"
         assert "v0.4.0" in html_doc, f"{page_name} must reference v0.4.0"
