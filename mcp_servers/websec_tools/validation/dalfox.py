@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -515,13 +515,16 @@ def _extract_csrf_cookie_headers(
         if "=" not in part:
             continue
         k, v = part.split("=", 1)
-        h_name = _CSRF_COOKIE_TO_HEADER.get(k.strip().casefold())
-        val = v.strip()
+        k_low = k.strip().casefold()
+        h_name = _CSRF_COOKIE_TO_HEADER.get(k_low)
+        val = unquote(v.strip()) if k_low == "xsrf-token" else v.strip()
         if h_name and val and not any(ch in val for ch in "\r\n\x00"):
             found[h_name] = val
     for k, v in cookies.items():
-        h_name = _CSRF_COOKIE_TO_HEADER.get(k.strip().casefold())
-        val = str(v or "").strip()
+        k_low = k.strip().casefold()
+        h_name = _CSRF_COOKIE_TO_HEADER.get(k_low)
+        raw_val = str(v or "").strip()
+        val = unquote(raw_val) if k_low == "xsrf-token" else raw_val
         if h_name and val and not any(ch in val for ch in "\r\n\x00"):
             found[h_name] = val
     return found

@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 import yaml
@@ -36,16 +36,40 @@ _CSRF_COOKIE_TO_HEADER: dict[str, str] = {
 }
 
 
+def _cookies_map_preferring_root(
+    entries: Sequence[tuple[str, str, str]],
+) -> dict[str, str]:
+    """Build cookie name->value map preferring root Path=/ over narrower sub-paths.
+
+    Each entry is ``(name, value, path)``. For duplicate cookie names, a shorter
+    path (with ``"/"`` having highest priority) wins; for equal path length, the
+    later entry wins so rotated cookies overwrite stale ones.
+    """
+    chosen: dict[str, tuple[int, str, str]] = {}
+    for name, value, raw_path in entries:
+        if not name or not value:
+            continue
+        path = (raw_path or "/").strip() or "/"
+        rank = 0 if path == "/" else len(path)
+        key = name.strip().casefold()
+        prev = chosen.get(key)
+        if prev is None or rank <= prev[0]:
+            chosen[key] = (rank, name.strip(), value)
+    return {orig_name: val for _rank, orig_name, val in chosen.values()}
+
+
 def _csrf_companion_headers(cookies: Mapping[str, str]) -> dict[str, str]:
     """Derive standard CSRF companion headers from session cookies (Django/Angular/Laravel)."""
     out: dict[str, str] = {}
     for name, value in cookies.items():
         if not value:
             continue
-        header_name = _CSRF_COOKIE_TO_HEADER.get(name.strip().casefold())
+        norm_name = name.strip().casefold()
+        header_name = _CSRF_COOKIE_TO_HEADER.get(norm_name)
         if header_name is None:
             continue
-        valid_name, valid_val = _validate_header_pair(header_name, value)
+        candidate_val = unquote(value) if norm_name == "xsrf-token" else value
+        valid_name, valid_val = _validate_header_pair(header_name, candidate_val)
         out[valid_name] = valid_val
     return out
 
@@ -428,6 +452,16 @@ class AuthSessionManager:
             if cookie_pairs:
                 _, cookie_val = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
                 result_headers["Cookie"] = cookie_val
+                jar_cookies = _cookies_map_preferring_root(
+                    [
+                        (c.name, c.value, getattr(c, "path", "/") or "/")
+                        for c in client.cookies.jar
+                        if c.value is not None
+                    ]
+                )
+                for h_name, h_val in _csrf_companion_headers(jar_cookies).items():
+                    if not any(k.casefold() == h_name.casefold() for k in result_headers):
+                        result_headers[h_name] = h_val
 
             token: str | None = None
             if self._config.token_path == "auto":
@@ -527,7 +561,14 @@ class AuthSessionManager:
                 )
             _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
             headers = {"Cookie": cookie_header}
-            for h_name, h_val in _csrf_companion_headers(post_cookies).items():
+            post_cookie_map = _cookies_map_preferring_root(
+                [
+                    (c.name, c.value, getattr(c, "path", "/") or "/")
+                    for c in client.cookies.jar
+                    if c.value is not None
+                ]
+            )
+            for h_name, h_val in _csrf_companion_headers(post_cookie_map).items():
                 if not any(k.casefold() == h_name.casefold() for k in headers):
                     headers[h_name] = h_val
             return headers
@@ -555,7 +596,7 @@ class AuthSessionManager:
         now = time.time()
         cookies = data.get("cookies") or []
         cookie_pairs: list[str] = []
-        matched_cookies: dict[str, str] = {}
+        matched_entries: list[tuple[str, str, str]] = []
         if isinstance(cookies, list):
             for c in cookies:
                 if not isinstance(c, dict):
@@ -563,6 +604,7 @@ class AuthSessionManager:
                 name = str(c.get("name") or "").strip()
                 value = str(c.get("value") or "")
                 domain = str(c.get("domain") or "")
+                cookie_path = str(c.get("path") or "/")
                 is_secure = bool(c.get("secure", False))
                 expires = c.get("expires", -1)
                 if is_secure and target_scheme != "https":
@@ -572,12 +614,13 @@ class AuthSessionManager:
                 if name and _cookie_domain_matches(domain, target_host):
                     _validate_header_pair("Cookie", f"{name}={value}")
                     cookie_pairs.append(f"{name}={value}")
-                    matched_cookies[name] = value
+                    matched_entries.append((name, value, cookie_path))
 
         headers: dict[str, str] = {}
         if cookie_pairs:
             _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
             headers["Cookie"] = cookie_header
+            matched_cookies = _cookies_map_preferring_root(matched_entries)
             for h_name, h_val in _csrf_companion_headers(matched_cookies).items():
                 if not any(k.casefold() == h_name.casefold() for k in headers):
                     headers[h_name] = h_val

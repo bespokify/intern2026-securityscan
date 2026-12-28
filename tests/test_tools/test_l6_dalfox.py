@@ -480,3 +480,64 @@ async def test_detect_xss_get_skips_csrf_header_and_preserves_explicit_header():
     assert post_headers.get("X-CSRFToken") == "custom_tok"
 
 
+@async_test
+async def test_detect_xss_decodes_xsrf_cookie_and_drops_encoded_crlf():
+    ok_headers: dict[str, str] = {}
+    bad_headers: dict[str, str] = {}
+
+    async def fake_probe_ok(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        ok_headers.update(headers or {})
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {},
+                "response_body_text": "",
+            }
+        }
+
+    async def fake_probe_bad(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        bad_headers.update(headers or {})
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {},
+                "response_body_text": "",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/comment",
+        "text",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "XSRF-TOKEN=abc%3D%3D; sessionid=s1"},
+        runner=fake_runner,
+        probe_fn=fake_probe_ok,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert ok_headers.get("X-XSRF-TOKEN") == "abc=="
+
+    await dalfox.detect_xss(
+        "https://api.example.com/comment",
+        "text",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "XSRF-TOKEN=bad%0d%0aX-Evil:1; sessionid=s1"},
+        runner=fake_runner,
+        probe_fn=fake_probe_bad,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert not any(k.casefold() == "x-xsrf-token" for k in bad_headers)
+
+

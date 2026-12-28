@@ -644,3 +644,142 @@ def test_storage_state_derives_csrf_and_xsrf_companion_headers(tmp_path: Path) -
     res = asyncio.run(mgr.bootstrap())
     assert res.headers["X-CSRFToken"] == "dj_tok_1"
     assert res.headers["X-XSRF-TOKEN"] == "ng_tok_2"
+
+
+def test_xsrf_token_url_decoded_and_crlf_smuggling_rejected(tmp_path: Path) -> None:
+    ok_state = tmp_path / "ok_state.json"
+    ok_state.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "sessionid", "value": "s1", "domain": "app.test", "path": "/"},
+                    {
+                        "name": "XSRF-TOKEN",
+                        "value": "abc%3D%3D",
+                        "domain": "app.test",
+                        "path": "/",
+                    },
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_ok = tmp_path / "ok.yaml"
+    cfg_ok.write_text(
+        f"mode: storage_state\nstorage_state_path: {ok_state.as_posix()}\n",
+        encoding="utf-8",
+    )
+    res_ok = asyncio.run(
+        AuthSessionManager(
+            load_auth_config(cfg_ok),
+            target_url="https://app.test",
+            authorized_scope=["https://app.test"],
+        ).bootstrap()
+    )
+    assert res_ok.headers["X-XSRF-TOKEN"] == "abc=="
+
+    bad_state = tmp_path / "bad_state.json"
+    bad_state.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "sessionid", "value": "s1", "domain": "app.test", "path": "/"},
+                    {
+                        "name": "XSRF-TOKEN",
+                        "value": "bad%0d%0aX-Evil:1",
+                        "domain": "app.test",
+                        "path": "/",
+                    },
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_bad = tmp_path / "bad.yaml"
+    cfg_bad.write_text(
+        f"mode: storage_state\nstorage_state_path: {bad_state.as_posix()}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AuthBootstrapError):
+        asyncio.run(
+            AuthSessionManager(
+                load_auth_config(cfg_bad),
+                target_url="https://app.test",
+                authorized_scope=["https://app.test"],
+            ).bootstrap()
+        )
+
+
+def test_cookie_path_precedence_prefers_root_and_json_api_derives_csrf(tmp_path: Path) -> None:
+    html_cfg = tmp_path / "html.yaml"
+    html_cfg.write_text(
+        "mode: html_form\n"
+        "login_url: /login/\n"
+        "form_fields:\n"
+        "  username: testuser\n"
+        "  password: secret\n",
+        encoding="utf-8",
+    )
+
+    def html_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "csrftoken=old_tok; Path=/"},
+                text=(
+                    "<form>"
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="old_tok">'
+                    "</form>"
+                ),
+            )
+        return httpx.Response(
+            302,
+            headers=[
+                ("Location", "/"),
+                ("Set-Cookie", "csrftoken=root_tok; Path=/"),
+                ("Set-Cookie", "csrftoken=login_only; Path=/login"),
+                ("Set-Cookie", "sessionid=sess_1; Path=/"),
+            ],
+        )
+
+    res_html = asyncio.run(
+        AuthSessionManager(
+            load_auth_config(html_cfg),
+            target_url="http://127.0.0.1:8000",
+            authorized_scope=["http://127.0.0.1:8000"],
+            transport=httpx.MockTransport(html_handler),
+        ).bootstrap()
+    )
+    assert res_html.headers["X-CSRFToken"] == "root_tok"
+
+    json_cfg = tmp_path / "json.yaml"
+    json_cfg.write_text(
+        "mode: json_api\n"
+        "login_url: /api/login\n"
+        "payload:\n"
+        "  email: user@app.test\n"
+        "  password: secret\n",
+        encoding="utf-8",
+    )
+
+    def json_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers=[
+                ("Set-Cookie", "csrftoken=api_csrf_1; Path=/"),
+                ("Set-Cookie", "sessionid=api_sess_1; Path=/"),
+            ],
+            json={"ok": True},
+        )
+
+    res_json = asyncio.run(
+        AuthSessionManager(
+            load_auth_config(json_cfg),
+            target_url="http://127.0.0.1:8000",
+            authorized_scope=["http://127.0.0.1:8000"],
+            transport=httpx.MockTransport(json_handler),
+        ).bootstrap()
+    )
+    assert res_json.headers["X-CSRFToken"] == "api_csrf_1"
