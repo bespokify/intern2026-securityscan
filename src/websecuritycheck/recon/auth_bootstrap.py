@@ -30,6 +30,25 @@ DEFAULT_CSRF_FIELD_NAMES: tuple[str, ...] = (
     "authenticity_token",
 )
 
+_CSRF_COOKIE_TO_HEADER: dict[str, str] = {
+    "csrftoken": "X-CSRFToken",
+    "xsrf-token": "X-XSRF-TOKEN",
+}
+
+
+def _csrf_companion_headers(cookies: Mapping[str, str]) -> dict[str, str]:
+    """Derive standard CSRF companion headers from session cookies (Django/Angular/Laravel)."""
+    out: dict[str, str] = {}
+    for name, value in cookies.items():
+        if not value:
+            continue
+        header_name = _CSRF_COOKIE_TO_HEADER.get(name.strip().casefold())
+        if header_name is None:
+            continue
+        valid_name, valid_val = _validate_header_pair(header_name, value)
+        out[valid_name] = valid_val
+    return out
+
 COMMON_TOKEN_PATHS: tuple[str, ...] = (
     "token",
     "access_token",
@@ -507,7 +526,11 @@ class AuthSessionManager:
                     f"HTML form login at {redact_url(login_url)} returned no session cookies"
                 )
             _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
-            return {"Cookie": cookie_header}
+            headers = {"Cookie": cookie_header}
+            for h_name, h_val in _csrf_companion_headers(post_cookies).items():
+                if not any(k.casefold() == h_name.casefold() for k in headers):
+                    headers[h_name] = h_val
+            return headers
 
     def _load_storage_state(self) -> tuple[dict[str, str], str]:
         assert self._config.storage_state_path is not None
@@ -532,6 +555,7 @@ class AuthSessionManager:
         now = time.time()
         cookies = data.get("cookies") or []
         cookie_pairs: list[str] = []
+        matched_cookies: dict[str, str] = {}
         if isinstance(cookies, list):
             for c in cookies:
                 if not isinstance(c, dict):
@@ -548,11 +572,15 @@ class AuthSessionManager:
                 if name and _cookie_domain_matches(domain, target_host):
                     _validate_header_pair("Cookie", f"{name}={value}")
                     cookie_pairs.append(f"{name}={value}")
+                    matched_cookies[name] = value
 
         headers: dict[str, str] = {}
         if cookie_pairs:
             _, cookie_header = _validate_header_pair("Cookie", "; ".join(cookie_pairs))
             headers["Cookie"] = cookie_header
+            for h_name, h_val in _csrf_companion_headers(matched_cookies).items():
+                if not any(k.casefold() == h_name.casefold() for k in headers):
+                    headers[h_name] = h_val
 
         if self._config.local_storage_token_key:
             for origin_entry in data.get("origins") or []:

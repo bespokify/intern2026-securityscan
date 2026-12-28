@@ -561,3 +561,86 @@ def test_html_form_login_rejects_200_when_only_csrf_cookie_rotates() -> None:
                 transport=httpx.MockTransport(handler),
             )
         )
+
+
+def test_html_form_login_derives_latest_rotated_django_csrf_header(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "django-auth.yaml"
+    cfg_path.write_text(
+        "mode: html_form\n"
+        "login_url: /login/\n"
+        "form_fields:\n"
+        "  username: testuser\n"
+        "  password: secret\n",
+        encoding="utf-8",
+    )
+    cfg = load_auth_config(cfg_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/" and request.method == "GET":
+            return httpx.Response(
+                200,
+                headers={"Set-Cookie": "csrftoken=old_csrf_1; Path=/"},
+                text=(
+                    "<form>"
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="old_csrf_1">'
+                    "</form>"
+                ),
+            )
+        if request.url.path == "/login/" and request.method == "POST":
+            return httpx.Response(
+                302,
+                headers=[
+                    ("Location", "/"),
+                    ("Set-Cookie", "csrftoken=rotated_csrf_2; Path=/"),
+                    ("Set-Cookie", "sessionid=sess_xyz; Path=/; HttpOnly"),
+                ],
+            )
+        return httpx.Response(404)
+
+    mgr = AuthSessionManager(
+        cfg,
+        target_url="http://127.0.0.1:8000",
+        authorized_scope=["http://127.0.0.1:8000"],
+        transport=httpx.MockTransport(handler),
+    )
+    res = asyncio.run(mgr.bootstrap())
+    assert "sessionid=sess_xyz" in res.headers["Cookie"]
+    assert "csrftoken=rotated_csrf_2" in res.headers["Cookie"]
+    assert res.headers["X-CSRFToken"] == "rotated_csrf_2"
+
+
+def test_storage_state_derives_csrf_and_xsrf_companion_headers(tmp_path: Path) -> None:
+    state_file = tmp_path / "storage_state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "sessionid", "value": "s_1", "domain": "app.test", "path": "/"},
+                    {"name": "csrftoken", "value": "dj_tok_1", "domain": "app.test", "path": "/"},
+                    {"name": "XSRF-TOKEN", "value": "ng_tok_2", "domain": "app.test", "path": "/"},
+                    {
+                        "name": "csrftoken",
+                        "value": "other_tok",
+                        "domain": "other.test",
+                        "path": "/",
+                    },
+                ],
+                "origins": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_path = tmp_path / "spa-auth.yaml"
+    cfg_path.write_text(
+        f"mode: storage_state\nstorage_state_path: {state_file.as_posix()}\n",
+        encoding="utf-8",
+    )
+    cfg = load_auth_config(cfg_path)
+    mgr = AuthSessionManager(
+        cfg,
+        target_url="https://app.test",
+        authorized_scope=["https://app.test"],
+    )
+    res = asyncio.run(mgr.bootstrap())
+    assert res.headers["X-CSRFToken"] == "dj_tok_1"
+    assert res.headers["X-XSRF-TOKEN"] == "ng_tok_2"
