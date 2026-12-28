@@ -188,7 +188,7 @@ class StrandsPlanner:
         self.model = model
         self.api_key = api_key
         self.temperature = temperature
-        self._agent = None
+        self._model = None
 
     def plan(
         self, context: PlanningContext, *, attempt: int = 0, feedback: Sequence[str] = ()
@@ -198,16 +198,19 @@ class StrandsPlanner:
         from ...engine.models import build_model
 
         spec = spec_for(context.hypothesis.vulnerability_category)
-        if self._agent is None:
-            self._agent = Agent(
-                model=build_model(self.model, api_key=self.api_key, temperature=self.temperature),
-                tools=[],
-                system_prompt=spec.planner_system_prompt,
-                callback_handler=None,
+        if self._model is None:
+            self._model = build_model(
+                self.model, api_key=self.api_key, temperature=self.temperature
             )
+        agent = Agent(
+            model=self._model,
+            tools=[],
+            system_prompt=spec.planner_system_prompt,
+            callback_handler=None,
+        )
         prompt = prompt_for(context, feedback=feedback)
         try:
-            return self._agent.structured_output(TestPlanDraft, prompt)
+            return agent.structured_output(TestPlanDraft, prompt)
         except Exception as exc:
             raise PlannerError(f"{type(exc).__name__}: {exc}") from exc
 

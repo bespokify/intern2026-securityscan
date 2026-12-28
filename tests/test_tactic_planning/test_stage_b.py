@@ -521,3 +521,96 @@ def test_empty_draft_test_cases_exhausts_retries_as_inconclusive():
     assert result.errors[0].code == "E_PLAN_UNAVAILABLE"
     assert planner.calls == 2
     assert any("test_cases" in msg for msg in result.limitations)
+
+
+def test_strands_planner_uses_category_specific_system_prompt_and_fresh_agent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import strands
+
+    from websecuritycheck.domain.analysis_models import VulnerabilityCategory
+    from websecuritycheck.engine import models as engine_models
+    from websecuritycheck.tactic_planning.category_spec import spec_for
+    from websecuritycheck.tactic_planning.stage_b.planner import StrandsPlanner
+
+    from ._factories import safe_http_planning_context, xss_planning_context
+
+    created_agents: list[dict[str, object]] = []
+    prompts_seen: list[str] = []
+    build_calls = 0
+    fake_model = object()
+
+    def _fake_build_model(model, *, api_key=None, temperature=0.0):
+        nonlocal build_calls
+        build_calls += 1
+        return fake_model
+
+    class _FakeAgent:
+        def __init__(self, *, model, tools, system_prompt, callback_handler):
+            self.record = {
+                "instance": self,
+                "model": model,
+                "tools": tools,
+                "system_prompt": system_prompt,
+                "callback_handler": callback_handler,
+            }
+            created_agents.append(self.record)
+
+        def structured_output(self, schema, prompt):
+            prompts_seen.append(prompt)
+            return valid_plan_draft()
+
+    monkeypatch.setattr(engine_models, "build_model", _fake_build_model)
+    monkeypatch.setattr(strands, "Agent", _FakeAgent)
+
+    planner = StrandsPlanner("openai:gpt-6.1-terra", api_key="sk-test")
+    sqli_ctx = planning_context()
+    xss_ctx = xss_planning_context()
+    code_ctx = safe_http_planning_context(VulnerabilityCategory.CODE_INJECTION)
+
+    planner.plan(sqli_ctx)
+    planner.plan(xss_ctx)
+    planner.plan(code_ctx)
+    planner.plan(sqli_ctx, attempt=1, feedback=["missing detection case"])
+
+    assert build_calls == 1
+    assert len(created_agents) == 4
+    assert len({id(rec["instance"]) for rec in created_agents}) == 4
+    assert all(rec["model"] is fake_model for rec in created_agents)
+    assert (
+        created_agents[0]["system_prompt"]
+        == spec_for(VulnerabilityCategory.SQL_INJECTION).planner_system_prompt
+    )
+    assert (
+        created_agents[1]["system_prompt"]
+        == spec_for(VulnerabilityCategory.XSS).planner_system_prompt
+    )
+    assert (
+        created_agents[2]["system_prompt"]
+        == spec_for(VulnerabilityCategory.CODE_INJECTION).planner_system_prompt
+    )
+    assert created_agents[0]["system_prompt"] != created_agents[1]["system_prompt"]
+    assert "missing detection case" in prompts_seen[3]
+
+
+def test_strands_planner_wraps_structured_output_error_as_planner_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import strands
+
+    from websecuritycheck.engine import models as engine_models
+    from websecuritycheck.tactic_planning.stage_b.planner import PlannerError, StrandsPlanner
+
+    class _BoomAgent:
+        def __init__(self, **kwargs):
+            pass
+
+        def structured_output(self, schema, prompt):
+            raise RuntimeError("upstream boom")
+
+    monkeypatch.setattr(engine_models, "build_model", lambda *a, **k: object())
+    monkeypatch.setattr(strands, "Agent", _BoomAgent)
+
+    planner = StrandsPlanner("openai:gpt-6.1-terra", api_key="sk-test")
+    with pytest.raises(PlannerError, match="upstream boom"):
+        planner.plan(planning_context())
