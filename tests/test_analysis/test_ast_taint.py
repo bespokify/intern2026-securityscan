@@ -994,7 +994,17 @@ app.get("/deep", (req, res) => {
     res_2hop = trace_intraprocedural_sink_taint(
         tmp_path, file_path="app.js", sink_line=10, sink_kind=SinkKind.SQL_QUERY
     )
-    assert res_2hop.has_taint_flow is False
+    assert res_2hop.has_taint_flow is True
+    assert res_2hop.resolved_sources[0].parameter_name == "q"
+
+    res_2hop_capped = trace_intraprocedural_sink_taint(
+        tmp_path,
+        file_path="app.js",
+        sink_line=10,
+        sink_kind=SinkKind.SQL_QUERY,
+        max_hop_depth=1,
+    )
+    assert res_2hop_capped.has_taint_flow is False
 
     res_rec = trace_intraprocedural_sink_taint(
         tmp_path, file_path="app.js", sink_line=19, sink_kind=SinkKind.SQL_QUERY
