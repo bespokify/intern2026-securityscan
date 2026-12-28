@@ -1526,6 +1526,83 @@ html[data-theme="light"] .theme-toggle .icon-moon { display: block; }
   fill: var(--mut);
 }
 
+/* Isometric 2:1 swimlane nodes (reuses .iso-* primitives from landing architecture) */
+.bp-iso-node {
+  transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bp-iso-node:hover {
+  transform: translateY(-2px);
+}
+.bp-iso-node.is-selected {
+  transform: translateY(-2.5px);
+}
+.bp-iso-node:focus-visible .iso-hit {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+}
+.bp-iso-node .iso-shadow {
+  opacity: 0.42;
+}
+.bp-iso-node.is-selected .iso-shadow {
+  opacity: 0.72;
+}
+.bp-iso-node.is-selected .iso-accent-face {
+  fill: var(--mono-accent-soft);
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.bp-iso-node.is-det.is-selected .iso-accent-face {
+  fill: var(--signal-green-bg);
+  stroke: var(--signal-green);
+}
+.bp-iso-node.is-det.is-selected .iso-top,
+.bp-iso-node.is-det.is-selected .iso-left,
+.bp-iso-node.is-det.is-selected .iso-right,
+.bp-iso-node.is-det.is-selected .iso-lens {
+  stroke: var(--signal-green);
+}
+.bp-iso-node.is-selected .iso-glyph-bold,
+.bp-iso-node.is-selected .iso-glyph {
+  stroke: var(--ink);
+}
+.bp-iso-node.is-det.is-selected .bp-iso-tag {
+  fill: var(--signal-green);
+}
+.bp-iso-node.is-selected .bp-iso-tag {
+  fill: var(--ink);
+}
+.bp-iso-title {
+  font: 600 12.5px/1.2 "Inter", -apple-system, sans-serif;
+  fill: var(--ink);
+  paint-order: stroke fill;
+  stroke: var(--bg-elev);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+.bp-iso-sub {
+  font: 500 10px/1.2 "JetBrains Mono", ui-monospace, monospace;
+  fill: var(--mut);
+  paint-order: stroke fill;
+  stroke: var(--bg-elev);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.bp-iso-tag {
+  font: 700 9.5px/1 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  fill: var(--faint);
+  paint-order: stroke fill;
+  stroke: var(--bg-elev);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.bp-edge-flow {
+  stroke-dasharray: 6 5;
+  animation: flowDash 1.8s linear infinite;
+}
+
 /* 4-Hop Code-Trace SVG primitives */
 .bp-file-box {
   fill: var(--card);
@@ -1738,6 +1815,8 @@ html[data-theme="light"] .theme-toggle .icon-moon { display: block; }
   .arch-detail { animation: none !important; }
   .arch-stage { transform: none !important; transition: none !important; }
   .bp-inspector-item { animation: none !important; }
+  .bp-iso-node { transform: none !important; transition: none !important; }
+  .bp-edge-flow { animation: none !important; }
 }
 
 @media (max-width: 960px) {
