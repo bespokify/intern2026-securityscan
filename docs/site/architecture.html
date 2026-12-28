@@ -191,7 +191,7 @@
               <tr>
                 <td><b>Allowlisted Nuclei Checks</b></td>
                 <td><code>validation/nuclei_adapter.py</code><br><code>checks/nuclei_audit.py</code></td>
-                <td>Opt-in via <code>--with-nuclei</code> on <code>audit</code> and <code>full</code>. Uses <code>NucleiCveAdapter</code> to run only SHA-256-pinned, GET-only templates from <code>config/nuclei_templates/allowlist.json</code> matching discovered CVEs or safe exposure tags, upgrading verified proofs to <code>CVE_NUCLEI_CONFIRMED</code>.</td>
+                <td>Opt-in via <code>--with-nuclei</code> on <code>audit</code> and <code>full</code>. Uses <code>NucleiCveAdapter</code> to run only SHA-256-pinned, GET-only templates from <code>config/nuclei_templates/allowlist.json</code> matching discovered CVEs or safe exposure tags, emitting live-verified proofs alongside static CVEs under <code>CVE_NUCLEI_CONFIRMED</code>.</td>
               </tr>
             </tbody>
           </table>

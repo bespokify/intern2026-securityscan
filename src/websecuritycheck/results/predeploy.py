@@ -118,7 +118,7 @@ class PreDeployScanReport(StrictModel):
             if (
                 policy.fail_on_critical_cve
                 and "CVE_DEPENDENCY" in layers
-                and item.is_deploy_blocker
+                and item.confidence == "HIGH"
                 and item.severity.upper() in cve_sevs
             ):
                 return True

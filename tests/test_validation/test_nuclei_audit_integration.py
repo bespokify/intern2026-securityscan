@@ -467,3 +467,58 @@ def test_predeploy_surfaces_cve_warnings_without_failing_exit_code(tmp_path: Pat
     )
     assert report.exit_code == 0
     assert report.warnings
+
+
+def test_nuclei_audit_propagates_cve_severity_cwe_and_guards_nonfinite_timeout(
+    tmp_path: Path,
+) -> None:
+    allowlist_root = _write_allowlist(tmp_path)
+
+    async def fake_check(url: str, template_paths, **kwargs):
+        if Path(template_paths[0]).name != "geoserver-cve-2024-36401-safe-version.yaml":
+            return envelope("not_matched", {"executed_template_ids": [], "findings": []})
+        return envelope(
+            "matched",
+            {
+                "executed_template_ids": ["geoserver-cve-2024-36401-safe-version"],
+                "matched_template_ids": ["geoserver-cve-2024-36401-safe-version"],
+                "matcher_names": ["version-match"],
+                "findings": [
+                    {
+                        "template_id": "geoserver-cve-2024-36401-safe-version",
+                        "cve_ids": ["CVE-2024-36401"],
+                        "matcher_name": "version-match",
+                        "matched_at": f"{url}/geoserver/web/",
+                        "redacted_evidence_summary": "Matched GeoServer 2.24.0",
+                    }
+                ],
+                "target_stable": True,
+                "auth_failure_detected": False,
+                "rate_limited": False,
+                "waf_or_filter_detected": False,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": "art-geo-1",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "sha256_hash": "c" * 64,
+                        "media_type": "application/json",
+                        "size_bytes": 64,
+                    }
+                ],
+            },
+        )
+
+    res = asyncio.run(
+        run_allowlisted_nuclei_audit(
+            "https://staging.app.test",
+            authorized_scope=["https://staging.app.test"],
+            cve_findings=[_sample_geoserver_cve()],
+            allowlist_root=allowlist_root,
+            timeout_seconds=float("nan"),
+            check_fn=fake_check,
+        )
+    )
+    geo_hits = [f for f in res.confirmed_findings if f.category == "KNOWN_CVE"]
+    assert len(geo_hits) == 1
+    assert geo_hits[0].severity == "CRITICAL"
+    assert geo_hits[0].cwe == "CWE-94"

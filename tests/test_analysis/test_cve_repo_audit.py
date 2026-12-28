@@ -200,3 +200,63 @@ def test_scan_repository_cves_survives_malformed_affected_range_in_provider(
     res = asyncio.run(scan_repository_cves(tmp_path, provider=MixedProvider()))
     assert [f.cve_id for f in res.findings] == ["CVE-2020-14343"]
     assert any("CVE-2020-99999" in w for w in res.warnings)
+
+
+def test_scan_repository_cves_does_not_cross_match_npm_yaml_as_pypi_pyyaml(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "name": "node-app",
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"name": "node-app", "version": "1.0.0"},
+                    "node_modules/yaml": {"version": "2.2.1"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(scan_repository_cves(tmp_path, live_osv=False))
+    assert not any(f.cve_id == "CVE-2020-14343" for f in result.findings)
+
+
+def test_scan_repository_cves_isolates_provider_error_and_redacts_warnings(
+    tmp_path: Path,
+) -> None:
+    from websecuritycheck.analysis.cve.models import (
+        CPEProductEntry,
+        CVEProviderError,
+        ProductMatchKind,
+    )
+    from websecuritycheck.domain.enums import TechnologyCategory
+
+    (tmp_path / "requirements.txt").write_text("PyYAML==5.1\n", encoding="utf-8")
+
+    class FailingQueryProvider:
+        is_complete_source = False
+        warnings = ("Upstream error token=secret_provider_tok_999",)
+
+        def resolve_product(self, normalized_name: str, category: TechnologyCategory):
+            return (
+                ProductMatchKind.EXACT,
+                CPEProductEntry(
+                    vendor="pyyaml",
+                    product="pyyaml",
+                    cpe_prefix="cpe:2.3:a:pyyaml:pyyaml",
+                    exact_names=("pyyaml",),
+                    allowed_categories=(TechnologyCategory.FRAMEWORK,),
+                ),
+            )
+
+        def query_by_product(self, vendor: str, product: str):
+            raise CVEProviderError("Upstream query failed token=secret_query_tok_888")
+
+    res = asyncio.run(scan_repository_cves(tmp_path, provider=FailingQueryProvider()))
+    assert res.findings == ()
+    assert res.warnings
+    joined = " ".join(res.warnings)
+    assert "secret_provider_tok_999" not in joined
+    assert "secret_query_tok_888" not in joined

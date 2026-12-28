@@ -47,8 +47,15 @@ def _load_allowlist_entries(allowlist_root: Path) -> dict[str, dict[str, Any]]:
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
 
 
-def _category_for_template(cve_id: str | None, template_id: str) -> tuple[str, str, str]:
+def _category_for_template(
+    cve_id: str | None,
+    template_id: str,
+    cve_meta: Mapping[str, DependencyCveRecord] | None = None,
+) -> tuple[str, str, str]:
     if cve_id:
+        matched = (cve_meta or {}).get(cve_id.strip().upper())
+        if matched is not None:
+            return ("KNOWN_CVE", matched.cwe_id, matched.severity)
         return ("KNOWN_CVE", "CWE-1395", "HIGH")
     lowered = template_id.casefold()
     if "openapi" in lowered or "swagger" in lowered:
@@ -135,9 +142,15 @@ async def run_allowlisted_nuclei_audit(
     confirmed: list[ConfirmedFinding] = []
     executed_templates: list[str] = []
     warnings: list[str] = []
-    bounded_timeout = max(5, min(300, math.ceil(timeout_seconds)))
+    cve_by_id = {c.cve_id.strip().upper(): c for c in cve_findings}
+    bounded_timeout = (
+        max(5, min(300, math.ceil(timeout_seconds)))
+        if math.isfinite(timeout_seconds)
+        else 15
+    )
+    proof_counter = 0
 
-    for idx, (ref, cve_id) in enumerate(valid_refs, start=1):
+    for ref, cve_id in valid_refs:
         req = CveSafeCheckCapabilityInput(
             target_url=target_url,
             template_allowlist_refs=[ref],
@@ -164,8 +177,11 @@ async def run_allowlisted_nuclei_audit(
         for proof in out.proofs:
             if not getattr(proof, "verified", False):
                 continue
+            proof_counter += 1
             resolved_cve = proof.cve_id or cve_id
-            category, cwe, severity = _category_for_template(resolved_cve, proof.template_id)
+            category, cwe, severity = _category_for_template(
+                resolved_cve, proof.template_id, cve_by_id
+            )
             summary_raw = (
                 proof.redacted_evidence_summary
                 or f"Allowlisted Nuclei template '{proof.template_id}' confirmed on target"
@@ -174,7 +190,7 @@ async def run_allowlisted_nuclei_audit(
                 summary_raw = f"{resolved_cve}: {summary_raw}"
             confirmed.append(
                 ConfirmedFinding(
-                    finding_id=f"NUC-{idx:03d}",
+                    finding_id=f"NUC-{proof_counter:03d}",
                     category=category,
                     cwe=cwe,
                     severity=severity,

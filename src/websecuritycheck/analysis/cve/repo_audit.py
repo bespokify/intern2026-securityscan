@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from websecuritycheck.domain.models import StrictModel
+from websecuritycheck.policy.redaction import redact_text
 
 from .manifest import _infer_technology_category, extract_dependency_manifests
 from .models import (
@@ -46,6 +47,9 @@ _SEVERITY_ORDER: dict[str, int] = {
     "MEDIUM": 2,
     "LOW": 3,
 }
+_NON_NPM_PYPI_SEED_PRODUCTS = frozenset(
+    {"wordpress", "php", "spring_framework", "spring_data_mongodb"}
+)
 
 
 class DependencyCveRecord(StrictModel):
@@ -190,11 +194,33 @@ async def scan_repository_cves(
             continue
 
         vp_key = (product_entry.vendor.casefold(), product_entry.product.casefold())
+        eco_lookup = getattr(effective_provider, "ecosystem_package_for", None)
+        if callable(eco_lookup):
+            eco_pkg = eco_lookup(product_entry.vendor, product_entry.product)
+            if eco_pkg is not None:
+                if eco_pkg[0].casefold() != dep.ecosystem.casefold():
+                    continue
+            elif (
+                dep.ecosystem.casefold() in {"npm", "pypi"}
+                and product_entry.product.casefold() in _NON_NPM_PYPI_SEED_PRODUCTS
+            ):
+                continue
+
         matched_products.add(vp_key)
         if vp_key not in advisories_cache:
-            advisories_cache[vp_key] = await _query_advisories(
-                effective_provider, product_entry.vendor, product_entry.product
-            )
+            try:
+                advisories_cache[vp_key] = await _query_advisories(
+                    effective_provider, product_entry.vendor, product_entry.product
+                )
+            except CVEProviderError as exc:
+                warnings.append(
+                    redact_text(
+                        f"Skipped advisories for {dep.package_name}: {exc}",
+                        max_chars=490,
+                    )
+                )
+                advisories_cache[vp_key] = ()
+                continue
 
         for adv in advisories_cache[vp_key]:
             scope_eval = policy.evaluate(adv)
@@ -262,7 +288,7 @@ async def scan_repository_cves(
 
     provider_warnings = getattr(effective_provider, "warnings", ())
     if provider_warnings:
-        warnings.extend(str(w) for w in provider_warnings)
+        warnings.extend(redact_text(str(w), max_chars=490) for w in provider_warnings)
 
     records.sort(
         key=lambda r: (

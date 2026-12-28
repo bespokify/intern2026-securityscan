@@ -1054,7 +1054,9 @@ def test_cli_audit_and_full_parse_and_forward_live_osv_flag(tmp_path: Path) -> N
     )
     assert parsed_live.live_osv is True
 
-    fake_audit = _sample_audit_report()
+    fake_audit = _sample_audit_report().model_copy(
+        update={"warnings": ["OSV fallback warning token=secret_full_warn"]}
+    )
     fake_scan = _sample_scan_report(confirmed=False)
     mock_audit = AsyncMock(return_value=fake_audit)
     out_dir = tmp_path / "full-out"
@@ -1099,3 +1101,6 @@ def test_cli_audit_and_full_parse_and_forward_live_osv_flag(tmp_path: Path) -> N
     summary = json.loads((out_dir / "full-summary.json").read_text(encoding="utf-8"))
     assert "cve_findings_count" in summary["audit"]
     assert summary["audit"]["cve_findings_count"] == 0
+    assert "warnings" in summary["audit"]
+    assert len(summary["audit"]["warnings"]) == 1
+    assert "secret_full_warn" not in summary["audit"]["warnings"][0]

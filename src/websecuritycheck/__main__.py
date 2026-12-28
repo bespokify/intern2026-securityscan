@@ -458,6 +458,9 @@ def _cmd_full(args: argparse.Namespace) -> int:
         f"full: audit_gate={audit_gate} scan_status={scan_status} "
         f"scan_confirmed={confirmed_count} exit_code={exit_code}"
     )
+    if audit_report is not None:
+        for warn in audit_report.warnings:
+            print(f"warning: {redact_inline_text(warn, max_chars=490)}", file=sys.stderr)
     if scan_report is not None and getattr(scan_report, "llm_usage", None) is not None:
         usage = scan_report.llm_usage
         cost_str = (
@@ -519,6 +522,10 @@ def _cmd_full(args: argparse.Namespace) -> int:
                     "cve_findings_count": len(audit_report.cve_findings),
                     "suppressed_count": audit_report.suppressed_count,
                     "baseline_filtered_count": audit_report.baseline_filtered_count,
+                    "warnings": [
+                        redact_inline_text(str(w), max_chars=490)
+                        for w in audit_report.warnings
+                    ],
                     "operational_errors": [
                         redact_inline_text(str(e), max_chars=490)
                         for e in audit_report.operational_errors

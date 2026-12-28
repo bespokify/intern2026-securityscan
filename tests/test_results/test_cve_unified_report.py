@@ -162,3 +162,37 @@ def test_cve_finding_supports_baseline_and_websecignore_filtering(tmp_path: Path
     assert ignored_report.suppressed_count == 1
     assert len(ignored_report.findings) == 1
     assert ignored_report.findings[0].rule_id == "CVE:CVE-2022-29078"
+
+
+def test_deploy_gate_policy_fail_on_cve_severities_blocks_high_when_configured() -> None:
+    high_exact = _sample_cve(
+        cve_id="CVE-2023-22578",
+        package_name="sequelize",
+        package_version="6.18.0",
+        severity="HIGH",
+        confidence="HIGH",
+        cvss_score=7.5,
+        is_deploy_blocker=False,
+    )
+    strict_policy = DeployGatePolicy(
+        fail_on_critical_cve=True,
+        fail_on_cve_severities=("CRITICAL", "HIGH"),
+    )
+    report = PreDeployScanReport(
+        target_url="http://localhost:4101",
+        cve_findings=[high_exact],
+        gate_policy=strict_policy,
+        warnings=["Live OSV fell back to cache token=secret_warn_777"],
+    )
+    assert report.gate_decision == "BLOCK"
+    assert report.exit_code == 2
+
+    html_doc = report.to_html()
+    sarif_doc = report.to_sarif_json()
+    assert "Audit Warnings" in html_doc
+    assert "Live OSV fell back to cache" in html_doc
+    assert "secret_warn_777" not in html_doc
+    assert "secret_warn_777" not in sarif_doc
+    sarif_obj = json.loads(sarif_doc)
+    notifs = sarif_obj["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+    assert any(n["level"] == "warning" for n in notifs)
