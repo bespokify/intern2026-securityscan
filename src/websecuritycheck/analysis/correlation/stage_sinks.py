@@ -493,7 +493,7 @@ def _stage3_correlate_sinks(
                         else ("AMBIGUOUS_INPUT_MAPPING",)
                     )
                     cand_names, code_slice, _, _ = _endpoint_handler_context(
-                        repo_root, snk, matched_b, meta, grounded_inputs
+                        repo_root, snk, matched_b, meta, grounded_inputs, ast_cache=ast_cache
                     )
                     sink_records.append(
                         CorrelationRecord(
@@ -567,7 +567,7 @@ def _stage3_correlate_sinks(
                     )
                 elif scope_res.rule_provenance == RuleProvenanceStatus.VERIFIED:
                     cand_names, code_slice, ast_sanitized, san_reason = _endpoint_handler_context(
-                        repo_root, snk, matched_b, meta, grounded_inputs
+                        repo_root, snk, matched_b, meta, grounded_inputs, ast_cache=ast_cache
                     )
                     if ast_sanitized and not snk.has_static_taint_flow:
                         diagnostics.append(

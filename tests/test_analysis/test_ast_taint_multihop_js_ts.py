@@ -230,3 +230,64 @@ def test_js_mutual_recursion_and_depth_budget_cap(tmp_path: Path) -> None:
     )
     assert capped.has_taint_flow is False
     assert capped.hop_budget_exhausted is True
+
+
+def test_js_nested_return_helper_benign_samefile_caller_and_receiver_precision(
+    tmp_path: Path,
+) -> None:
+    # 1. Nested non-recursive return-helper call: wrap(wrap(req.query.q))
+    (tmp_path / "nested.js").write_text(
+        "function wrap(s) { return '(' + s + ')'; }\n"
+        "function handler(req, db) {\n"
+        "  return db.query(wrap(wrap(req.query.q)));\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    nested_res = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="nested.js", sink_line=3, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert nested_res.has_taint_flow is True
+    assert nested_res.resolved_sources[0].parameter_name == "q"
+
+    # 2. Benign same-file call must NOT shadow cross-file tainted caller
+    shadow_dir = tmp_path / "shadow"
+    shadow_dir.mkdir()
+    (shadow_dir / "dao.js").write_text(
+        "function runSql(db, kw) { return db.query('SELECT ' + kw); }\n"
+        "function health(db) { return runSql(db, 'ok'); }\n"
+        "module.exports = { runSql };\n",
+        encoding="utf-8",
+    )
+    (shadow_dir / "routes.js").write_text(
+        "const { runSql } = require('./dao');\n"
+        "function search(req, db) { return runSql(db, req.query.q); }\n",
+        encoding="utf-8",
+    )
+    shadow_res = trace_intraprocedural_sink_taint(
+        shadow_dir, file_path="dao.js", sink_line=1, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert shadow_res.has_taint_flow is True
+    assert shadow_res.resolved_sources[0].source_file == "routes.js"
+    assert shadow_res.resolved_sources[0].parameter_name == "q"
+
+    # 3. Importing a class must NOT match unrelated receiver calling same method name
+    fp_dir = tmp_path / "fp_recv"
+    fp_dir.mkdir()
+    (fp_dir / "svc.js").write_text(
+        "class SearchService {\n"
+        "  handle(db, kw) { return db.query('SELECT ' + kw); }\n"
+        "}\n"
+        "module.exports = { SearchService };\n",
+        encoding="utf-8",
+    )
+    (fp_dir / "ctrl.js").write_text(
+        "const { SearchService } = require('./svc');\n"
+        "function endpoint(req, db, unrelatedObj) {\n"
+        "  return unrelatedObj.handle(db, req.query.q);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    fp_res = trace_intraprocedural_sink_taint(
+        fp_dir, file_path="svc.js", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert fp_res.has_taint_flow is False

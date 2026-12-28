@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from ..opengrep_adapter import _IGNORED_DIRS
+from ..repo_fs import iter_repo_files
 from .js_ts_ast_utils import _js_parse
 from .models import _JS_SUFFIXES, _TS_SUFFIXES, _resolve_repo_file
 
@@ -44,8 +44,18 @@ class TaintHopState:
         return True
 
 
-def _normalize_rel_posix(file_path: str) -> str:
-    return posixpath.normpath(file_path.replace("\\", "/")).lstrip("./")
+def _normalize_rel_posix(file_path: str) -> str | None:
+    raw = file_path.replace("\\", "/").strip()
+    if not raw or raw.startswith("/"):
+        return None
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if not raw or raw.startswith("/"):
+        return None
+    norm = posixpath.normpath(raw)
+    if norm in {"", "."} or norm.startswith("..") or norm.startswith("/"):
+        return None
+    return norm
 
 
 class RepoAstCache:
@@ -75,21 +85,16 @@ class RepoAstCache:
         allowed_suffixes = (
             frozenset({".py"}) if kind == "python" else (_JS_SUFFIXES | _TS_SUFFIXES)
         )
-        pattern = "*.py" if kind == "python" else "*"
         found: list[str] = []
 
-        for cand in sorted(self._repo_root.rglob(pattern)):
-            if len(found) >= self._max_files_scanned:
-                break
-            if not cand.is_file():
-                continue
-            if cand.suffix.lower() not in allowed_suffixes:
-                continue
+        for cand in iter_repo_files(
+            self._repo_root,
+            suffixes=allowed_suffixes,
+            max_files=self._max_files_scanned,
+        ):
             try:
                 rel_posix = cand.relative_to(self._repo_root).as_posix()
             except ValueError:
-                continue
-            if any(part in _IGNORED_DIRS for part in Path(rel_posix).parts):
                 continue
             if _resolve_repo_file(self._repo_root, rel_posix) is None:
                 continue
@@ -102,6 +107,8 @@ class RepoAstCache:
     def get_python_module(self, file_path: str) -> tuple[str, ast.Module] | None:
         """Read and parse a Python file inside ``repo_root`` once, caching both hits and misses."""
         rel = _normalize_rel_posix(file_path)
+        if rel is None:
+            return None
         if rel in self._py_cache:
             return self._py_cache[rel]
 
@@ -130,6 +137,8 @@ class RepoAstCache:
     def get_js_ts_tree(self, file_path: str) -> tuple[bytes, str, Any] | None:
         """Read and Tree-sitter parse a JS/TS file once, caching both hits and misses."""
         rel = _normalize_rel_posix(file_path)
+        if rel is None:
+            return None
         if rel in self._js_cache:
             return self._js_cache[rel]
 

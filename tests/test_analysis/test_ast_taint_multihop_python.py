@@ -209,3 +209,67 @@ def test_python_mutual_recursion_and_budget_cap_terminate_cleanly(tmp_path: Path
     )
     assert capped.has_taint_flow is False
     assert capped.hop_budget_exhausted is True
+
+
+def test_python_nested_return_helper_benign_samefile_caller_and_receiver_precision(
+    tmp_path: Path,
+) -> None:
+    # 1. Nested non-recursive return-helper call: wrap(wrap(q))
+    (tmp_path / "nested.py").write_text(
+        "from flask import request\n\n"
+        "def wrap(s):\n"
+        '    return f"({s})"\n\n'
+        "def handler(cursor):\n"
+        '    return cursor.execute(wrap(wrap(request.args.get("q"))))\n',
+        encoding="utf-8",
+    )
+    nested_res = trace_intraprocedural_sink_taint(
+        tmp_path, file_path="nested.py", sink_line=7, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert nested_res.has_taint_flow is True
+    assert nested_res.resolved_sources[0].parameter_name == "q"
+
+    # 2. Benign same-file call must NOT shadow cross-file tainted caller
+    shadow_dir = tmp_path / "shadow"
+    shadow_dir.mkdir()
+    (shadow_dir / "dao.py").write_text(
+        "def run_sql(cursor, keyword):\n"
+        '    return cursor.execute(f"SELECT * FROM u WHERE n = \'{keyword}\'")\n\n'
+        "def healthcheck(cursor):\n"
+        '    return run_sql(cursor, "ok")\n',
+        encoding="utf-8",
+    )
+    (shadow_dir / "routes.py").write_text(
+        "from flask import request\n"
+        "from dao import run_sql\n\n"
+        "def search(cursor):\n"
+        '    return run_sql(cursor, request.args.get("q"))\n',
+        encoding="utf-8",
+    )
+    shadow_res = trace_intraprocedural_sink_taint(
+        shadow_dir, file_path="dao.py", sink_line=2, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert shadow_res.has_taint_flow is True
+    assert shadow_res.resolved_sources[0].source_file == "routes.py"
+    assert shadow_res.resolved_sources[0].parameter_name == "q"
+
+    # 3. Importing a class must NOT match unrelated receiver object calling same method name
+    fp_dir = tmp_path / "fp_recv"
+    fp_dir.mkdir()
+    (fp_dir / "svc.py").write_text(
+        "class SearchService:\n"
+        "    def handle(self, cursor, kw):\n"
+        '        return cursor.execute(f"SELECT {kw}")\n',
+        encoding="utf-8",
+    )
+    (fp_dir / "ctrl.py").write_text(
+        "from flask import request\n"
+        "from svc import SearchService\n\n"
+        "def endpoint(cursor, unrelated_obj):\n"
+        '    return unrelated_obj.handle(cursor, request.args.get("q"))\n',
+        encoding="utf-8",
+    )
+    fp_res = trace_intraprocedural_sink_taint(
+        fp_dir, file_path="svc.py", sink_line=3, sink_kind=SinkKind.SQL_QUERY
+    )
+    assert fp_res.has_taint_flow is False

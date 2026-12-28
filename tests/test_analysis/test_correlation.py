@@ -1414,13 +1414,15 @@ def test_m2_correlates_3hop_cross_file_dao_sink_to_controller_route_without_span
         evidence_ref="EVD-001",
         execution_ref="exec-1",
     )
-    # Using a tiny max_lines window on a long route handler shows sink_line=2 bug if leaked
+    # Cross-file sink at line 58 must NOT shift routes/users.py (1..60) slice away from line 1
+    snk_late = snk.model_copy(update={"start_line": 58, "end_line": 58})
     long_binding = binding.model_copy(update={"start_line": 1, "end_line": 60})
     _cand, code_slice, sanitized, _reason = _endpoint_handler_context(
-        tmp_path, snk, long_binding, None, [], ast_cache=RepoAstCache(tmp_path)
+        tmp_path, snk_late, long_binding, None, [], ast_cache=RepoAstCache(tmp_path)
     )
     assert sanitized is False
     assert code_slice is not None
+    assert code_slice.startswith("1: # filler line 1")
     # Also verify enrich_sinks_with_ast_taint resolves 3-hop cross-file source into metadata
     req = _make_correlation_request(
         source_repo_path=str(tmp_path), testing_mode=TestingMode.WHITEBOX

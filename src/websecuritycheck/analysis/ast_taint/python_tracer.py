@@ -519,7 +519,7 @@ def _py_resolve_import_target_file(
         return None
     known_set = set(known_files)
     for cand in candidates:
-        norm = cand.lstrip("./")
+        norm = cand[2:] if cand.startswith("./") else cand
         if norm in known_set:
             return norm
     return None
@@ -714,6 +714,36 @@ def _py_attr_chain_text(node: ast.AST) -> str | None:
     return None
 
 
+def _py_collect_class_instance_vars(
+    mod: ast.Module, class_aliases: set[str]
+) -> set[str]:
+    """Collect variable names assigned from ``ClassAlias(...)`` calls in ``mod``."""
+    if not class_aliases:
+        return set()
+    vars_found: set[str] = set()
+    for node in ast.walk(mod):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            matched = (isinstance(fn, ast.Name) and fn.id in class_aliases) or (
+                isinstance(fn, ast.Attribute) and fn.attr in class_aliases
+            )
+            if matched:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        vars_found.add(tgt.id)
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and isinstance(node.value, ast.Call)
+        ):
+            fn = node.value.func
+            if (isinstance(fn, ast.Name) and fn.id in class_aliases) or (
+                isinstance(fn, ast.Attribute) and fn.attr in class_aliases
+            ):
+                vars_found.add(node.target.id)
+    return vars_found
+
+
 def _py_trace_local_import_callers(
     ctx: _PyTraceContext,
     helper_name: str,
@@ -759,6 +789,7 @@ def _py_trace_local_import_callers(
             module_aliases |= cls_mod
         if not direct_aliases and not module_aliases and not class_aliases:
             continue
+        instance_vars = _py_collect_class_instance_vars(caller_mod, class_aliases)
 
         for candidate in ast.walk(caller_mod):
             if sites_used >= ctx.budget.max_call_sites_per_hop:
@@ -769,11 +800,16 @@ def _py_trace_local_import_callers(
             if isinstance(candidate.func, ast.Name):
                 callee_match = candidate.func.id in direct_aliases
             elif isinstance(candidate.func, ast.Attribute) and candidate.func.attr == helper_name:
-                recv = _py_attr_chain_text(candidate.func.value)
-                if recv is not None and (recv in module_aliases or recv in class_aliases):
-                    callee_match = True
-                elif class_aliases:
-                    # Match instance calls like `svc.handle(...)` when `SearchService` is imported
+                val = candidate.func.value
+                recv = _py_attr_chain_text(val)
+                if (
+                    recv is not None
+                    and (recv in module_aliases or recv in class_aliases or recv in instance_vars)
+                ) or (
+                    isinstance(val, ast.Call)
+                    and isinstance(val.func, ast.Name)
+                    and val.func.id in class_aliases
+                ):
                     callee_match = True
             if not callee_match:
                 continue
@@ -944,7 +980,6 @@ def _py_resolve_expr(
                         ctx,
                         helper_depth=next_depth,
                         hop_state=hop_state,
-                        visited_frames=ctx.visited_frames | {frame_key},
                     )
                     for idx, p_name in enumerate(pos_params):
                         if idx < len(node.args):
@@ -1044,6 +1079,11 @@ def _py_resolve_expr(
                 hop_found: list[ResolvedTaintInput] = []
                 hop_san = False
                 same_file_calls = 0
+                same_file_instances = (
+                    _py_collect_class_instance_vars(ctx.mod, {encl_cls.name})
+                    if encl_cls is not None
+                    else set()
+                )
                 for candidate in ast.walk(ctx.mod):
                     if same_file_calls >= ctx.budget.max_call_sites_per_hop:
                         break
@@ -1055,11 +1095,24 @@ def _py_resolve_expr(
                     direct_match = (
                         isinstance(candidate.func, ast.Name) and candidate.func.id == helper_name
                     )
-                    method_match = (
+                    method_match = False
+                    if (
                         is_method
                         and isinstance(candidate.func, ast.Attribute)
                         and candidate.func.attr == helper_name
-                    )
+                    ):
+                        val = candidate.func.value
+                        if (
+                            isinstance(val, ast.Name)
+                            and val.id
+                            in ({"self", "cls", encl_cls.name} | same_file_instances)
+                        ) or (
+                            isinstance(val, ast.Call)
+                            and isinstance(val.func, ast.Name)
+                            and encl_cls is not None
+                            and val.func.id == encl_cls.name
+                        ):
+                            method_match = True
                     if not (direct_match or method_match):
                         continue
                     arg_expr = None
@@ -1093,6 +1146,7 @@ def _py_resolve_expr(
                         handler_param_sources=caller_param_srcs,
                         enclosing_fn=caller_fn,
                         helper_depth=next_depth,
+                        param_bindings=None,
                         hop_state=hop_state,
                         visited_frames=ctx.visited_frames | {frame_key},
                     )
@@ -1106,7 +1160,7 @@ def _py_resolve_expr(
                     )
                     hop_found.extend(res)
                     hop_san = hop_san or san
-                if same_file_calls == 0 and ctx.repo_root is not None:
+                if not hop_found and not hop_san and ctx.repo_root is not None:
                     return _py_trace_local_import_callers(
                         ctx,
                         helper_name,
@@ -1373,7 +1427,21 @@ def trace_intraprocedural_sink_taint(
     ast_cache: RepoAstCache | None = None,
 ) -> AstTaintTraceResult:
     """Run bounded multi-hop AST backward slicing for a JS/TS or Python sink."""
-    norm_file_path = posixpath.normpath(file_path.replace("\\", "/")).lstrip("./")
+    raw_norm = file_path.replace("\\", "/").strip()
+    while raw_norm.startswith("./"):
+        raw_norm = raw_norm[2:]
+    norm_file_path = posixpath.normpath(raw_norm)
+    if (
+        not raw_norm
+        or raw_norm.startswith("/")
+        or norm_file_path.startswith("..")
+        or norm_file_path.startswith("/")
+    ):
+        return AstTaintTraceResult(
+            file_path=file_path,
+            sink_line=sink_line,
+            sink_kind=sink_kind,
+        )
     resolved = _resolve_repo_file(repo_root, norm_file_path)
     if resolved is None:
         return AstTaintTraceResult(

@@ -444,7 +444,7 @@ def _js_lookup_fn_in_file_with_barrel(
                 re_target = _js_resolve_specifier_to_file(target_rel, spec, known_files)
                 if re_target and re_target != target_rel:
                     orig_name = fn_name
-                    has_star = "*" in _js_text(node, t_bytes)
+                    has_star = any(ch.type == "*" for ch in node.children)
                     matched_export = has_star
                     for ch in node.named_children:
                         if ch.type == "export_clause":
@@ -624,7 +624,11 @@ def _js_resolve_callee_function(
                                     and _js_text(cl, content_bytes) == obj_txt
                                 ) or (
                                     cl.type == "namespace_import"
-                                    and obj_txt in _js_text(cl, content_bytes)
+                                    and any(
+                                        ns_ch.type == "identifier"
+                                        and _js_text(ns_ch, content_bytes) == obj_txt
+                                        for ns_ch in cl.named_children
+                                    )
                                 ):
                                     found = _js_lookup_fn_in_file_with_barrel(
                                         target_rel, prop_txt, ctx.ast_cache, known_files
@@ -636,6 +640,28 @@ def _js_resolve_callee_function(
     return None
 
 
+def _js_collect_class_instance_vars(
+    root_node: Any, class_aliases: set[str], content_bytes: bytes
+) -> set[str]:
+    """Collect variable names assigned from ``new ClassAlias(...)`` in ``root_node``."""
+    if not class_aliases:
+        return set()
+    found: set[str] = set()
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "variable_declarator":
+            name_n = node.child_by_field_name("name")
+            val_n = node.child_by_field_name("value")
+            if name_n and name_n.type == "identifier" and val_n and val_n.type == "new_expression":
+                ctor = val_n.child_by_field_name("constructor")
+                if ctor is not None and _js_text(ctor, content_bytes) in class_aliases:
+                    found.add(_js_text(name_n, content_bytes))
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return found
+
+
 def _js_find_imported_call_sites(
     root_node: Any,
     helper_name: str,
@@ -645,9 +671,10 @@ def _js_find_imported_call_sites(
     *,
     class_aliases: set[str] | None = None,
 ) -> list[tuple[Any, int, list[Any]]]:
-    """Find calls to `direct_alias(...)`, `module_alias.helper(...)`, or class instance calls."""
+    """Find calls to `direct_alias(...)`, `module_alias.helper(...)`, or bound class instances."""
     sites: list[tuple[Any, int, list[Any]]] = []
-    has_class_import = bool(class_aliases)
+    cls_set = class_aliases or set()
+    instance_vars = _js_collect_class_instance_vars(root_node, cls_set, content_bytes)
     stack = [root_node]
     while stack:
         node = stack.pop()
@@ -662,10 +689,12 @@ def _js_find_imported_call_sites(
                 if prop is not None and _js_text(prop, content_bytes) == helper_name:
                     if obj is not None and obj.type == "identifier":
                         obj_t = _js_text(obj, content_bytes)
-                        if obj_t in module_aliases or has_class_import:
+                        if obj_t in module_aliases or obj_t in cls_set or obj_t in instance_vars:
                             matched = True
-                    elif has_class_import:
-                        matched = True
+                    elif obj is not None and obj.type == "new_expression":
+                        ctor = obj.child_by_field_name("constructor")
+                        if ctor is not None and _js_text(ctor, content_bytes) in cls_set:
+                            matched = True
             if matched:
                 call_line = _js_lines(node, content_bytes)[0]
                 args_n = node.child_by_field_name("arguments")
@@ -947,7 +976,6 @@ def _js_resolve_expr(
                         ctx,
                         helper_depth=next_depth,
                         hop_state=hop_state,
-                        visited_frames=ctx.visited_frames | {frame_key},
                     )
                     bindings: dict[str, tuple[Any, _JsTraceContext, int]] = {}
                     for idx, p_name in enumerate(fn_params):
@@ -1055,6 +1083,7 @@ def _js_resolve_expr(
                         helper_name=caller_fn_name,
                         helper_params=tuple(caller_fn_params),
                         helper_depth=next_depth,
+                        param_bindings=None,
                         hop_state=hop_state,
                         visited_frames=ctx.visited_frames | {frame_key},
                     )
@@ -1068,7 +1097,7 @@ def _js_resolve_expr(
                     )
                     hop_found.extend(res)
                     hop_san = hop_san or san
-                if not sites and ctx.repo_root is not None:
+                if not hop_found and not hop_san and ctx.repo_root is not None:
                     return _js_trace_local_import_callers(
                         ctx,
                         param_idx,

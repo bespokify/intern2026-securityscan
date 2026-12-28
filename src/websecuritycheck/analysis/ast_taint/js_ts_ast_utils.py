@@ -484,8 +484,14 @@ def _js_find_helper_call_sites(
                 and fn is not None
                 and fn.type == "member_expression"
             ):
+                obj = fn.child_by_field_name("object")
                 prop = fn.child_by_field_name("property")
-                matched = prop is not None and _js_text(prop, content_bytes) == helper_name
+                matched = (
+                    obj is not None
+                    and _js_text(obj, content_bytes) == "this"
+                    and prop is not None
+                    and _js_text(prop, content_bytes) == helper_name
+                )
             if matched:
                 call_line = _js_lines(node, content_bytes)[0]
                 if not (exclude_span[0] <= call_line <= exclude_span[1]):

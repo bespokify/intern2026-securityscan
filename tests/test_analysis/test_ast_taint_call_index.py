@@ -38,11 +38,14 @@ def test_repo_ast_cache_parses_python_and_js_files_only_once(tmp_path: Path) -> 
 def test_repo_ast_cache_rejects_traversal_and_malformed_files_fail_closed(
     tmp_path: Path,
 ) -> None:
+    (tmp_path / "outside.py").write_text("x = 1\n", encoding="utf-8")
     (tmp_path / "broken.py").write_text("def broken(:\n", encoding="utf-8")
     (tmp_path / ".env").write_text("SECRET=123\n", encoding="utf-8")
 
     cache = RepoAstCache(tmp_path)
+    # Even when outside.py exists inside repo_root, ../outside.py and /outside.py must fail closed
     assert cache.get_python_module("../outside.py") is None
+    assert cache.get_python_module("/outside.py") is None
     assert cache.get_python_module(".env") is None
     assert cache.get_python_module("broken.py") is None
     # Negative results are cached so malformed files aren't re-parsed repeatedly
