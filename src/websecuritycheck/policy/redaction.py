@@ -16,6 +16,7 @@ SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
         "x-api-key",
         "x-auth-token",
         "x-access-token",
+        "x-csrftoken",
         "x-csrf-token",
         "x-xsrf-token",
     }
@@ -57,7 +58,7 @@ _COOKIE_KV_RE = re.compile(
 )
 _HEADER_LINE_RE = re.compile(
     r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|"
-    r"x-access-token|x-csrf-token|x-xsrf-token)"
+    r"x-access-token|x-csrftoken|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)([^\r\n]+)"
 )
 _ALREADY_REDACTED_AUTH_RE = re.compile(r"(?i)^(?:Bearer|Basic)\s+\[REDACTED\]$")
