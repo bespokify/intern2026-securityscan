@@ -483,3 +483,41 @@ def test_dbms_hint_derived_from_sink_rule_when_model_is_silent():
 
     sqli = next(c for c in plan.test_cases if c.capability_id == "SQLI_DETECTION")
     assert sqli.capability_arguments["dbms_hint"] == "SQLite"
+
+
+def test_empty_draft_test_cases_retries_and_recovers():
+    fx = sqli_m2()
+    planner = FakePlanner([TestPlanDraft(test_cases=[]), valid_plan_draft()])
+    kwargs = _coordinator_kwargs()
+    kwargs["planner"] = planner
+
+    result = prepare_sql_injection_plan(
+        fx.generation, fx.hypothesis_id, fx.envelope, fx.request, **kwargs
+    )
+
+    assert result.status == PlanningStatus.READY
+    assert result.plan is not None
+    assert planner.calls == 2
+    assert any("test_cases" in msg for msg in planner.feedback_seen[1])
+
+
+def test_empty_draft_test_cases_exhausts_retries_as_inconclusive():
+    fx = sqli_m2()
+    planner = FakePlanner(TestPlanDraft(test_cases=[]))
+    kwargs = _coordinator_kwargs()
+    kwargs["planner"] = planner
+
+    result = prepare_sql_injection_plan(
+        fx.generation,
+        fx.hypothesis_id,
+        fx.envelope,
+        fx.request,
+        max_plan_retries=1,
+        **kwargs,
+    )
+
+    assert result.status == PlanningStatus.INCONCLUSIVE
+    assert result.plan is None
+    assert result.errors[0].code == "E_PLAN_UNAVAILABLE"
+    assert planner.calls == 2
+    assert any("test_cases" in msg for msg in result.limitations)
