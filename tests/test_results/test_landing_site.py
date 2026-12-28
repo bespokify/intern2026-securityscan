@@ -311,6 +311,18 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
     ):
         assert section_id in arch_html, f"Missing section {section_id} in architecture.html"
 
+    # Sidebar-free visual blueprint layout with 3 interactive SVG diagrams
+    assert "docs-side" not in arch_html, "architecture.html should use sidebar-free full width"
+    assert "int-shell" in arch_html
+    assert "int-jumpbar" in arch_html
+    assert len(re.findall(r'<svg class="bp-svg', arch_html)) == 3
+    inspect_nodes = set(re.findall(r'data-inspect-node="([^"]+)"', arch_html))
+    inspect_panels = set(re.findall(r'data-inspect-panel="([^"]+)"', arch_html))
+    assert len(inspect_nodes) >= 15
+    assert inspect_nodes == inspect_panels, (
+        f"Mismatched inspector nodes/panels: {inspect_nodes ^ inspect_panels}"
+    )
+
     for keyword in (
         "Opengrep",
         "AST",
@@ -333,9 +345,9 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
         "second-order",
         "int-pipeline",
         "data-int-mode",
-        "int-chain",
-        "int-split",
-        "int-val-grid",
+        "data-inspect-group",
+        "NO VERDICT ACCESS",
+        "Where to Plug In",
     ):
         assert keyword in arch_html, f"Missing internals keyword '{keyword}' in architecture.html"
 
@@ -344,8 +356,8 @@ def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
         ("docs.html", docs_html),
         ("architecture.html", arch_html),
     ):
-        assert 'href="styles.css?v=3"' in html_doc, f"{page_name} must cache-bust styles.css?v=3"
-        assert 'src="app.js?v=3"' in html_doc, f"{page_name} must cache-bust app.js?v=3"
+        assert 'href="styles.css?v=4"' in html_doc, f"{page_name} must cache-bust styles.css?v=4"
+        assert 'src="app.js?v=4"' in html_doc, f"{page_name} must cache-bust app.js?v=4"
         assert 'href="logo.svg?v=2"' in html_doc, f"{page_name} must cache-bust logo.svg?v=2"
         assert "v0.4.0" in html_doc, f"{page_name} must reference v0.4.0"
         assert "v0.3.0" not in html_doc, f"{page_name} must not retain stale v0.3.0"

@@ -566,4 +566,40 @@
       });
     });
   }
+
+  // Click-to-inspect SVG nodes (architecture.html — pure attribute/class toggling)
+  var inspectGroups = Array.prototype.slice.call(
+    document.querySelectorAll("[data-inspect-group]")
+  );
+  inspectGroups.forEach(function (group) {
+    var nodes = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-node]"));
+    var panels = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-panel]"));
+    if (!nodes.length || !panels.length) return;
+
+    function selectNode(targetId) {
+      nodes.forEach(function (node) {
+        var active = node.getAttribute("data-inspect-node") === targetId;
+        node.classList.toggle("is-selected", active);
+        node.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      panels.forEach(function (panel) {
+        var active = panel.getAttribute("data-inspect-panel") === targetId;
+        panel.hidden = !active;
+      });
+    }
+
+    nodes.forEach(function (node) {
+      var id = node.getAttribute("data-inspect-node");
+      if (!id) return;
+      node.addEventListener("click", function () {
+        selectNode(id);
+      });
+      node.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          selectNode(id);
+        }
+      });
+    });
+  });
 })();
