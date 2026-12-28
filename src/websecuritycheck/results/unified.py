@@ -73,7 +73,6 @@ _LAYER_PRIORITY: dict[str, int] = {
 _DEDUP_ENDPOINT_LAYERS = frozenset(
     {
         "M3_CONFIRMED",
-        "CVE_NUCLEI_CONFIRMED",
         "CANARY",
         "M2_SAST",
         "AUTH_M3_UNAUTH",

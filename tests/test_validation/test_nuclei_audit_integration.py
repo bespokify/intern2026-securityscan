@@ -290,3 +290,180 @@ def test_cli_audit_and_full_forward_with_nuclei_flag(tmp_path: Path) -> None:
         )
         assert mock_audit.await_args is not None
         assert mock_audit.await_args.kwargs["with_nuclei"] is True
+
+
+def test_nuclei_audit_important_review_fixes(tmp_path: Path) -> None:
+    # 1. Missing allowlist.json fails closed with errors (not silent warnings)
+    missing_dir = tmp_path / "missing-allowlist"
+    missing_dir.mkdir()
+    missing_res = asyncio.run(
+        run_allowlisted_nuclei_audit(
+            "https://staging.app.test",
+            authorized_scope=["https://staging.app.test"],
+            allowlist_root=missing_dir,
+        )
+    )
+    assert missing_res.errors
+
+    # 2. Blank file entry in allowlist.json fails closed (never falls back to disk allowlist)
+    blank_dir = tmp_path / "blank-file"
+    blank_dir.mkdir()
+    (blank_dir / "allowlist.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "0.2.0",
+                "templates": {
+                    "tpl-exposed-openapi-swagger": {
+                        "template_id": "exposed-openapi-swagger",
+                        "file": "",
+                        "sha256": "0" * 64,
+                        "tags": ["safe", "exposure"],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    called = False
+
+    async def should_never_run(*a, **kw):
+        nonlocal called
+        called = True
+        return envelope("not_matched", {"executed_template_ids": [], "findings": []})
+
+    blank_res = asyncio.run(
+        run_allowlisted_nuclei_audit(
+            "https://staging.app.test",
+            authorized_scope=["https://staging.app.test"],
+            allowlist_root=blank_dir,
+            check_fn=should_never_run,
+        )
+    )
+    assert not called
+    assert blank_res.errors
+
+    # 3. Float timeout_seconds (15.5) coerces cleanly without Pydantic ValidationError
+    # 4. MEDIUM exposure finding is NOT is_deploy_blocker=True
+    # 5. Two distinct CVEs confirmed on the exact same URL do NOT collide in UnifiedFinding
+    multi_dir = tmp_path / "multi"
+    multi_dir.mkdir()
+    shas: dict[str, str] = {}
+    for name in ("cve1.yaml", "cve2.yaml", "exp.yaml"):
+        body = f"id: {name[:-5]}\nhttp:\n  - method: GET\n"
+        (multi_dir / name).write_text(body, encoding="utf-8", newline="\n")
+        shas[name] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    (multi_dir / "allowlist.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "0.2.0",
+                "templates": {
+                    "tpl-cve-1": {
+                        "template_id": "cve1",
+                        "file": "cve1.yaml",
+                        "sha256": shas["cve1.yaml"],
+                        "cve_ids": ["CVE-2024-0001"],
+                        "tags": ["safe", "cve"],
+                    },
+                    "tpl-cve-2": {
+                        "template_id": "cve2",
+                        "file": "cve2.yaml",
+                        "sha256": shas["cve2.yaml"],
+                        "cve_ids": ["CVE-2024-0002"],
+                        "tags": ["safe", "cve"],
+                    },
+                    "tpl-exp": {
+                        "template_id": "exp",
+                        "file": "exp.yaml",
+                        "sha256": shas["exp.yaml"],
+                        "cve_ids": [],
+                        "tags": ["safe", "exposure"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def multi_check(url: str, template_paths, **kwargs):
+        fname = Path(template_paths[0]).name
+        tid = fname[:-5]
+        cves = (
+            ["CVE-2024-0001"]
+            if tid == "cve1"
+            else (["CVE-2024-0002"] if tid == "cve2" else [])
+        )
+        return envelope(
+            "matched",
+            {
+                "executed_template_ids": [tid],
+                "matched_template_ids": [tid],
+                "matcher_names": ["m1"],
+                "findings": [
+                    {
+                        "template_id": tid,
+                        "cve_ids": cves,
+                        "matcher_name": "m1",
+                        "matched_at": url,
+                        "redacted_evidence_summary": f"Matched {tid}",
+                    }
+                ],
+                "target_stable": True,
+                "auth_failure_detected": False,
+                "rate_limited": False,
+                "waf_or_filter_detected": False,
+                "artifact_manifests": [
+                    {
+                        "artifact_ref": f"art-{tid}",
+                        "artifact_type": "TOOL_RAW_OUTPUT",
+                        "sha256_hash": "b" * 64,
+                        "media_type": "application/json",
+                        "size_bytes": 64,
+                    }
+                ],
+            },
+        )
+
+    c1 = _sample_geoserver_cve().model_copy(update={"cve_id": "CVE-2024-0001"})
+    c2 = _sample_geoserver_cve().model_copy(update={"cve_id": "CVE-2024-0002"})
+    multi_res = asyncio.run(
+        run_allowlisted_nuclei_audit(
+            "https://staging.app.test",
+            authorized_scope=["https://staging.app.test"],
+            cve_findings=[c1, c2],
+            allowlist_root=multi_dir,
+            timeout_seconds=15.5,
+            check_fn=multi_check,
+        )
+    )
+    assert not multi_res.errors
+    assert len(multi_res.confirmed_findings) == 3
+
+    report = build_predeploy_report(
+        target_url="https://staging.app.test",
+        confirmed_findings=multi_res.confirmed_findings,
+    )
+    assert len(report.findings) == 3
+    medium_items = [f for f in report.findings if f.severity == "MEDIUM"]
+    assert len(medium_items) == 1
+    assert medium_items[0].is_deploy_blocker is False
+
+
+def test_predeploy_surfaces_cve_warnings_without_failing_exit_code(tmp_path: Path) -> None:
+    repo = tmp_path / "broken-pkg"
+    repo.mkdir()
+    (repo / "package.json").write_text("{not-json", encoding="utf-8")
+
+    def clean_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    report = asyncio.run(
+        run_predeploy_sdk_checklist(
+            "https://staging.app.test",
+            source_dir=repo,
+            authorized_scope=["https://staging.app.test"],
+            transport=httpx.MockTransport(clean_handler),
+        )
+    )
+    assert report.exit_code == 0
+    assert report.warnings

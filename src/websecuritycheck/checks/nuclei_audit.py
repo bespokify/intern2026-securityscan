@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -70,7 +71,12 @@ async def run_allowlisted_nuclei_audit(
     entries = _load_allowlist_entries(root)
     if not entries:
         return NucleiAuditResult(
-            warnings=(f"No allowlisted Nuclei templates found at {root}",),
+            errors=(
+                redact_text(
+                    f"Allowlisted Nuclei templates missing or invalid at {root}",
+                    max_chars=400,
+                ),
+            ),
         )
 
     selected_refs: list[tuple[str, str | None]] = []
@@ -103,12 +109,22 @@ async def run_allowlisted_nuclei_audit(
         auth_ref = "nuclei-audit-auth"
         materializer.register_auth(auth_ref, ResolvedAuthContext(headers=dict(auth_headers)))
 
-    for ref, _ in selected_refs:
+    valid_refs: list[tuple[str, str | None]] = []
+    errors: list[str] = []
+    for ref, cve_id in selected_refs:
         rel_file = str(entries[ref].get("file") or "").strip()
-        if rel_file:
-            materializer.register_template_allowlist(
-                ref, root / rel_file, allowlist_root=root
+        if not rel_file:
+            errors.append(
+                redact_text(
+                    f"Nuclei allowlist entry '{ref}' has blank file path (E_POLICY_BLOCKED)",
+                    max_chars=400,
+                )
             )
+            continue
+        materializer.register_template_allowlist(
+            ref, root / rel_file, allowlist_root=root
+        )
+        valid_refs.append((ref, cve_id))
 
     adapter = NucleiCveAdapter(
         authorized_scope=list(authorized_scope),
@@ -119,15 +135,15 @@ async def run_allowlisted_nuclei_audit(
     confirmed: list[ConfirmedFinding] = []
     executed_templates: list[str] = []
     warnings: list[str] = []
-    errors: list[str] = []
+    bounded_timeout = max(5, min(300, math.ceil(timeout_seconds)))
 
-    for idx, (ref, cve_id) in enumerate(selected_refs, start=1):
+    for idx, (ref, cve_id) in enumerate(valid_refs, start=1):
         req = CveSafeCheckCapabilityInput(
             target_url=target_url,
             template_allowlist_refs=[ref],
             cve_id=cve_id,
             risk_profile=RiskProfile.LOW,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=bounded_timeout,
             auth_ref=auth_ref,
         )
         out = await adapter.execute(req)
@@ -165,6 +181,7 @@ async def run_allowlisted_nuclei_audit(
                     endpoint=proof.matched_at or target_url,
                     proof_summary=redact_text(summary_raw, max_chars=490),
                     source="NUCLEI_SAFE_CHECK",
+                    rule_id=f"NUCLEI:{resolved_cve or proof.template_id}",
                 )
             )
 

@@ -136,3 +136,67 @@ def test_scan_repository_cves_live_osv_falls_back_to_cache_on_network_error(
 
     assert any(item.cve_id == "CVE-2020-14343" for item in result.findings)
     assert any("fell back" in w.lower() for w in result.warnings)
+
+
+def test_scan_repository_cves_survives_malformed_affected_range_in_provider(
+    tmp_path: Path,
+) -> None:
+    from websecuritycheck.analysis.cve.models import (
+        CPEProductEntry,
+        CVEAdvisoryRecord,
+        ProductMatchKind,
+    )
+    from websecuritycheck.domain.enums import TechnologyCategory
+
+    (tmp_path / "requirements.txt").write_text("PyYAML==5.1\n", encoding="utf-8")
+
+    class MixedProvider:
+        is_complete_source = False
+
+        def resolve_product(self, normalized_name: str, category: TechnologyCategory):
+            if normalized_name == "pyyaml":
+                return (
+                    ProductMatchKind.EXACT,
+                    CPEProductEntry(
+                        vendor="pyyaml",
+                        product="pyyaml",
+                        cpe_prefix="cpe:2.3:a:pyyaml:pyyaml",
+                        exact_names=("pyyaml",),
+                        allowed_categories=(TechnologyCategory.FRAMEWORK,),
+                    ),
+                )
+            return ProductMatchKind.UNMAPPED, None
+
+        def query_by_product(self, vendor: str, product: str):
+            return (
+                CVEAdvisoryRecord(
+                    cve_id="CVE-2020-99999",  # type: ignore[arg-type]
+                    vendor="pyyaml",
+                    product="pyyaml",
+                    cpe_prefix="cpe:2.3:a:pyyaml:pyyaml",
+                    affected_range="INVALID_OPERATOR_RANGE",
+                    primary_cwe_id="CWE-94",  # type: ignore[arg-type]
+                    cwe_ids=("CWE-94",),  # type: ignore[arg-type]
+                    cvss_score=9.8,
+                    summary="Malformed advisory range from upstream",
+                    advisory_source="OSV (bad)",
+                    published_date="2026-01-01",
+                ),
+                CVEAdvisoryRecord(
+                    cve_id="CVE-2020-14343",  # type: ignore[arg-type]
+                    vendor="pyyaml",
+                    product="pyyaml",
+                    cpe_prefix="cpe:2.3:a:pyyaml:pyyaml",
+                    affected_range=">=0.1.0, <5.4.0",
+                    primary_cwe_id="CWE-94",  # type: ignore[arg-type]
+                    cwe_ids=("CWE-94",),  # type: ignore[arg-type]
+                    cvss_score=9.8,
+                    summary="Valid advisory for PyYAML 5.1",
+                    advisory_source="OSV (good)",
+                    published_date="2026-01-01",
+                ),
+            )
+
+    res = asyncio.run(scan_repository_cves(tmp_path, provider=MixedProvider()))
+    assert [f.cve_id for f in res.findings] == ["CVE-2020-14343"]
+    assert any("CVE-2020-99999" in w for w in res.warnings)

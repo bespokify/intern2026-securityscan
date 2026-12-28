@@ -288,7 +288,7 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         explicit_cwe = (item.cwe or "").strip().upper()
         cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
         remediation = tax.remediation
-        rule_id = f"NUCLEI:{cat}"
+        rule_id = item.rule_id or f"NUCLEI:{cat}"
     else:
         tax = lookup_category_taxonomy(cat)
         source_layer = "M3_CONFIRMED"
@@ -308,6 +308,8 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
     safe_ep = redact_endpoint(item.endpoint)
     location = _format_location(file_path=item.file_path, line=item.line, endpoint=safe_ep)
     param_suffix = f" (param `{item.parameter}`)" if item.parameter else ""
+    sev = normalize_severity(item.severity, default="HIGH")
+    is_blocker = sev in {"CRITICAL", "HIGH"} if is_nuclei else True
     return UnifiedFinding(
         finding_id=compute_finding_id(
             category=cat,
@@ -318,7 +320,7 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         source_layers=(source_layer,),
         owasp_category=owasp,
         cwe_id=cwe,
-        severity=normalize_severity(item.severity, default="HIGH"),
+        severity=sev,
         confidence="CONFIRMED",
         title=f"Confirmed {cat.replace('_', ' ').title()}{param_suffix}",
         location=location,
@@ -330,7 +332,7 @@ def map_confirmed_to_unified(item: ConfirmedFinding) -> UnifiedFinding:
         line=item.line,
         endpoint=safe_ep,
         parameter=item.parameter,
-        is_deploy_blocker=True,
+        is_deploy_blocker=is_blocker,
     )
 
 

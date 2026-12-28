@@ -325,6 +325,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         f"baseline_filtered={report.baseline_filtered_count} "
         f"gate={report.gate_decision} exit_code={report.exit_code}"
     )
+    for warn in report.warnings:
+        print(f"warning: {redact_inline_text(warn, max_chars=490)}", file=sys.stderr)
     for err in report.operational_errors:
         print(f"error: {redact_inline_text(err, max_chars=490)}", file=sys.stderr)
     if args.output_dir:

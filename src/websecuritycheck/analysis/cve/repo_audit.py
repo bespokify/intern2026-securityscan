@@ -12,6 +12,7 @@ from websecuritycheck.domain.models import StrictModel
 from .manifest import _infer_technology_category, extract_dependency_manifests
 from .models import (
     CVEAdvisoryRecord,
+    CVEProviderError,
     InjectionScopeStatus,
     InjectionSubtype,
     ProductMatchKind,
@@ -200,14 +201,20 @@ async def scan_repository_cves(
             if scope_eval.status != InjectionScopeStatus.ALLOWED or scope_eval.subtype is None:
                 continue
 
-            if bounded_interval is not None:
-                app_status, _ = evaluate_interval_subset_applicability(
-                    bounded_interval[0], bounded_interval[1], adv.affected_range
+            try:
+                if bounded_interval is not None:
+                    app_status, _ = evaluate_interval_subset_applicability(
+                        bounded_interval[0], bounded_interval[1], adv.affected_range
+                    )
+                else:
+                    app_status, _ = evaluate_version_applicability(
+                        norm_version, adv.affected_range, scheme=product_entry.version_scheme
+                    )
+            except CVEProviderError as exc:
+                warnings.append(
+                    f"Skipped {adv.cve_id} for {dep.package_name} {dep.version}: {exc}"
                 )
-            else:
-                app_status, _ = evaluate_version_applicability(
-                    norm_version, adv.affected_range, scheme=product_entry.version_scheme
-                )
+                continue
             if app_status != VersionApplicability.AFFECTED:
                 continue
 

@@ -112,6 +112,7 @@ def build_predeploy_report(
     misconfig_findings: Sequence[MisconfigAuditRecord] = (),
     cve_findings: Sequence[DependencyCveRecord] = (),
     gate_policy: DeployGatePolicy | None = None,
+    warnings: Sequence[str] = (),
     operational_errors: Sequence[str] = (),
     source_dir: str | Path | None = None,
     baseline_ids: AbstractSet[str] | Mapping[str, str] | None = None,
@@ -225,6 +226,7 @@ def build_predeploy_report(
         misconfig_findings=list(misconfig_findings),
         cve_findings=list(cve_findings),
         gate_policy=gate_policy or DeployGatePolicy(),
+        warnings=list(warnings),
         operational_errors=list(operational_errors),
         requests_budget_used=budget_used,
         suppressed_count=suppressed_count,
@@ -335,6 +337,7 @@ async def run_predeploy_sdk_checklist(
     misconfigs: list[MisconfigAuditRecord] = []
     cves: list[DependencyCveRecord] = []
     nuclei_confirmed: list[ConfirmedFinding] = []
+    op_warnings: list[str] = []
     op_errors: list[str] = []
     canary_result: CanaryRunResult | None = None
     endpoint_lookup: dict[str, str] = {}
@@ -391,6 +394,7 @@ async def run_predeploy_sdk_checklist(
                     timeout_seconds=min(timeout_seconds, 5.0),
                 )
                 cves.extend(cve_res.findings)
+                op_warnings.extend(cve_res.warnings)
             except Exception as exc:
                 op_errors.append(
                     f"Dependency CVE audit failed: {redact_text(str(exc), max_chars=400)}"
@@ -478,6 +482,7 @@ async def run_predeploy_sdk_checklist(
                 timeout_seconds=max(timeout_seconds, 15.0),
             )
             nuclei_confirmed.extend(nuclei_res.confirmed_findings)
+            op_warnings.extend(nuclei_res.warnings)
             op_errors.extend(nuclei_res.errors)
         except Exception as exc:
             op_errors.append(
@@ -499,6 +504,7 @@ async def run_predeploy_sdk_checklist(
         misconfig_findings=misconfigs,
         cve_findings=cves,
         gate_policy=gate_policy,
+        warnings=op_warnings,
         operational_errors=op_errors,
         source_dir=valid_source,
         baseline_ids=baseline_entries,

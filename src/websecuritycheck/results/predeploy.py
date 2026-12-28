@@ -70,6 +70,7 @@ class PreDeployScanReport(StrictModel):
     misconfig_findings: list[MisconfigAuditRecord] = Field(default_factory=list)
     cve_findings: list[DependencyCveRecord] = Field(default_factory=list)
     gate_policy: DeployGatePolicy = Field(default_factory=DeployGatePolicy)
+    warnings: list[str] = Field(default_factory=list)
     operational_errors: list[str] = Field(default_factory=list)
     requests_budget_used: int = Field(default=0, ge=0)
     suppressed_count: int = Field(default=0, ge=0)
@@ -144,6 +145,9 @@ class PreDeployScanReport(StrictModel):
     def _redacted_dump(self) -> dict[str, Any]:
         payload = self.model_dump(mode="json")
         payload["target_url"] = _safe_redact_url(self.target_url)
+        payload["warnings"] = [
+            redact_inline_text(str(w), max_chars=490) for w in self.warnings
+        ]
         payload["operational_errors"] = [
             redact_inline_text(str(err), max_chars=490) for err in self.operational_errors
         ]
