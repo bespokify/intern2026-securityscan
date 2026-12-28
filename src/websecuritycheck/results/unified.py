@@ -28,6 +28,7 @@ from websecuritycheck.results.unified_mappers import (
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
+    map_cve_to_unified,
     map_misconfig_to_unified,
     map_potential_to_unified,
     map_secret_to_unified,
@@ -61,10 +62,11 @@ _LAYER_PRIORITY: dict[str, int] = {
     "CANARY": 2,
     "M2_SAST": 3,
     "SECRETS": 4,
-    "AUTH_STATIC": 5,
-    "MISCONFIG_DYNAMIC": 6,
-    "MISCONFIG_STATIC": 7,
-    "CONFIG_PASSIVE": 8,
+    "CVE_DEPENDENCY": 5,
+    "AUTH_STATIC": 6,
+    "MISCONFIG_DYNAMIC": 7,
+    "MISCONFIG_STATIC": 8,
+    "CONFIG_PASSIVE": 9,
 }
 
 _DEDUP_ENDPOINT_LAYERS = frozenset(
@@ -269,6 +271,7 @@ __all__ = [
     "map_auth_guard_to_unified",
     "map_config_to_unified",
     "map_confirmed_to_unified",
+    "map_cve_to_unified",
     "map_misconfig_to_unified",
     "map_potential_to_unified",
     "map_secret_to_unified",

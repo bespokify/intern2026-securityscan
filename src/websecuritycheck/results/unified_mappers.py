@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import Field
 
 from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
+from websecuritycheck.analysis.cve.repo_audit import DependencyCveRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
@@ -525,4 +526,51 @@ def map_config_to_unified(item: ConfigFinding, *, target_url: str) -> UnifiedFin
         category="WEB_CONFIG",
         endpoint=safe_target,
         is_deploy_blocker=False,
+    )
+
+
+def map_cve_to_unified(item: DependencyCveRecord) -> UnifiedFinding:
+    """Map a DependencyCveRecord into canonical UnifiedFinding (OWASP A03:2025)."""
+    tax = CATEGORY_TAXONOMY["KNOWN_CVE"]
+    rule_id = f"CVE:{item.cve_id}"
+    pkg_spec = f"{item.package_name}@{item.package_version}"
+    location = f"{item.manifest_file} ({item.ecosystem}:{pkg_spec})"
+    cvss_part = f" CVSS={item.cvss_score:.1f}" if item.cvss_score is not None else ""
+    url_part = (
+        f" Advisory: {_safe_redact_url(item.advisory_url)}" if item.advisory_url else ""
+    )
+    evidence = redact_inline_text(
+        f"{item.cve_id} ({item.injection_subtype}{cvss_part}) affects "
+        f"{item.ecosystem}:{pkg_spec} [range: {item.affected_range}]. "
+        f"{item.summary}{url_part}",
+        max_chars=490,
+    )
+    remediation = redact_inline_text(
+        f"Upgrade {item.package_name} ({item.ecosystem}) in {item.manifest_file} "
+        f"outside affected range '{item.affected_range}' and re-run dependency CVE checks."
+        f"{url_part}",
+        max_chars=490,
+    )
+    explicit_cwe = (item.cwe_id or "").strip().upper()
+    cwe = explicit_cwe if _VALID_CWE_RE.fullmatch(explicit_cwe) else tax.cwe_id
+
+    return UnifiedFinding(
+        finding_id=compute_finding_id(
+            category="KNOWN_CVE",
+            location_key=f"{item.ecosystem}:{item.package_name}@{item.package_version}",
+            rule_id=rule_id,
+        ),
+        source_layers=("CVE_DEPENDENCY",),
+        owasp_category=tax.owasp_category,
+        cwe_id=cwe,
+        severity=normalize_severity(item.severity, default="HIGH"),
+        confidence=normalize_confidence(item.confidence, default="MEDIUM"),
+        title=f"Known Vulnerability {item.cve_id} in {pkg_spec}",
+        location=location,
+        evidence_excerpt=evidence,
+        remediation=remediation,
+        rule_id=rule_id,
+        category="KNOWN_CVE",
+        file_path=item.manifest_file,
+        is_deploy_blocker=item.is_deploy_blocker,
     )

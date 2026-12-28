@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from websecuritycheck.analysis.auth_guard.models import AuthGuardSurfaceRecord
+from websecuritycheck.analysis.cve.repo_audit import DependencyCveRecord
 from websecuritycheck.analysis.misconfig.models import MisconfigAuditRecord
 from websecuritycheck.analysis.secrets.models import SecretFindingRecord
 from websecuritycheck.domain.models import StrictModel
@@ -32,6 +33,7 @@ from websecuritycheck.results.unified import (
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
+    map_cve_to_unified,
     map_misconfig_to_unified,
     map_potential_to_unified,
     map_secret_to_unified,
@@ -48,6 +50,8 @@ class DeployGatePolicy(StrictModel):
     fail_on_confirmed_severities: tuple[str, ...] = ("CRITICAL", "HIGH")
     fail_on_real_secrets: bool = True
     fail_on_blocker_misconfig: bool = True
+    fail_on_critical_cve: bool = True
+    fail_on_cve_severities: tuple[str, ...] = ("CRITICAL",)
 
 
 class PreDeployScanReport(StrictModel):
@@ -64,6 +68,7 @@ class PreDeployScanReport(StrictModel):
     secret_findings: list[SecretFindingRecord] = Field(default_factory=list)
     auth_guard_anomalies: list[AuthGuardSurfaceRecord] = Field(default_factory=list)
     misconfig_findings: list[MisconfigAuditRecord] = Field(default_factory=list)
+    cve_findings: list[DependencyCveRecord] = Field(default_factory=list)
     gate_policy: DeployGatePolicy = Field(default_factory=DeployGatePolicy)
     operational_errors: list[str] = Field(default_factory=list)
     requests_budget_used: int = Field(default=0, ge=0)
@@ -79,6 +84,7 @@ class PreDeployScanReport(StrictModel):
             collected.extend(map_secret_to_unified(s) for s in self.secret_findings)
             collected.extend(map_auth_guard_to_unified(a) for a in self.auth_guard_anomalies)
             collected.extend(map_misconfig_to_unified(m) for m in self.misconfig_findings)
+            collected.extend(map_cve_to_unified(cve) for cve in self.cve_findings)
             collected.extend(
                 map_config_to_unified(cfg, target_url=self.target_url)
                 for cfg in self.config_findings
@@ -91,6 +97,7 @@ class PreDeployScanReport(StrictModel):
     def _has_blocking_findings(self) -> bool:
         policy = self.gate_policy
         confirmed_sevs = {s.upper() for s in policy.fail_on_confirmed_severities}
+        cve_sevs = {s.upper() for s in policy.fail_on_cve_severities}
         for item in self.findings:
             layers = set(item.source_layers)
             if (
@@ -105,6 +112,13 @@ class PreDeployScanReport(StrictModel):
                 policy.fail_on_blocker_misconfig
                 and ({"MISCONFIG_STATIC", "MISCONFIG_DYNAMIC"} & layers)
                 and item.is_deploy_blocker
+            ):
+                return True
+            if (
+                policy.fail_on_critical_cve
+                and "CVE_DEPENDENCY" in layers
+                and item.is_deploy_blocker
+                and item.severity.upper() in cve_sevs
             ):
                 return True
         return False
@@ -192,6 +206,14 @@ class PreDeployScanReport(StrictModel):
                     redact_inline_text(str(line), max_chars=490)
                     for line in item["redacted_context_lines"]
                 ]
+        for item in payload.get("cve_findings", []):
+            item["summary"] = redact_inline_text(str(item.get("summary") or ""), max_chars=490)
+            if item.get("manifest_file") is not None:
+                item["manifest_file"] = redact_inline_text(
+                    str(item["manifest_file"]), max_chars=490
+                )
+            if item.get("advisory_url") is not None:
+                item["advisory_url"] = _safe_redact_url(str(item["advisory_url"]))
         return payload
 
     def to_json(self, *, indent: int = 2) -> str:

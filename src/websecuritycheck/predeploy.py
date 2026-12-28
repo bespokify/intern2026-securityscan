@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .analysis.auth_guard import AuthGuardSurfaceRecord, analyze_auth_guard_surface
+from .analysis.cve.repo_audit import DependencyCveRecord
 from .analysis.misconfig import MisconfigAuditRecord, scan_repository_misconfigurations
 from .analysis.secrets import SecretFindingRecord, scan_repository_secrets
 from .checks.misconfig_audit import run_misconfig_probes_detailed
@@ -36,6 +37,7 @@ from .results.unified import (
     map_auth_guard_to_unified,
     map_config_to_unified,
     map_confirmed_to_unified,
+    map_cve_to_unified,
     map_misconfig_to_unified,
     map_potential_to_unified,
     map_secret_to_unified,
@@ -107,6 +109,7 @@ def build_predeploy_report(
     secret_findings: Sequence[SecretFindingRecord] = (),
     auth_guard_anomalies: Sequence[AuthGuardSurfaceRecord] = (),
     misconfig_findings: Sequence[MisconfigAuditRecord] = (),
+    cve_findings: Sequence[DependencyCveRecord] = (),
     gate_policy: DeployGatePolicy | None = None,
     operational_errors: Sequence[str] = (),
     source_dir: str | Path | None = None,
@@ -174,6 +177,7 @@ def build_predeploy_report(
     raw_unified.extend(map_secret_to_unified(s) for s in secret_findings)
     raw_unified.extend(map_auth_guard_to_unified(a) for a in auth_guard_anomalies)
     raw_unified.extend(map_misconfig_to_unified(m) for m in misconfig_findings)
+    raw_unified.extend(map_cve_to_unified(cve) for cve in cve_findings)
     raw_unified.extend(map_config_to_unified(cfg, target_url=target_url) for cfg in configs)
 
     # Order: static ignore (exempting dynamic/confirmed runtime findings)
@@ -211,6 +215,7 @@ def build_predeploy_report(
         secret_findings=list(secret_findings),
         auth_guard_anomalies=list(auth_guard_anomalies),
         misconfig_findings=list(misconfig_findings),
+        cve_findings=list(cve_findings),
         gate_policy=gate_policy or DeployGatePolicy(),
         operational_errors=list(operational_errors),
         requests_budget_used=budget_used,
