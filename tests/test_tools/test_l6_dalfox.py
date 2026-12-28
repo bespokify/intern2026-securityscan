@@ -377,3 +377,106 @@ async def test_detect_xss_tight_budget_uses_bounded_delay_independent_of_timeout
     assert delay_flags == ["--delay=200"]
 
 
+@async_test
+async def test_detect_xss_post_form_derives_csrf_header_into_config_and_probe_not_argv():
+    captured_argv: list[str] = []
+    captured_cfg: dict = {}
+    probe_headers_seen: dict[str, str] = {}
+
+    async def fake_probe(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        probe_headers_seen.update(headers or {})
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {"Content-Type": "text/html"},
+                "response_body_text": "<div>ok</div>",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        captured_argv.extend(argv)
+        cfg_path = Path(argv[argv.index("--config") + 1])
+        captured_cfg.update(json.loads(cfg_path.read_text(encoding="utf-8")))
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/xssL2",
+        "username",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "csrftoken=tok_dj_99; sessionid=s1"},
+        runner=fake_runner,
+        probe_fn=fake_probe,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+
+    assert probe_headers_seen.get("X-CSRFToken") == "tok_dj_99"
+    assert any("X-CSRFToken: tok_dj_99" in h for h in captured_cfg.get("header", []))
+    assert all("tok_dj_99" not in arg for arg in captured_argv)
+
+
+@async_test
+async def test_detect_xss_get_skips_csrf_header_and_preserves_explicit_header():
+    get_headers: dict[str, str] = {}
+    post_headers: dict[str, str] = {}
+
+    async def fake_probe_get(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        get_headers.update(headers or {})
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {},
+                "response_body_text": "",
+            }
+        }
+
+    async def fake_probe_post(
+        url: str, *, method: str = "GET", timeout_seconds: float = 10.0, headers=None, body=None
+    ):
+        post_headers.update(headers or {})
+        return {
+            "data": {
+                "url": url,
+                "status": 200,
+                "response_headers": {},
+                "response_body_text": "",
+            }
+        }
+
+    async def fake_runner(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
+        return 0, b"[]", b""
+
+    await dalfox.detect_xss(
+        "https://api.example.com/search?q=1",
+        "q",
+        parameter_location="QUERY",
+        method="GET",
+        headers={"Cookie": "csrftoken=tok_1"},
+        runner=fake_runner,
+        probe_fn=fake_probe_get,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert not any(k.casefold() == "x-csrftoken" for k in get_headers)
+
+    await dalfox.detect_xss(
+        "https://api.example.com/xssL2",
+        "username",
+        parameter_location="FORM",
+        method="POST",
+        headers={"Cookie": "csrftoken=tok_1", "X-CSRFToken": "custom_tok"},
+        runner=fake_runner,
+        probe_fn=fake_probe_post,
+        executable="/usr/bin/dalfox",
+        dalfox_major_version=2,
+    )
+    assert post_headers.get("X-CSRFToken") == "custom_tok"
+
+
