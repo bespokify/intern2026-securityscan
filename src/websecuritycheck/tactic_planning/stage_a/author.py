@@ -100,7 +100,7 @@ class StrandsTacticAuthor:
         self.model = model
         self.api_key = api_key
         self.temperature = temperature
-        self._agent = None
+        self._model = None
 
     def author(
         self,
@@ -116,13 +116,16 @@ class StrandsTacticAuthor:
         from ...engine.models import build_model
 
         spec = spec or spec_for(VulnerabilityCategory.SQL_INJECTION)
-        if self._agent is None:
-            self._agent = Agent(
-                model=build_model(self.model, api_key=self.api_key, temperature=self.temperature),
-                tools=[],
-                system_prompt=spec.author_system_prompt,
-                callback_handler=None,
+        if self._model is None:
+            self._model = build_model(
+                self.model, api_key=self.api_key, temperature=self.temperature
             )
+        agent = Agent(
+            model=self._model,
+            tools=[],
+            system_prompt=spec.author_system_prompt,
+            callback_handler=None,
+        )
         body = list(spec.author_prompt_body(snapshot, safety_policy))
         if feedback:
             body.append("")
@@ -131,7 +134,7 @@ class StrandsTacticAuthor:
             body.append("Fix exactly these problems and reply with the corrected document only.")
         prompt = "\n".join(body)
         try:
-            return self._agent.structured_output(TacticDocument, prompt)
+            return agent.structured_output(TacticDocument, prompt)
         except Exception as exc:
             raise TacticAuthorError(f"{type(exc).__name__}: {exc}") from exc
 
