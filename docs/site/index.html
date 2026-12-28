@@ -6,7 +6,7 @@
   <title>WebSecuritySDK — Security Audit, Verified PoC &amp; Full Scan</title>
   <meta name="description" content="Self-contained security scanner combining fast posture audits, active A05 PoC verification, and full assessment runs.">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <header class="nav">
@@ -20,6 +20,7 @@
         <a href="#architecture">Architecture</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#demo">Live Demo</a>
+        <a href="architecture.html">Internals</a>
         <a href="docs.html">Docs</a>
       </nav>
       <div class="nav-actions">
@@ -97,7 +98,7 @@
             <div class="modes-steps" role="tablist" aria-label="CLI Modes">
               <button type="button" class="mode-step active" data-mode-step="audit" role="tab" aria-selected="true">
                 <div class="mode-step-title">Security Posture <code>audit</code></div>
-                <div class="mode-step-sub">Secrets, auth guards, misconfigs &amp; SARIF</div>
+                <div class="mode-step-sub">Secrets, auth guards, misconfigs &amp; CVEs</div>
               </button>
               <button type="button" class="mode-step" data-mode-step="scan" role="tab" aria-selected="false">
                 <div class="mode-step-title">Active A05 Injection <code>scan</code></div>
@@ -127,12 +128,12 @@
                 <div data-mode-panel="audit">
                   <div class="win-panel-head">
                     <div class="win-panel-label">Security Posture <code>audit</code></div>
-                    <p class="win-panel-desc">Fast deterministic checks for hardcoded secrets, missing auth guards, and static or live misconfigurations before release.</p>
+                    <p class="win-panel-desc">Fast deterministic checks for hardcoded secrets, missing auth guards, static/live misconfigurations, and dependency CVEs before release.</p>
                   </div>
                   <div class="win-kv">
                     <div class="win-kv-row">
                       <span class="win-kv-k">Checks</span>
-                      <span class="win-kv-v">Secrets, auth guards &amp; misconfigs</span>
+                      <span class="win-kv-v">Secrets, auth, misconfigs &amp; CVEs</span>
                     </div>
                     <div class="win-kv-row">
                       <span class="win-kv-k">Decision</span>
@@ -472,7 +473,7 @@
                   </div>
                 </div>
 
-                <p class="arch-hint">Scroll or click any icon on the map to explore each stage.</p>
+                <p class="arch-hint">Scroll or click any icon on the map to explore each stage. <a href="architecture.html">Explore open-source internals &rarr;</a></p>
               </aside>
             </div>
           </div>
@@ -554,6 +555,6 @@
     <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=2"></script>
 </body>
 </html>

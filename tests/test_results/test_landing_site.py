@@ -289,3 +289,62 @@ def test_docs_page_exists_and_all_copy_targets_resolve() -> None:
     assert "--login-url" in docs_html
     assert "WEBSEC_AUTH_PASS" in docs_html
     assert "v0.3.0" in docs_html
+
+
+def test_architecture_internals_page_exists_and_cross_links_cleanly() -> None:
+    arch_path = SITE_DIR / "architecture.html"
+    assert arch_path.is_file(), "docs/site/architecture.html must exist"
+    arch_html = arch_path.read_text(encoding="utf-8")
+    index_html = (SITE_DIR / "index.html").read_text(encoding="utf-8")
+    docs_html = (SITE_DIR / "docs.html").read_text(encoding="utf-8")
+    app_js = (SITE_DIR / "app.js").read_text(encoding="utf-8")
+
+    for section_id in (
+        'id="pipeline"',
+        'id="static-engine"',
+        'id="dynamic-recon"',
+        'id="active-verification"',
+        'id="guardrails"',
+        'id="open-source-stack"',
+    ):
+        assert section_id in arch_html, f"Missing section {section_id} in architecture.html"
+
+    for keyword in (
+        "Opengrep",
+        "AST",
+        "CachedOSVCVEProvider",
+        "LiveOSVCVEProvider",
+        "--live-osv",
+        "--with-nuclei",
+        "NucleiCveAdapter",
+        "ScopeGuard",
+        "sqlmap",
+        "dalfox",
+        "nuclei",
+        "Playwright",
+        "SAFE_HTTP_VERIFY",
+        "not_validated",
+        "second-order",
+    ):
+        assert keyword in arch_html, f"Missing internals keyword '{keyword}' in architecture.html"
+
+    for page_name, html_doc in (
+        ("index.html", index_html),
+        ("docs.html", docs_html),
+        ("architecture.html", arch_html),
+    ):
+        assert 'href="styles.css?v=2"' in html_doc, f"{page_name} must cache-bust styles.css?v=2"
+        assert 'href="logo.svg?v=2"' in html_doc, f"{page_name} must cache-bust logo.svg?v=2"
+        assert "architecture.html" in html_doc, f"{page_name} must link to architecture.html"
+        assert "docs.html" in html_doc, f"{page_name} must link to docs.html"
+
+    for doc_flag in ("--live-osv", "--with-nuclei", "CVE"):
+        assert doc_flag in docs_html, f"docs.html must document {doc_flag}"
+
+    for target_id in re.findall(r'data-copy-target="([^"]+)"', arch_html):
+        assert f'id="{target_id}"' in arch_html, (
+            f"Broken data-copy-target in architecture.html: {target_id}"
+        )
+
+    for pat in FORBIDDEN_JS_PATTERNS:
+        assert not re.search(pat, app_js), f"Forbidden DOM sink in docs/site/app.js: {pat}"
