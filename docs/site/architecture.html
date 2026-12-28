@@ -6,7 +6,7 @@
   <title>Architecture &amp; Open-Source Internals — WebSecuritySDK</title>
   <meta name="description" content="Interactive visual blueprint of WebSecuritySDK v0.4.0 for open-source contributors: swimlane pipeline, 4-hop AST taint trace, Auto-CSRF &amp; Zero-FP verification funnel, and extension points.">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <header class="nav">
@@ -91,90 +91,163 @@
 
       <div class="bp-frame" data-inspect-group="swimlane">
         <div class="bp-canvas-scroll">
-          <svg class="bp-svg int-pipeline" data-int-pipeline viewBox="0 0 1040 286" role="img" aria-label="Two-lane swimlane showing optional LLM planner isolated from deterministic verification and verdict gate">
+          <svg class="bp-svg int-pipeline" data-int-pipeline viewBox="0 0 1080 392" role="img" aria-label="Two-lane isometric swimlane showing optional LLM planner isolated from deterministic verification and verdict gate">
             <defs>
+              <filter id="iso-soft-shadow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="5"></feGaussianBlur>
+              </filter>
               <marker id="bp-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                 <path d="M1,2 L9,5 L1,8 Z" fill="context-stroke"></path>
               </marker>
             </defs>
 
             <!-- Top Lane: Optional LLM -->
-            <rect class="bp-lane" x="14" y="12" width="1012" height="96" rx="12"></rect>
-            <text class="bp-lane-lbl" x="28" y="30">OPTIONAL LLM LAYER &middot; BYPASSED WITH --deterministic ($0.00)</text>
+            <rect class="bp-lane" x="14" y="14" width="1052" height="122" rx="14"></rect>
+            <text class="bp-lane-lbl" x="30" y="34">OPTIONAL LLM LAYER &middot; BYPASSED WITH --deterministic ($0.00)</text>
 
             <!-- Bottom Lane: $0.00 Deterministic Core -->
-            <rect class="bp-lane bp-lane-det" x="14" y="124" width="1012" height="150" rx="12"></rect>
-            <text class="bp-lane-lbl bp-lane-lbl-det" x="28" y="144">$0.00 DETERMINISTIC CORE &middot; OWNS SCOPE, GATES, VALIDATORS &amp; VERDICTS</text>
+            <rect class="bp-lane bp-lane-det" x="14" y="152" width="1052" height="226" rx="14"></rect>
+            <text class="bp-lane-lbl bp-lane-lbl-det" x="30" y="174">$0.00 DETERMINISTIC CORE &middot; OWNS SCOPE, GATES, VALIDATORS &amp; VERDICTS</text>
 
-            <!-- Main Deterministic Edges -->
-            <path class="bp-edge-accent" marker-end="url(#bp-arr)" d="M162,196 L188,196"></path>
-            <path class="bp-edge-accent" marker-end="url(#bp-arr)" d="M336,196 L362,196"></path>
-            <path class="bp-edge-accent" marker-end="url(#bp-arr)" d="M510,196 L536,196"></path>
-            <path class="bp-edge-accent" marker-end="url(#bp-arr)" d="M674,196 L700,196"></path>
-            <path class="bp-edge-accent" marker-end="url(#bp-arr)" d="M848,196 L874,196"></path>
+            <!-- Smooth Bezier Connectors between deterministic stations -->
+            <path class="bp-edge-accent bp-edge-flow" marker-end="url(#bp-arr)" d="M164,250 Q196,241 228,250"></path>
+            <path class="bp-edge-accent bp-edge-flow" marker-end="url(#bp-arr)" d="M336,250 Q368,241 400,250"></path>
+            <path class="bp-edge-accent bp-edge-flow" marker-end="url(#bp-arr)" d="M508,250 Q540,241 572,250"></path>
+            <path class="bp-edge-accent bp-edge-flow" marker-end="url(#bp-arr)" d="M680,250 Q712,241 744,250"></path>
+            <path class="bp-edge-accent bp-edge-flow" marker-end="url(#bp-arr)" d="M852,250 Q884,241 916,250"></path>
 
             <!-- Audit fast-path bypass -->
-            <path class="bp-edge" marker-end="url(#bp-arr)" d="M264,230 L264,254 L946,254 L946,232"></path>
-            <text class="bp-node-sub" x="605" y="249" text-anchor="middle">audit fast-path: secrets &middot; auth guards &middot; misconfigs &middot; OSV CVEs &middot; Nuclei ($0.00)</text>
+            <path class="bp-edge" marker-end="url(#bp-arr)" d="M282,328 L282,356 Q282,364 290,364 L962,364 Q970,364 970,356 L970,332"></path>
+            <text class="bp-iso-sub" x="626" y="354" text-anchor="middle">audit fast-path: secrets &middot; auth guards &middot; misconfigs &middot; OSV CVEs &middot; Nuclei ($0.00)</text>
 
-            <!-- Optional LLM Branch -->
-            <path class="bp-edge-llm" marker-end="url(#bp-arr)" d="M436,162 L436,66 L458,66"></path>
-            <path class="bp-edge-llm" marker-end="url(#bp-arr)" d="M598,94 L598,160"></path>
+            <!-- Optional LLM Branch (M2 -> LLM Planner -> 12 Gates) -->
+            <path class="bp-edge-llm" marker-end="url(#bp-arr)" d="M454,186 L454,126"></path>
+            <path class="bp-edge-llm" marker-end="url(#bp-arr)" d="M626,124 L626,182"></path>
 
             <!-- Blocked LLM -> Verdict Barrier -->
-            <path class="bp-edge-blocked" d="M676,66 L946,66 L946,158"></path>
-            <rect class="bp-blocked-pill" x="724" y="54" width="150" height="24" rx="12"></rect>
-            <text class="bp-blocked-txt" x="799" y="70" text-anchor="middle">&#10005; NO VERDICT ACCESS</text>
+            <path class="bp-edge-blocked" d="M722,78 L970,78 L970,182"></path>
+            <rect class="bp-blocked-pill" x="770" y="65" width="156" height="26" rx="13"></rect>
+            <text class="bp-blocked-txt" x="848" y="82" text-anchor="middle">&#10005; NO VERDICT ACCESS</text>
 
-            <!-- LLM Node -->
-            <g class="bp-node" data-inspect-node="sw-llm" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="460" y="38" width="216" height="56" rx="10"></rect>
-              <text class="bp-node-tag" x="474" y="55">OPTIONAL LLM</text>
-              <text class="bp-node-title" x="474" y="72">Stateless Tactic Planner</text>
-              <text class="bp-node-sub" x="474" y="86">gpt-6.1-terra &middot; 5.x &middot; 4o</text>
+            <!-- LLM Node: Isometric AI Cube + Sparkles -->
+            <g class="bp-node bp-iso-node" data-inspect-node="sw-llm" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="424" y="36" width="296" height="86" rx="12"></rect>
+              <g transform="translate(446,42)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="36" cy="59" rx="28" ry="12"></ellipse>
+                <path class="iso-left" d="M12,26 L12,44 Q12,47 15,49 L33,58 Q36,60 36,60 L36,38 Z"></path>
+                <path class="iso-right" d="M60,26 L60,44 Q60,47 57,49 L39,58 Q36,60 36,60 L36,38 Z"></path>
+                <path class="iso-accent-face" d="M36,13 Q39,13 42,15 L57,23 Q62,26 57,29 L40,38 Q36,40 32,38 L15,29 Q10,26 15,23 L30,15 Q33,13 36,13 Z"></path>
+                <path class="iso-glyph" d="M36,20 L38,24 L42,26 L38,28 L36,32 L34,28 L30,26 L34,24 Z"></path>
+                <path class="iso-glyph-soft" d="M60,9 L61.5,12 L64.5,13.5 L61.5,15 L60,18 L58.5,15 L55.5,13.5 L58.5,12 Z"></path>
+                <circle class="arch-accent" cx="15" cy="14" r="1.8"></circle>
+              </g>
+              <text class="bp-iso-tag" x="526" y="61">OPTIONAL LLM</text>
+              <text class="bp-iso-title" x="526" y="80">Stateless Tactic Planner</text>
+              <text class="bp-iso-sub" x="526" y="98">gpt-6.1-terra &middot; 5.x &middot; 4o</text>
             </g>
 
-            <!-- 6 Deterministic Nodes -->
-            <g class="bp-node is-det is-selected" data-inspect-node="sw-inputs" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="true">
-              <rect class="bp-node-box" x="24" y="162" width="138" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="36" y="180">01 &middot; M1 RECON</text>
-              <text class="bp-node-title" x="36" y="198">Repo &amp; Auth</text>
-              <text class="bp-node-sub" x="36" y="216">Routes + CSRF</text>
+            <!-- 01 · M1 Recon & Auth: Isometric Open Laptop -->
+            <g class="bp-node bp-iso-node is-det is-selected" data-inspect-node="sw-inputs" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="true">
+              <rect class="iso-hit" x="38" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="110" y="202" text-anchor="middle">01 &middot; M1 RECON</text>
+              <g transform="translate(66,210)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="44" cy="60" rx="36" ry="14"></ellipse>
+                <path class="iso-left" d="M12,48 Q12,50 15,52 L41,65 Q44,67 44,67 L44,72 Q44,72 40,70 L15,57 Q12,55 12,52 Z"></path>
+                <path class="iso-right" d="M76,48 Q76,50 73,52 L47,65 Q44,67 44,67 L44,72 Q44,72 48,70 L73,57 Q76,55 76,52 Z"></path>
+                <path class="iso-top" d="M44,32 Q47,32 50,34 L73,45 Q78,48 73,51 L48,64 Q44,66 40,64 L15,51 Q10,48 15,45 L38,34 Q41,32 44,32 Z"></path>
+                <path class="iso-glyph-soft" d="M25,46 L44,37 L61,45 M31,50 L50,41"></path>
+                <path class="iso-accent-face" d="M14,43 L14,22 Q14,17 19,15 L40,5 Q44,3 44,8 L44,29 Q44,32 40,34 L18,45 Q14,47 14,43 Z"></path>
+                <path class="iso-glyph" d="M23,26 L19,31 L23,33 M34,21 L38,21 L34,28 M30,20 L27,32"></path>
+              </g>
+              <text class="bp-iso-title" x="110" y="303" text-anchor="middle">Repo &amp; Auth</text>
+              <text class="bp-iso-sub" x="110" y="319" text-anchor="middle">Routes + CSRF</text>
             </g>
 
-            <g class="bp-node is-det" data-inspect-node="sw-posture" data-int-modes="audit,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="190" y="162" width="146" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="202" y="180">02 &middot; AUDIT</text>
-              <text class="bp-node-title" x="202" y="198">Posture &amp; CVE</text>
-              <text class="bp-node-sub" x="202" y="216">OSV + Nuclei</text>
+            <!-- 02 · Posture & CVE: Stacked Code Sheets + Magnifier -->
+            <g class="bp-node bp-iso-node is-det" data-inspect-node="sw-posture" data-int-modes="audit,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="210" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="282" y="202" text-anchor="middle">02 &middot; AUDIT</text>
+              <g transform="translate(234,216)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="48" cy="56" rx="40" ry="16"></ellipse>
+                <path class="iso-right" d="M48,24 Q53,24 57,26 L82,38 Q88,41 82,44 L53,58 Q48,60 43,58 L14,44 Q8,41 14,38 L39,26 Q43,24 48,24 Z"></path>
+                <path class="iso-left" d="M48,15 Q53,15 57,17 L82,29 Q88,32 82,35 L53,49 Q48,51 43,49 L14,35 Q8,32 14,29 L39,17 Q43,15 48,15 Z"></path>
+                <path class="iso-accent-face" d="M48,6 Q53,6 57,8 L82,20 Q88,23 82,26 L53,40 Q48,42 43,40 L14,26 Q8,23 14,20 L39,8 Q43,6 48,6 Z"></path>
+                <line class="iso-glyph-soft" x1="27" y1="22" x2="45" y2="13"></line>
+                <line class="iso-glyph-soft" x1="33" y1="26" x2="51" y2="17"></line>
+                <line class="iso-glyph-soft" x1="39" y1="30" x2="51" y2="24"></line>
+                <line class="iso-glyph-bold" x1="68" y1="31" x2="76" y2="39"></line>
+                <circle class="iso-lens" cx="61" cy="24" r="9"></circle>
+                <path class="iso-lens-glint" d="M56.5,21 Q58.5,18.5 62,18.5"></path>
+              </g>
+              <text class="bp-iso-title" x="282" y="303" text-anchor="middle">Posture &amp; CVE</text>
+              <text class="bp-iso-sub" x="282" y="319" text-anchor="middle">OSV + Nuclei</text>
             </g>
 
-            <g class="bp-node is-det" data-inspect-node="sw-m2" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="364" y="162" width="146" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="376" y="180">03 &middot; M2 TAINT</text>
-              <text class="bp-node-title" x="376" y="198">4-Hop &amp; Dedupe</text>
-              <text class="bp-node-sub" x="376" y="216">Opengrep + AST</text>
+            <!-- 03 · M2 4-Hop Taint: 3D Tilted Radar Dish -->
+            <g class="bp-node bp-iso-node is-det" data-inspect-node="sw-m2" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="382" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="454" y="202" text-anchor="middle">03 &middot; M2 TAINT</text>
+              <g transform="translate(406,214)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="48" cy="49" rx="41" ry="19"></ellipse>
+                <path class="iso-right" d="M8,36 A40,20 0 0,0 88,36 L88,42 A40,20 0 0,1 8,42 Z"></path>
+                <ellipse class="iso-top" cx="48" cy="36" rx="40" ry="20"></ellipse>
+                <ellipse class="iso-left" cx="48" cy="36" rx="27" ry="13.5"></ellipse>
+                <ellipse class="iso-accent-face" cx="48" cy="36" rx="14" ry="7"></ellipse>
+                <path class="iso-radar-wedge" d="M48,36 L77,23 A38,19 0 0,1 84,39 Z"></path>
+                <line class="iso-glyph-bold" x1="48" y1="36" x2="75" y2="24"></line>
+                <circle class="arch-accent" cx="48" cy="36" r="3.4"></circle>
+                <circle class="arch-accent" cx="68" cy="34" r="2"></circle>
+                <circle class="iso-dot-sm" cx="30" cy="29" r="1.9"></circle>
+              </g>
+              <text class="bp-iso-title" x="454" y="303" text-anchor="middle">4-Hop &amp; Dedupe</text>
+              <text class="bp-iso-sub" x="454" y="319" text-anchor="middle">Opengrep + AST</text>
             </g>
 
-            <g class="bp-node is-det" data-inspect-node="sw-gates" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="538" y="162" width="136" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="550" y="180">04 &middot; ADMISSION</text>
-              <text class="bp-node-title" x="550" y="198">12 Plan Gates</text>
-              <text class="bp-node-sub" x="550" y="216">Retry + Scope</text>
+            <!-- 04 · 12 Plan Gates & Scope: Shield Plinth -->
+            <g class="bp-node bp-iso-node is-det" data-inspect-node="sw-gates" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="554" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="626" y="202" text-anchor="middle">04 &middot; ADMISSION</text>
+              <g transform="translate(580,214)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="46" cy="49" rx="36" ry="15"></ellipse>
+                <path class="iso-left" d="M16,39 L16,46 Q16,49 20,51 L43,62 Q46,63 46,63 L46,53 Z"></path>
+                <path class="iso-right" d="M76,39 L76,46 Q76,49 72,51 L49,62 Q46,63 46,63 L46,53 Z"></path>
+                <path class="iso-top" d="M46,23 Q51,23 55,25 L72,33 Q78,36 72,40 L51,50 Q46,52 41,50 L20,40 Q14,36 20,33 L37,25 Q41,23 46,23 Z"></path>
+                <path class="iso-accent-face" d="M46,6 C53,9 59,12 62,13 Q64,14 63,18 L60,29 C57,36 52,42 46,45 C40,42 35,36 32,29 L29,18 Q28,14 30,13 C33,12 39,9 46,6 Z"></path>
+                <path class="iso-glyph-bold" d="M39.5,26 L44.5,31 L53.5,20"></path>
+              </g>
+              <text class="bp-iso-title" x="626" y="303" text-anchor="middle">12 Plan Gates</text>
+              <text class="bp-iso-sub" x="626" y="319" text-anchor="middle">Retry + Scope</text>
             </g>
 
-            <g class="bp-node is-det" data-inspect-node="sw-m3" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="702" y="162" width="146" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="714" y="180">05 &middot; M3 ACTIVE</text>
-              <text class="bp-node-title" x="714" y="198">7 Validators</text>
-              <text class="bp-node-sub" x="714" y="216">sqlmap &middot; dalfox</text>
+            <!-- 05 · M3 Active Validators: 3-Face Engine Core + Bolt -->
+            <g class="bp-node bp-iso-node is-det" data-inspect-node="sw-m3" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="726" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="798" y="202" text-anchor="middle">05 &middot; M3 ACTIVE</text>
+              <g transform="translate(750,213)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="48" cy="54" rx="41" ry="18"></ellipse>
+                <path class="iso-left" d="M10,30 L10,45 Q10,50 16,53 L43,66 Q48,68 48,68 L48,47 Z"></path>
+                <path class="iso-right" d="M86,30 L86,45 Q86,50 80,53 L53,66 Q48,68 48,68 L48,47 Z"></path>
+                <path class="iso-accent-face" d="M48,7 Q53,7 58,10 L82,22 Q89,26 82,30 L54,44 Q48,47 42,44 L14,30 Q7,26 14,22 L38,10 Q43,7 48,7 Z"></path>
+                <path class="iso-glyph-bold" d="M50,16 L42,27 L48.5,27 L46.5,36 L54.5,25 L48,25 Z"></path>
+              </g>
+              <text class="bp-iso-title" x="798" y="303" text-anchor="middle">7 Validators</text>
+              <text class="bp-iso-sub" x="798" y="319" text-anchor="middle">sqlmap &middot; dalfox</text>
             </g>
 
-            <g class="bp-node is-det" data-inspect-node="sw-proof" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="false">
-              <rect class="bp-node-box" x="876" y="162" width="140" height="68" rx="10"></rect>
-              <text class="bp-node-tag" x="888" y="180">06 &middot; VERDICT</text>
-              <text class="bp-node-title" x="888" y="198">Proof &amp; Gate</text>
-              <text class="bp-node-sub" x="888" y="216">HTML &middot; SARIF</text>
+            <!-- 06 · Verdict & Gate: 2-Tone Pedestal + Checkmark -->
+            <g class="bp-node bp-iso-node is-det" data-inspect-node="sw-proof" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="false">
+              <rect class="iso-hit" x="898" y="186" width="144" height="142" rx="12"></rect>
+              <text class="bp-iso-tag" x="970" y="202" text-anchor="middle">06 &middot; VERDICT</text>
+              <g transform="translate(932,216)">
+                <ellipse class="iso-shadow" filter="url(#iso-soft-shadow)" cx="38" cy="49" rx="33" ry="15"></ellipse>
+                <path class="iso-left" d="M8,33 A30,15 0 0,0 38,48 L38,57 A30,15 0 0,1 8,42 Z"></path>
+                <path class="iso-right" d="M68,33 A30,15 0 0,1 38,48 L38,57 A30,15 0 0,0 68,42 Z"></path>
+                <ellipse class="iso-accent-face" cx="38" cy="33" rx="30" ry="15"></ellipse>
+                <ellipse class="iso-top" cx="38" cy="33" rx="22" ry="10.5"></ellipse>
+                <path class="iso-glyph-bold" d="M29,33 L36,38 L48,27"></path>
+              </g>
+              <text class="bp-iso-title" x="970" y="303" text-anchor="middle">Proof &amp; Gate</text>
+              <text class="bp-iso-sub" x="970" y="319" text-anchor="middle">HTML &middot; SARIF</text>
             </g>
           </svg>
         </div>
