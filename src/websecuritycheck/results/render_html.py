@@ -44,6 +44,11 @@ _PREDEPLOY_EXTRA_CSS = """
   border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--err);
   box-shadow:var(--shadow-sm)}
 .ops-err ul{margin:6px 0 0;padding-left:18px;font-size:13px}
+.ops-warn{background:var(--warn-bg,rgba(245,158,11,.1));
+  border:1px solid var(--warn-border,rgba(245,158,11,.35));
+  border-radius:10px;padding:12px 15px;margin:16px 0;color:var(--warn-ink,var(--ink));
+  box-shadow:var(--shadow-sm)}
+.ops-warn ul{margin:6px 0 0;padding-left:18px;font-size:13px}
 .blocker-badge{display:inline-block;background:var(--err-bg);color:var(--err);
   border:1px solid var(--err-border);padding:2px 7px;border-radius:999px;
   font:700 9.5px/1.2 "JetBrains Mono",ui-monospace,monospace;
@@ -310,6 +315,16 @@ def render_predeploy_html(report: Any) -> str:
             f"<ul>{err_items}</ul></div>"
         )
 
+    warnings_html = ""
+    if getattr(report, "warnings", None):
+        warn_items = "".join(
+            f"<li>{_esc(w, max_chars=400)}</li>" for w in report.warnings
+        )
+        warnings_html = (
+            '<div class="ops-warn"><b>Audit Warnings</b>'
+            f"<ul>{warn_items}</ul></div>"
+        )
+
     rows_html = "".join(_summary_row(f, i + 1) for i, f in enumerate(report.findings))
     cards_html = "".join(_detail_card(f, i + 1) for i, f in enumerate(report.findings))
     empty_state = (
@@ -329,6 +344,7 @@ def render_predeploy_html(report: Any) -> str:
         f"{render_report_blobs_svg(f'predeploy:{safe_target}:{len(report.findings)}')}"
         f"{_hero_html(report, sev_counts, safe_target)}"
         f"{errors_html}"
+        f"{warnings_html}"
         f"{_toolbar_html(report, sev_counts)}"
         '<div class="sec-h"><h2>Unified Security Findings</h2>'
         f'<span class="note">{len(report.findings)} total</span></div>'

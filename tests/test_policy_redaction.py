@@ -73,3 +73,34 @@ def test_redact_json_recursively_masks_sensitive_keys():
     assert cleaned["nested"]["safe"] == "hello"
     assert cleaned["nested"]["items"][0]["client_secret"] == "[REDACTED]"
     assert "rawtoken123" not in cleaned["nested"]["items"][1]
+
+
+def test_redact_masks_django_x_csrftoken_header_without_hyphen() -> None:
+    from mcp_servers.websec_tools.validation._common import redact_sensitive_text
+    from websecuritycheck.policy.redaction import (
+        SENSITIVE_HEADER_NAMES,
+        redact_headers,
+        redact_text,
+    )
+
+    assert "x-csrftoken" in SENSITIVE_HEADER_NAMES
+
+    raw_hdrs = "X-CSRFToken: tok_secret_123\nHost: app.local"
+    cleaned = redact_text(raw_hdrs)
+    assert "tok_secret_123" not in cleaned
+    assert "X-CSRFToken: [REDACTED]" in cleaned
+
+    hdr_map = redact_headers({"X-CSRFToken": "tok_secret_123", "Accept": "text/html"})
+    assert hdr_map["X-CSRFToken"] == "[REDACTED]"
+    assert hdr_map["Accept"] == "text/html"
+
+    mcp_plain = redact_sensitive_text("X-CSRFToken: tok_secret_123\nHost: app.local")
+    assert "tok_secret_123" not in mcp_plain
+    assert "X-CSRFToken: [REDACTED]" in mcp_plain
+
+    mcp_json = redact_sensitive_text('{"header": "X-CSRFToken: tok_secret_123"}')
+    assert "tok_secret_123" not in mcp_json
+
+    sdk_json = redact_text('{"X-CSRFToken": "tok_secret_123", "X-XSRF-TOKEN": "xsrf_secret_456"}')
+    assert "tok_secret_123" not in sdk_json
+    assert "xsrf_secret_456" not in sdk_json

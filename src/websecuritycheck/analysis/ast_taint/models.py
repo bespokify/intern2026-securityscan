@@ -248,6 +248,8 @@ class AstTaintTraceResult(StrictModel):
     resolved_sources: tuple[ResolvedTaintInput, ...] = ()
     dataflow_steps: tuple[str, ...] = ()
     candidate_input_names_in_handler: tuple[str, ...] = ()
+    hop_count: int = Field(default=0, ge=0)
+    hop_budget_exhausted: bool = False
     producer_id: str = AST_TAINT_PRODUCER_ID
     method: str = METHOD_AST_TAINT_V1
     method_digest: str = METHOD_DIGEST_AST_TAINT_V1

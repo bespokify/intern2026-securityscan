@@ -17,6 +17,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from ...analysis.correlation import Module2CorrelationEnvelope
 from ...domain.analysis_models import (
     CATEGORY_TO_CAPABILITY,
@@ -218,15 +220,28 @@ def prepare_validation_plan(
             feedback = last_violations
             continue
 
-        plan = assemble_plan(
-            draft,
-            context,
-            model_name=model_name,
-            prompt_version=spec.planner_prompt_version,
-            attempts=attempt + 1,
-            now=now,
-            spec=spec,
-        )
+        try:
+            plan = assemble_plan(
+                draft,
+                context,
+                model_name=model_name,
+                prompt_version=spec.planner_prompt_version,
+                attempts=attempt + 1,
+                now=now,
+                spec=spec,
+            )
+        except ValidationError as exc:
+            trace.append(f"plan: attempt {attempt} failed assembly ({type(exc).__name__})")
+            if not draft.test_cases:
+                violation = (
+                    "plan assembly error: test_cases must contain at least 1 test case "
+                    "(start with an HTTP_REQUEST baseline followed by at least one detection case)"
+                )
+            else:
+                violation = f"plan assembly error: {exc}"
+            last_violations = [violation]
+            feedback = last_violations
+            continue
         violations = validate_plan(plan, context, spec)
         if not violations:
             trace.append(f"plan: admitted {plan.plan_id} with {len(plan.test_cases)} case(s)")

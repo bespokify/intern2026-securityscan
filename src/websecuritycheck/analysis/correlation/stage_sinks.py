@@ -23,6 +23,7 @@ from websecuritycheck.domain.models import (
 )
 
 from ..ast_taint import (
+    RepoAstCache,
     extract_handler_code_slice,
     trace_intraprocedural_sink_taint,
 )
@@ -133,12 +134,17 @@ def _endpoint_handler_context(
     matched_b: RouteHandlerBinding,
     meta: SinkCorrelationMetadata | None,
     grounded_inputs: list[InputCandidate],
+    *,
+    ast_cache: RepoAstCache | None = None,
 ) -> tuple[tuple[str, ...], str | None, bool, str | None]:
     """Compute candidate input names, handler code slice, and pre-sink sanitization status."""
     handler_candidates: list[str] = list(meta.candidate_input_names_in_handler) if meta else []
     sanitized = bool(meta and meta.ast_sanitized_or_parameterized)
     san_reason = meta.ast_sanitization_reason if meta else None
     code_slice: str | None = None
+    same_file = normalize_sink_file_path(matched_b.file_path) == normalize_sink_file_path(
+        snk.file_path
+    )
 
     if repo_root is not None:
         if not handler_candidates and not sanitized:
@@ -147,8 +153,9 @@ def _endpoint_handler_context(
                 file_path=snk.file_path,
                 sink_line=snk.start_line,
                 sink_kind=snk.sink_kind,
-                handler_span=(matched_b.start_line, matched_b.end_line),
+                handler_span=(matched_b.start_line, matched_b.end_line) if same_file else None,
                 route_path=matched_b.path,
+                ast_cache=ast_cache,
             )
             handler_candidates = list(ast_res.candidate_input_names_in_handler)
             sanitized = ast_res.is_sanitized_or_parameterized
@@ -159,7 +166,7 @@ def _endpoint_handler_context(
             matched_b.file_path,
             matched_b.start_line,
             matched_b.end_line,
-            sink_line=snk.start_line,
+            sink_line=snk.start_line if same_file else None,
         )
         if raw_slice:
             code_slice, _ = sanitize_sink_text(raw_slice, matched_b.file_path, max_chars=2000)
@@ -221,6 +228,7 @@ def _stage3_correlate_sinks(
 
     auth_repo, _refusal = validate_source_analysis_scope(request, require_existing_filesystem=True)
     repo_root = Path(auth_repo) if auth_repo else None
+    ast_cache = RepoAstCache(repo_root) if repo_root is not None else None
 
     bindings_by_file: dict[str, list[RouteHandlerBinding]] = {}
     for b in verified_bindings:
@@ -317,13 +325,21 @@ def _stage3_correlate_sinks(
                     and repo_root is not None
                     and scope_res.flow_trust == FlowTrust.TRUSTED_TAINT
                 ):
+                    same_file_refine = normalize_sink_file_path(
+                        matched_b.file_path
+                    ) == normalize_sink_file_path(snk.file_path)
                     ast_refined = trace_intraprocedural_sink_taint(
                         repo_root,
                         file_path=snk.file_path,
                         sink_line=snk.start_line,
                         sink_kind=snk.sink_kind,
-                        handler_span=(matched_b.start_line, matched_b.end_line),
+                        handler_span=(
+                            (matched_b.start_line, matched_b.end_line)
+                            if same_file_refine
+                            else None
+                        ),
                         route_path=matched_b.path,
+                        ast_cache=ast_cache,
                     )
                     if ast_refined.has_taint_flow and ast_refined.resolved_sources:
                         for src_item in ast_refined.resolved_sources:
@@ -477,7 +493,7 @@ def _stage3_correlate_sinks(
                         else ("AMBIGUOUS_INPUT_MAPPING",)
                     )
                     cand_names, code_slice, _, _ = _endpoint_handler_context(
-                        repo_root, snk, matched_b, meta, grounded_inputs
+                        repo_root, snk, matched_b, meta, grounded_inputs, ast_cache=ast_cache
                     )
                     sink_records.append(
                         CorrelationRecord(
@@ -551,7 +567,7 @@ def _stage3_correlate_sinks(
                     )
                 elif scope_res.rule_provenance == RuleProvenanceStatus.VERIFIED:
                     cand_names, code_slice, ast_sanitized, san_reason = _endpoint_handler_context(
-                        repo_root, snk, matched_b, meta, grounded_inputs
+                        repo_root, snk, matched_b, meta, grounded_inputs, ast_cache=ast_cache
                     )
                     if ast_sanitized and not snk.has_static_taint_flow:
                         diagnostics.append(

@@ -23,6 +23,7 @@ from ..ast_taint import (
     METHOD_AST_TAINT_V1,
     METHOD_DIGEST_AST_TAINT_V1,
     AstTaintTraceResult,
+    RepoAstCache,
     trace_intraprocedural_sink_taint,
 )
 from ..ast_taint.template_safety import check_template_render_safety
@@ -306,6 +307,7 @@ def enrich_sinks_with_ast_taint(
         return sink_result
 
     repo_root = Path(authorized_path)
+    ast_cache = RepoAstCache(repo_root)
     evd_by_id = {str(r.evidence_id): r for r in sink_result.analysis_evidence_records}
     man_by_ref = {m.artifact_ref: m for m in sink_result.artifact_manifests}
     endpoint_paths = _matching_endpoint_route_path(request)
@@ -329,6 +331,7 @@ def enrich_sinks_with_ast_taint(
             file_path=snk.file_path,
             sink_line=snk.start_line,
             sink_kind=snk.sink_kind,
+            ast_cache=ast_cache,
         )
         matched_route = _infer_route_path_for_sink(repo_root, snk, ast_res, endpoint_paths)
         if matched_route:
@@ -338,6 +341,7 @@ def enrich_sinks_with_ast_taint(
                 sink_line=snk.start_line,
                 sink_kind=snk.sink_kind,
                 route_path=matched_route,
+                ast_cache=ast_cache,
             )
 
         is_safe_tpl = False

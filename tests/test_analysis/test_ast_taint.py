@@ -478,20 +478,17 @@ def test_end_to_end_ast_enrichment_and_correlation_on_api_worker(tmp_path: Path)
 def test_fallback_endpoint_sink_attaches_handler_candidates_and_slice(tmp_path: Path) -> None:
     repo = tmp_path / "interproc_repo"
     (repo / "src").mkdir(parents=True)
-    # Interprocedural helper obscures def-use edge so intra-procedural falls back to ENDPOINT_SINK,
+    # Opaque external helper obscures def-use edge so AST falls back to ENDPOINT_SINK,
     # yet AST still observes `keyword` BEFORE sink and excludes `postFilter` AFTER sink!
     (repo / "src" / "index.js").write_text(
-        """function runHelper(val) {
-  return val;
-}
-export default {
+        """export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/items" && request.method === "POST") {
       const body = await request.json();
       const k = body.keyword;
-      const q = runHelper("SELECT * FROM items WHERE k = " + runHelper(k));
+      const q = externalOpaqueBuild("SELECT * FROM items WHERE k = " + k);
       await env.DB.prepare(q).all();
       if (body.postFilter) {
         return Response.json({ filtered: true });
@@ -538,7 +535,7 @@ export default {
     finding = make_opengrep_finding(
         rule_id="cloudflare-workers.tainted-d1-sql-injection",
         file="src/index.js",
-        start_line=12,
+        start_line=9,
         snippet="await env.DB.prepare(q).all();",
         dataflow_trace=None,
     )
@@ -994,7 +991,17 @@ app.get("/deep", (req, res) => {
     res_2hop = trace_intraprocedural_sink_taint(
         tmp_path, file_path="app.js", sink_line=10, sink_kind=SinkKind.SQL_QUERY
     )
-    assert res_2hop.has_taint_flow is False
+    assert res_2hop.has_taint_flow is True
+    assert res_2hop.resolved_sources[0].parameter_name == "q"
+
+    res_2hop_capped = trace_intraprocedural_sink_taint(
+        tmp_path,
+        file_path="app.js",
+        sink_line=10,
+        sink_kind=SinkKind.SQL_QUERY,
+        max_hop_depth=1,
+    )
+    assert res_2hop_capped.has_taint_flow is False
 
     res_rec = trace_intraprocedural_sink_taint(
         tmp_path, file_path="app.js", sink_line=19, sink_kind=SinkKind.SQL_QUERY

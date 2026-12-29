@@ -37,7 +37,7 @@ _SENSITIVE_KEY_ALT = (
     r"csrf(?:middleware)?token|csrf|xsrf(?:[_-]?token)?|api[_-]?key|apikey|"
     r"session(?:[_-]?id|id)?|sid|jwt|sig|signature|"
     r"(?:proxy-)?authorization|cookie|set-cookie|"
-    r"x-api-key|x-auth-token|x-csrf-token|x-xsrf-token"
+    r"x-api-key|x-auth-token|x-csrftoken|x-csrf-token|x-xsrf-token"
 )
 _SENSITIVE_QUERY_KEYS = frozenset(
     {
@@ -70,6 +70,7 @@ _SENSITIVE_QUERY_KEYS = frozenset(
         "signature",
         "x_api_key",
         "x_auth_token",
+        "x_csrftoken",
         "x_csrf_token",
         "x_xsrf_token",
     }
@@ -77,11 +78,13 @@ _SENSITIVE_QUERY_KEYS = frozenset(
 
 _PARAM_SAFE_RE = re.compile(r"^[A-Za-z0-9_.\[\]-]{1,256}$")
 _SENSITIVE_HEADER_RE = re.compile(
-    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)"
+    r"(?im)^((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|"
+    r"x-csrftoken|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)(.+)$"
 )
 _ESCAPED_SENSITIVE_HEADER_RE = re.compile(
-    r"(?i)((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|x-csrf-token|x-xsrf-token)"
+    r"(?i)((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token|"
+    r"x-csrftoken|x-csrf-token|x-xsrf-token)"
     r"(\s*:\s*)((?:(?!\\r|\\n|\"|\r|\n).)+)"
 )
 _URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^\s/@\"'<>]+)@")

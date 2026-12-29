@@ -471,6 +471,10 @@ class LiveOSVCVEProvider:
         """Diagnostic warnings collected when live OSV queries fall back to cache."""
         return tuple(self._warnings)
 
+    def ecosystem_package_for(self, vendor: str, product: str) -> tuple[str, str] | None:
+        """Return (ecosystem, package_name) for a resolved (vendor, product) pair if known."""
+        return self._fallback.ecosystem_package_for(vendor, product)
+
     def resolve_product(
         self, normalized_name: str, category: TechnologyCategory
     ) -> tuple[ProductMatchKind, CPEProductEntry | None]:

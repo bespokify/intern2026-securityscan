@@ -20,6 +20,7 @@ class ConfirmedFinding(StrictModel):
     line: int | None = Field(default=None, ge=1)
     proof_summary: str = Field(min_length=1)
     source: str = Field(default="M3_VERIFIED")
+    rule_id: str | None = None
     refinement_applied: bool = False
 
 

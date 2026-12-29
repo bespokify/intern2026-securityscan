@@ -254,3 +254,26 @@ def test_excerpt_reaches_planner_only_inside_the_untrusted_envelope():
     assert "<<<END-UNTRUSTED-TOOL-OUTPUT deadbeef" in joined
     # The envelope's banner precedes the excerpt, so it is framed as data.
     assert joined.index("DATA returned by the target") < joined.index(excerpt)
+
+
+def test_empty_refined_draft_keeps_first_result_without_crashing():
+    context, plan = _context_and_plan()
+    hyp = context.hypothesis.hypothesis_id
+    first = _result(hyp, ValidationOutcome.INCONCLUSIVE, _feedback(remaining=20))
+    executor = FakeExecutor([first])
+    planner = FakePlanner(TestPlanDraft(test_cases=[]))
+
+    outcome = run_with_refinement(
+        plan=plan,
+        context=context,
+        planner=planner,
+        executor=executor,
+        model_name="fake:deterministic",
+        now=NOW,
+    )
+
+    assert outcome.refinement_applied is False
+    assert outcome.result is first
+    assert outcome.refined_plan is None
+    assert len(executor.calls) == 1
+    assert any("assembly" in line for line in outcome.trace)

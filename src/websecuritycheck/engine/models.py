@@ -20,6 +20,33 @@ from strands.models.model import Model
 #: Environment variable each provider reads when no key is passed in.
 API_KEY_VARS = {"openai": "OPENAI_API_KEY"}
 
+#: OpenAI reasoning / next-gen model prefixes that reject explicit `temperature`.
+_NO_TEMPERATURE_PREFIXES: tuple[str, ...] = ("o1", "o3", "o4", "gpt-5", "gpt-6")
+
+
+def _supports_temperature(model_id: str) -> bool:
+    """Return False for OpenAI model families that reject custom `temperature`."""
+    norm = model_id.strip().lower()
+    for prefix in _NO_TEMPERATURE_PREFIXES:
+        if norm == prefix or norm.startswith((f"{prefix}-", f"{prefix}.")):
+            return False
+    return True
+
+
+def _build_openai_params(
+    model_id: str,
+    *,
+    temperature: float,
+    reasoning_effort: str | None = None,
+) -> dict[str, object]:
+    """Build OpenAI request params compatible with both legacy and reasoning models."""
+    params: dict[str, object] = {}
+    if _supports_temperature(model_id):
+        params["temperature"] = temperature
+    if reasoning_effort is not None:
+        params["reasoning_effort"] = reasoning_effort
+    return params
+
 
 def split_model(model: str) -> tuple[str, str]:
     """`"openai:gpt-4o-mini"` -> `("openai", "gpt-4o-mini")`.
@@ -34,17 +61,17 @@ def split_model(model: str) -> tuple[str, str]:
     return "bedrock", model
 
 
-def build_model(model: str, *, api_key: str | None = None, temperature: float = 0.0) -> Model:
+def build_model(
+    model: str,
+    *,
+    api_key: str | None = None,
+    temperature: float = 0.0,
+    reasoning_effort: str | None = None,
+) -> Model:
     """Resolve the configured string into something `Agent(model=...)` takes."""
     provider, model_id = split_model(model)
 
     if provider == "openai":
-        try:
-            from strands.models.openai import OpenAIModel
-        except ImportError as exc:
-            raise RuntimeError(
-                "OpenAI support is optional; install websecuritycheck[openai]"
-            ) from exc
         key = api_key or os.environ.get(API_KEY_VARS["openai"])
         if not key:
             raise ValueError(
@@ -64,7 +91,11 @@ def build_model(model: str, *, api_key: str | None = None, temperature: float = 
         return OpenAIModel(
             client_args={"api_key": key},
             model_id=model_id,
-            params={"temperature": temperature},
+            params=_build_openai_params(
+                model_id,
+                temperature=temperature,
+                reasoning_effort=reasoning_effort,
+            ),
         )
 
     return BedrockModel(model_id=model_id, temperature=temperature)
