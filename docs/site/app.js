@@ -543,15 +543,82 @@
     });
   });
 
+  // Click-to-inspect SVG nodes (architecture.html — pure attribute/class toggling)
+  var inspectSelectors = {};
+  var inspectGroups = Array.prototype.slice.call(
+    document.querySelectorAll("[data-inspect-group]")
+  );
+  inspectGroups.forEach(function (group) {
+    var groupName = group.getAttribute("data-inspect-group") || "";
+    var isToggleable = groupName === "funnel";
+    var nodes = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-node]"));
+    var panels = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-panel]"));
+    if (!nodes.length || !panels.length) return;
+
+    var closeBtn = group.querySelector("[data-fn-close]");
+    var activeId = "";
+    nodes.forEach(function (n) {
+      if (n.classList.contains("is-selected")) {
+        activeId = n.getAttribute("data-inspect-node") || "";
+      }
+    });
+
+    function selectNode(targetId) {
+      var nextId = isToggleable && targetId && targetId === activeId ? "" : (targetId || "");
+      activeId = nextId;
+      nodes.forEach(function (node) {
+        var active = Boolean(nextId) && node.getAttribute("data-inspect-node") === nextId;
+        node.classList.toggle("is-selected", active);
+        node.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      panels.forEach(function (panel) {
+        var active = Boolean(nextId) && panel.getAttribute("data-inspect-panel") === nextId;
+        panel.hidden = !active;
+      });
+      if (closeBtn) closeBtn.hidden = !nextId;
+      group.dispatchEvent(new CustomEvent("inspectchange", { detail: { id: nextId } }));
+    }
+
+    if (groupName) {
+      inspectSelectors[groupName] = { selectNode: selectNode, getActive: function () { return activeId; } };
+    }
+
+    nodes.forEach(function (node) {
+      var id = node.getAttribute("data-inspect-node");
+      if (!id) return;
+      node.addEventListener("click", function () {
+        selectNode(id);
+      });
+      if (node.tagName.toLowerCase() !== "button") {
+        node.addEventListener("keydown", function (ev) {
+          if (ev.repeat) return;
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            selectNode(id);
+          }
+        });
+      }
+    });
+
+    if (closeBtn) {
+      closeBtn.addEventListener("click", function () {
+        selectNode("");
+      });
+    }
+  });
+
   // Internals pipeline mode filter (architecture.html)
+  var intPipelineEl = document.querySelector("[data-int-pipeline]");
   var intModeBtns = Array.prototype.slice.call(document.querySelectorAll("[data-int-mode]"));
   var intStageCards = Array.prototype.slice.call(
     document.querySelectorAll("[data-int-pipeline] [data-int-modes]")
   );
   if (intModeBtns.length && intStageCards.length) {
+    if (intPipelineEl) intPipelineEl.setAttribute("data-active-mode", "all");
     intModeBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         var selected = btn.dataset.intMode || "all";
+        if (intPipelineEl) intPipelineEl.setAttribute("data-active-mode", selected);
         intModeBtns.forEach(function (b) {
           var active = b === btn;
           b.classList.toggle("active", active);
@@ -561,45 +628,337 @@
           var modes = (card.dataset.intModes || "").split(",");
           var match = selected === "all" || modes.indexOf(selected) !== -1;
           card.classList.toggle("is-dimmed", !match);
-          card.classList.toggle("is-highlighted", selected !== "all" && match);
         });
+
+        // If the currently inspected swimlane node got dimmed, switch to first active node
+        var swimCtrl = inspectSelectors.swimlane;
+        if (swimCtrl && intPipelineEl) {
+          var curId = swimCtrl.getActive();
+          var curNode = curId ? intPipelineEl.querySelector('[data-inspect-node="' + curId + '"]') : null;
+          if (curNode && curNode.classList.contains("is-dimmed")) {
+            var firstVisible = intPipelineEl.querySelector("[data-inspect-node]:not(.is-dimmed)");
+            if (firstVisible) {
+              swimCtrl.selectNode(firstVisible.getAttribute("data-inspect-node"));
+            }
+          }
+        }
       });
     });
   }
 
-  // Click-to-inspect SVG nodes (architecture.html — pure attribute/class toggling)
-  var inspectGroups = Array.prototype.slice.call(
-    document.querySelectorAll("[data-inspect-group]")
-  );
-  inspectGroups.forEach(function (group) {
-    var nodes = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-node]"));
-    var panels = Array.prototype.slice.call(group.querySelectorAll("[data-inspect-panel]"));
-    if (!nodes.length || !panels.length) return;
+  // Scrollspy for Architecture Blueprint jumpbar (deterministic scroll position)
+  var jumpbar = document.querySelector(".int-jumpbar");
+  var jumpLinks = Array.prototype.slice.call(document.querySelectorAll(".int-jumpbar a[href^='#']"));
+  if (jumpLinks.length) {
+    var jumpById = {};
+    var jumpSections = [];
+    jumpLinks.forEach(function (link) {
+      var id = link.getAttribute("href").slice(1);
+      var sec = document.getElementById(id);
+      if (sec) {
+        jumpById[id] = link;
+        jumpSections.push(sec);
+      }
+    });
 
-    function selectNode(targetId) {
-      nodes.forEach(function (node) {
-        var active = node.getAttribute("data-inspect-node") === targetId;
-        node.classList.toggle("is-selected", active);
-        node.setAttribute("aria-pressed", active ? "true" : "false");
-      });
-      panels.forEach(function (panel) {
-        var active = panel.getAttribute("data-inspect-panel") === targetId;
-        panel.hidden = !active;
+    var currentJumpId = "";
+    var jumpTicking = false;
+    var jumpLockUntil = 0;
+
+    function setActiveJump(id, scrollTabIntoView) {
+      if (!id || id === currentJumpId) return;
+      currentJumpId = id;
+      jumpLinks.forEach(function (link) {
+        var isActive = link === jumpById[id];
+        link.classList.toggle("active", isActive);
+        if (isActive) {
+          link.setAttribute("aria-current", "location");
+          if (scrollTabIntoView && jumpbar && jumpbar.scrollWidth > jumpbar.clientWidth) {
+            link.scrollIntoView({
+              inline: "nearest",
+              block: "nearest",
+              behavior: prefersReducedMotion ? "auto" : "smooth"
+            });
+          }
+        } else {
+          link.removeAttribute("aria-current");
+        }
       });
     }
 
-    nodes.forEach(function (node) {
-      var id = node.getAttribute("data-inspect-node");
-      if (!id) return;
-      node.addEventListener("click", function () {
-        selectNode(id);
-      });
-      node.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          selectNode(id);
+    function updateActiveJump() {
+      jumpTicking = false;
+      if (!jumpSections.length || Date.now() < jumpLockUntil) return;
+      var navH = navEl ? navEl.offsetHeight : 63;
+      var jumpH = jumpbar ? jumpbar.offsetHeight : 44;
+      var activationLine = navH + jumpH + 40;
+
+      // Bottom of page: highlight last section even if shorter than viewport
+      var nearBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 12;
+      if (nearBottom) {
+        setActiveJump(jumpSections[jumpSections.length - 1].id, true);
+        return;
+      }
+
+      var activeId = jumpSections[0].id;
+      for (var i = 0; i < jumpSections.length; i++) {
+        if (jumpSections[i].getBoundingClientRect().top <= activationLine) {
+          activeId = jumpSections[i].id;
+        } else {
+          break;
         }
+      }
+      setActiveJump(activeId, true);
+    }
+
+    function scheduleJumpUpdate() {
+      if (!jumpTicking) {
+        jumpTicking = true;
+        window.requestAnimationFrame(updateActiveJump);
+      }
+    }
+
+    window.addEventListener("scroll", scheduleJumpUpdate, { passive: true });
+    window.addEventListener("resize", scheduleJumpUpdate, { passive: true });
+    jumpLinks.forEach(function (link) {
+      link.addEventListener("click", function () {
+        jumpLockUntil = Date.now() + 550;
+        setActiveJump(link.getAttribute("href").slice(1), false);
       });
     });
-  });
+
+    updateActiveJump();
+  }
+
+  // Continuous feathered-gradient spotlight gliding smoothly across Section 05 wave (rAF SVG x)
+  var fnSvg = document.querySelector("#active-verification .fn-svg");
+  var fnGroup = document.querySelector("[data-inspect-group='funnel']");
+  if (fnSvg && fnGroup) {
+    var fnStageCenterX = {
+      "fn-dedupe": 106,
+      "fn-guard": 289,
+      "fn-sqlmap": 475,
+      "fn-dalfox": 475,
+      "fn-safehttp": 475,
+      "fn-verifier": 654
+    };
+    var svgNS = "http://www.w3.org/2000/svg";
+    var pillWidth = 280;
+
+    var defs = fnSvg.querySelector("defs");
+    if (!defs) {
+      defs = document.createElementNS(svgNS, "defs");
+      fnSvg.insertBefore(defs, fnSvg.firstChild);
+    }
+
+    var grad = document.createElementNS(svgNS, "linearGradient");
+    grad.setAttribute("id", "fn-spot-grad");
+    grad.setAttribute("x1", "0%");
+    grad.setAttribute("y1", "0%");
+    grad.setAttribute("x2", "100%");
+    grad.setAttribute("y2", "0%");
+    [
+      { offset: "0%", opacity: "0" },
+      { offset: "24%", opacity: "1" },
+      { offset: "76%", opacity: "1" },
+      { offset: "100%", opacity: "0" }
+    ].forEach(function (s) {
+      var stop = document.createElementNS(svgNS, "stop");
+      stop.setAttribute("offset", s.offset);
+      stop.setAttribute("stop-color", "#fff");
+      stop.setAttribute("stop-opacity", s.opacity);
+      grad.appendChild(stop);
+    });
+    defs.appendChild(grad);
+
+    var mask = document.createElementNS(svgNS, "mask");
+    mask.setAttribute("id", "fn-spot-mask");
+    mask.setAttribute("maskUnits", "userSpaceOnUse");
+    mask.setAttribute("x", "0");
+    mask.setAttribute("y", "0");
+    mask.setAttribute("width", "760");
+    mask.setAttribute("height", "218");
+
+    var pill = document.createElementNS(svgNS, "rect");
+    pill.setAttribute("x", "0");
+    pill.setAttribute("y", "0");
+    pill.setAttribute("width", String(pillWidth));
+    pill.setAttribute("height", "218");
+    pill.setAttribute("fill", "url(#fn-spot-grad)");
+    mask.appendChild(pill);
+    defs.appendChild(mask);
+
+    var overlay = document.createElementNS(svgNS, "g");
+    overlay.setAttribute("class", "fn-flow-overlay");
+    overlay.setAttribute("mask", "url(#fn-spot-mask)");
+    overlay.setAttribute("aria-hidden", "true");
+
+    fnSvg.querySelectorAll(".fn-wave").forEach(function (orig) {
+      var clone = orig.cloneNode(false);
+      clone.setAttribute("class", orig.classList.contains("fn-arrow") ? "fn-flow fn-flow-arrow" : "fn-flow");
+      overlay.appendChild(clone);
+    });
+
+    var firstNoise = fnSvg.querySelector(".fn-noise");
+    if (firstNoise) {
+      fnSvg.insertBefore(overlay, firstNoise);
+    } else {
+      fnSvg.appendChild(overlay);
+    }
+
+    var spotX = 0;
+    var spotHasShown = false;
+    var spotRaf = 0;
+
+    function easeOutQuart(t) {
+      return 1 - Math.pow(1 - t, 4);
+    }
+
+    function moveSpotlight(centerX) {
+      var targetX = centerX - pillWidth / 2;
+      if (spotRaf) {
+        window.cancelAnimationFrame(spotRaf);
+        spotRaf = 0;
+      }
+      if (!spotHasShown || prefersReducedMotion) {
+        spotX = targetX;
+        pill.setAttribute("x", spotX.toFixed(2));
+        overlay.classList.add("is-visible");
+        spotHasShown = true;
+        return;
+      }
+
+      var fromX = spotX;
+      var delta = targetX - fromX;
+      if (Math.abs(delta) < 0.5) {
+        overlay.classList.add("is-visible");
+        return;
+      }
+      var startTs = 0;
+      var duration = 560;
+      overlay.classList.add("is-visible");
+
+      function tickSpot(ts) {
+        if (!startTs) startTs = ts;
+        var p = Math.min(1, (ts - startTs) / duration);
+        spotX = fromX + delta * easeOutQuart(p);
+        pill.setAttribute("x", spotX.toFixed(2));
+        if (p < 1) {
+          spotRaf = window.requestAnimationFrame(tickSpot);
+        } else {
+          spotRaf = 0;
+        }
+      }
+      spotRaf = window.requestAnimationFrame(tickSpot);
+    }
+
+    fnGroup.addEventListener("inspectchange", function (ev) {
+      var id = ev.detail && ev.detail.id;
+      if (!id) {
+        if (spotRaf) {
+          window.cancelAnimationFrame(spotRaf);
+          spotRaf = 0;
+        }
+        overlay.classList.remove("is-visible");
+        spotHasShown = false;
+        return;
+      }
+      var cx = fnStageCenterX[id];
+      if (cx != null) moveSpotlight(cx);
+    });
+  }
+
+  // Independent magnetic tilt & repel interaction for Section 07 (batched reads, cached resting centers)
+  var ecoStage = document.querySelector("[data-eco-stage]");
+  var ecoNodes = ecoStage ? Array.prototype.slice.call(ecoStage.querySelectorAll("[data-eco-node]")) : [];
+  if (ecoStage && ecoNodes.length && !prefersReducedMotion) {
+    var ecoRaf = 0;
+    var ecoPtrX = 0;
+    var ecoPtrY = 0;
+    var ecoActive = false;
+    var ecoRestCenters = [];
+
+    function measureEcoCenters() {
+      ecoRestCenters = ecoNodes.map(function (node) {
+        return {
+          el: node,
+          x: node.offsetLeft + node.offsetWidth / 2,
+          y: node.offsetTop + node.offsetHeight / 2,
+          depth: parseFloat(node.style.getPropertyValue("--depth")) || 1
+        };
+      });
+    }
+
+    function resetEcoNodes() {
+      ecoNodes.forEach(function (node) {
+        node.style.setProperty("--tx", "0px");
+        node.style.setProperty("--ty", "0px");
+        node.style.setProperty("--rx", "0deg");
+        node.style.setProperty("--ry", "0deg");
+      });
+    }
+
+    function updateEcoNodes() {
+      ecoRaf = 0;
+      if (window.innerWidth <= 1060 || !ecoActive) {
+        resetEcoNodes();
+        return;
+      }
+      if (!ecoRestCenters.length) measureEcoCenters();
+
+      // Single DOM layout read per frame — zero layout thrashing or jitter feedback
+      var stageRect = ecoStage.getBoundingClientRect();
+      var localPtrX = ecoPtrX - stageRect.left;
+      var localPtrY = ecoPtrY - stageRect.top;
+      var radius = 210;
+
+      for (var i = 0; i < ecoRestCenters.length; i++) {
+        var item = ecoRestCenters[i];
+        var dx = item.x - localPtrX;
+        var dy = item.y - localPtrY;
+        var dist = Math.hypot(dx, dy);
+
+        if (dist < radius && dist > 1) {
+          var force = 1 - dist / radius;
+          var push = force * 16 * item.depth;
+          var tx = (dx / dist) * push;
+          var ty = (dy / dist) * push;
+          var ry = -(dx / radius) * 14 * force;
+          var rx = (dy / radius) * 14 * force;
+          item.el.style.setProperty("--tx", tx.toFixed(1) + "px");
+          item.el.style.setProperty("--ty", ty.toFixed(1) + "px");
+          item.el.style.setProperty("--rx", rx.toFixed(1) + "deg");
+          item.el.style.setProperty("--ry", ry.toFixed(1) + "deg");
+        } else {
+          item.el.style.setProperty("--tx", "0px");
+          item.el.style.setProperty("--ty", "0px");
+          item.el.style.setProperty("--rx", "0deg");
+          item.el.style.setProperty("--ry", "0deg");
+        }
+      }
+    }
+
+    measureEcoCenters();
+    window.addEventListener("resize", function () {
+      if (window.innerWidth <= 1060) {
+        ecoActive = false;
+        resetEcoNodes();
+      } else {
+        measureEcoCenters();
+      }
+    }, { passive: true });
+
+    ecoStage.addEventListener("pointermove", function (ev) {
+      if (ev.pointerType === "touch") return;
+      ecoPtrX = ev.clientX;
+      ecoPtrY = ev.clientY;
+      ecoActive = true;
+      if (!ecoRaf) ecoRaf = window.requestAnimationFrame(updateEcoNodes);
+    });
+
+    ecoStage.addEventListener("pointerleave", function () {
+      ecoActive = false;
+      if (!ecoRaf) ecoRaf = window.requestAnimationFrame(updateEcoNodes);
+    });
+  }
 })();
