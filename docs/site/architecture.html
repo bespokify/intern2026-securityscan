@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Architecture &amp; Open-Source Internals — WebSecuritySDK</title>
-  <meta name="description" content="Transparent technical breakdown of WebSecuritySDK's open-source components, deterministic vs LLM stages, CVE engine, active validators, guardrails, and known scope boundaries.">
+  <meta name="description" content="Interactive visual blueprint of WebSecuritySDK v0.4.0 for open-source contributors: swimlane pipeline, 4-hop AST taint trace, Auto-CSRF &amp; Zero-FP verification funnel, and extension points.">
   <link rel="icon" type="image/svg+xml" href="logo.svg?v=2">
-  <link rel="stylesheet" href="styles.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=28">
 </head>
 <body>
   <header class="nav">
@@ -15,15 +15,15 @@
         <span class="brand-dot" aria-hidden="true"><svg viewBox="0 0 33 33" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M32.8212 25.5009C32.8212 29.6418 29.4773 33 25.3512 33H18.7939C18.2993 33 17.9043 32.6029 17.9043 32.1055V18.8924C17.9043 18.4028 18.2993 18.0018 18.7939 18.0018H25.3551C27.4181 18.0018 29.2856 18.8423 30.6354 20.1995C31.9852 21.5566 32.8212 23.4304 32.8212 25.5009Z" fill="#FAA71A"/><path d="M0.889644 33H13.3907C14.0694 33 14.4989 32.2674 14.1691 31.6698L1.66808 9.15317C1.22326 8.34735 0 8.66737 0 9.58885V32.1094C0 32.599 0.398806 33 0.889644 33Z" fill="#213E7A"/><path d="M14.0276 0H1.52653C0.847792 0 0.418309 0.732562 0.748091 1.33018L13.2491 23.8507C13.6978 24.6565 14.9172 24.3365 14.9172 23.415V0.894497C14.921 0.400981 14.5222 0 14.0276 0Z" fill="#D91F26"/><path d="M27.6482 2.19769C26.3022 0.840519 24.4347 0 22.3717 0C22.3717 0 18.8093 0 18.7901 0C18.2993 0 17.9043 0.397126 17.9043 0.890641C17.9043 0.909919 17.9043 14.0883 17.9043 14.1076C17.9043 14.6011 18.2993 14.9982 18.7901 14.9982C18.8093 14.9982 22.3717 14.9982 22.3717 14.9982C26.4978 14.9982 29.8416 11.6439 29.8416 7.49912C29.8378 5.42867 29.0018 3.55485 27.6482 2.19769Z" fill="#2C2D2D"/></svg></span>
         <span>WebSecuritySDK</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="index.html#modes">Modes</a>
-        <a href="index.html#architecture">Architecture</a>
-        <a href="index.html#benchmarks">Benchmarks</a>
-        <a href="index.html#demo">Live Demo</a>
-        <a class="active" href="architecture.html">Internals</a>
-        <a href="docs.html">Docs</a>
+      <nav class="nav-links" aria-label="Back to overview">
+        <a class="nav-back" href="index.html"><span aria-hidden="true">&larr;</span> Overview</a>
       </nav>
       <div class="nav-actions">
+        <nav class="nav-pages" aria-label="Pages">
+          <a class="active" aria-current="page" href="architecture.html">Internals</a>
+          <a href="docs.html">Docs</a>
+        </nav>
+        <span class="nav-sep" aria-hidden="true"></span>
         <a class="nav-cta" href="index.html#quickstart">Download</a>
         <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch to light mode">
           <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
@@ -38,299 +38,843 @@
     </div>
   </header>
 
-  <main class="container docs-layout">
-    <aside class="docs-side" aria-label="Architecture navigation">
-      <div class="docs-side-title">Internals</div>
-      <a href="#pipeline">End-to-End Pipeline</a>
-      <a href="#static-engine">Static &amp; CVE Engine</a>
-      <a href="#dynamic-recon">Recon, Auth &amp; Nuclei</a>
-      <a href="#active-verification">LLM vs Deterministic &amp; M3</a>
-      <a href="#guardrails">Guardrails &amp; Reports</a>
-      <a href="#open-source-stack">Open-Source Stack &amp; Limits</a>
-    </aside>
-
-    <article class="docs-main">
-      <header class="docs-hero">
-        <div class="section-kicker">Open-Source Architecture</div>
-        <h1>How WebSecuritySDK Works Inside</h1>
-        <p class="section-lead">Every stage is inspectable, modular, and built on open-source security tools. This page explains what runs deterministically ($0.00), where an LLM actually participates, how live verification prevents false positives, and where current boundaries lie.</p>
+  <main class="int-shell">
+    <div class="int-hero-wrap">
+      <header class="int-hero">
+        <div class="int-kicker">
+          <span class="int-kicker-dot" aria-hidden="true"></span>
+          <span>Open-Source Internals</span>
+          <span class="int-version">v0.4.0</span>
+        </div>
+        <h1>Architecture Blueprint</h1>
+        <p class="section-lead">Interactive contributor map of WebSecuritySDK. Click any node in the diagrams to inspect its exact module path, core classes, and trust boundary.</p>
       </header>
 
-      <section class="docs-sec" id="pipeline">
-        <h2>1. End-to-End Pipeline (<code>audit</code> vs <code>scan</code> vs <code>full</code>)</h2>
-        <p>WebSecuritySDK separates fast deterministic posture checks from active proof-of-exploit verification so teams can run cheap gates on every commit and deeper verification on release branches.</p>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Stage</th>
-                <th>Used By</th>
-                <th>LLM?</th>
-                <th>Core Responsibility</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>Posture &amp; Supply Chain</b></td>
-                <td><code>audit</code>, <code>full</code></td>
-                <td><b>No ($0.00)</b></td>
-                <td>Secrets, auth-guard anomalies, static/dynamic misconfigurations, Dependency CVE matching, optional Canary &amp; allowlisted Nuclei checks.</td>
-              </tr>
-              <tr>
-                <td><b>M1 Recon &amp; Auth</b></td>
-                <td><code>scan</code>, <code>full</code>, <code>audit --with-canary</code></td>
-                <td><b>No ($0.00)</b></td>
-                <td>Discovers live endpoints (OpenAPI, HTML spider, source route extraction) and bootstraps authenticated sessions inside authorized scope.</td>
-              </tr>
-              <tr>
-                <td><b>M2 Analysis &amp; Dedupe</b></td>
-                <td><code>scan</code>, <code>full</code></td>
-                <td><b>No ($0.00)</b></td>
-                <td>Runs Opengrep + intraprocedural AST taint slicing, binds routes to sinks, and deduplicates hypotheses before M3 execution.</td>
-              </tr>
-              <tr>
-                <td><b>M3 Tactic Planning</b></td>
-                <td><code>scan</code>, <code>full</code></td>
-                <td><b>Optional</b></td>
-                <td>Derives bounded LOW-risk validation plans &amp; sink hints (<code>openai:gpt-4o</code>, <code>gpt-4o-mini</code>, or <code>--deterministic</code> for $0.00).</td>
-              </tr>
-              <tr>
-                <td><b>M3 Active Validators</b></td>
-                <td><code>scan</code>, <code>full</code></td>
-                <td><b>No ($0.00)</b></td>
-                <td>Executes gated validators (<code>sqlmap</code>, <code>dalfox</code>, <code>Playwright</code>, <code>SAFE_HTTP_VERIFY</code>) and checks deterministic proof verifiers.</td>
-              </tr>
-              <tr>
-                <td><b>Redaction &amp; Reports</b></td>
-                <td>All modes</td>
-                <td><b>No ($0.00)</b></td>
-                <td>Redacts secrets, filters baselines, evaluates CI gate policy, and emits offline HTML, PDF, SARIF 2.1.0, and JSON.</td>
-              </tr>
-            </tbody>
-          </table>
+      <div class="int-stats" aria-label="Core invariants">
+        <div class="int-stat">
+          <span class="int-stat-tag">01 &middot; Verification</span>
+          <span class="int-stat-val">0 LLM Verdicts</span>
+          <span class="int-stat-lbl">LLM plans only; code verifies proofs</span>
         </div>
-      </section>
-
-      <section class="docs-sec" id="static-engine">
-        <h2>2. Static Analysis &amp; Dependency CVE Engine</h2>
-        <p>All static analyzers read the mounted repository locally (read-only <code>:ro</code>) with symlink/junction containment checks and strict file-size caps.</p>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Component</th>
-                <th>Module Path</th>
-                <th>Mechanism</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>Opengrep + AST Taint</b></td>
-                <td><code>analysis/opengrep_adapter/</code><br><code>analysis/ast_taint/</code></td>
-                <td>Runs curated OWASP A05 rulepacks via <b>Opengrep</b>, then performs intraprocedural backward def-use <b>AST</b> slicing inside request handlers to verify source-to-sink dataflow and recover HTTP parameter names/locations.</td>
-              </tr>
-              <tr>
-                <td><b>Hardcoded Secrets</b></td>
-                <td><code>analysis/secrets/</code></td>
-                <td>Combines regex patterns and Shannon entropy thresholds with hard masking; downgrades test/example paths to <code>INFO</code> while blocking real secrets.</td>
-              </tr>
-              <tr>
-                <td><b>Auth-Guard Surface</b></td>
-                <td><code>analysis/auth_guard/</code></td>
-                <td>Computes middleware coverage ratios across sibling routes sharing a prefix and flags unprotected routes in predominantly authenticated groups.</td>
-              </tr>
-              <tr>
-                <td><b>Static Misconfig</b></td>
-                <td><code>analysis/misconfig/</code></td>
-                <td>Detects insecure production defaults (debug flags, hardcoded JWT secrets, weak cookie attributes, permissive CORS) directly in source/config files.</td>
-              </tr>
-              <tr>
-                <td><b>Dependency CVE Audit</b></td>
-                <td><code>analysis/cve/</code></td>
-                <td>Parses npm &amp; Python manifests fail-closed (<code>package-lock.json</code>, <code>yarn.lock</code>, <code>package.json</code>, <code>poetry.lock</code>, <code>Pipfile.lock</code>, <code>requirements.txt</code>, <code>pyproject.toml</code>). Uses offline <code>CachedOSVCVEProvider</code> ($0.00 default) or opt-in <code>LiveOSVCVEProvider</code> (<code>--live-osv</code>, auto-falling back to cache on network failure), filters advisories via <code>InjectionScopePolicy</code>, and matches exact versions or full-subset bounded semver intervals (<code>^</code>, <code>~</code>) with zero wildcard false positives.</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="int-stat">
+          <span class="int-stat-tag">02 &middot; Static Engine</span>
+          <span class="int-stat-val">4-Hop AST Taint</span>
+          <span class="int-stat-lbl">Cross-file Python &amp; JS/TS tracing</span>
         </div>
-        <p class="docs-note">Dependency CVEs map to <b>OWASP A03:2025 Software Supply Chain Failures</b> (layer <code>CVE_DEPENDENCY</code>). By default, only <code>CRITICAL</code> (CVSS &ge; 9.0) exact-pinned CVEs trigger CI <code>BLOCK</code>; <code>HIGH</code>/<code>MEDIUM</code>/<code>LOW</code> and interval matches report cleanly as <code>WARN</code> and support <code>--baseline</code> &amp; <code>.websecignore</code>.</p>
-      </section>
-
-      <section class="docs-sec" id="dynamic-recon">
-        <h2>3. Recon, Auto-Login &amp; Opt-In Nuclei Validation</h2>
-        <p>Before active verification runs, WebSecuritySDK maps the live attack surface and establishes authenticated context without leaking credentials into logs or reports.</p>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Component</th>
-                <th>Module Path</th>
-                <th>Mechanism</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>Multi-Source Recon</b></td>
-                <td><code>recon/</code>, <code>pipeline.py</code></td>
-                <td>Combines OpenAPI/Swagger specs, HTML form/link spidering, optional browser navigation, and static route definitions into a unified <code>TargetModel</code>.</td>
-              </tr>
-              <tr>
-                <td><b>Auth Bootstrap</b></td>
-                <td><code>recon/auth_bootstrap.py</code></td>
-                <td>Supports <code>json_api</code> (auto-extracting JWT/bearer tokens and cookies), <code>html_form</code> (fetching CSRF tokens and verifying a new non-CSRF session cookie), <code>auto</code> fallback, and multi-step <code>auth.yaml</code>.</td>
-              </tr>
-              <tr>
-                <td><b>Dynamic Posture Probes</b></td>
-                <td><code>checks/misconfig_audit.py</code></td>
-                <td>Non-destructive checks for exposed <code>/.env</code>, <code>/.git/</code>, API docs, stacktraces, insecure session cookies, and CORS credential reflection.</td>
-              </tr>
-              <tr>
-                <td><b>Bounded Canary Triage</b></td>
-                <td><code>triage/</code></td>
-                <td>Optional <code>audit --with-canary</code> probe budget that flags likely A05 reflection/evaluation signals for black-box targets without running full exploit tools.</td>
-              </tr>
-              <tr>
-                <td><b>Allowlisted Nuclei Checks</b></td>
-                <td><code>validation/nuclei_adapter.py</code><br><code>checks/nuclei_audit.py</code></td>
-                <td>Opt-in via <code>--with-nuclei</code> on <code>audit</code> and <code>full</code>. Uses <code>NucleiCveAdapter</code> to run only SHA-256-pinned, GET-only templates from <code>config/nuclei_templates/allowlist.json</code> matching discovered CVEs or safe exposure tags, emitting live-verified proofs alongside static CVEs under <code>CVE_NUCLEI_CONFIRMED</code>.</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="int-stat">
+          <span class="int-stat-tag">03 &middot; Cost Model</span>
+          <span class="int-stat-val">$0.00 Core</span>
+          <span class="int-stat-lbl">Audit, CVE &amp; <span class="int-mono">--deterministic</span></span>
         </div>
-      </section>
-
-      <section class="docs-sec" id="active-verification">
-        <h2>4. LLM Planning vs Deterministic Mode &amp; Active Validators (M3)</h2>
-        <p>A core open-source design principle of WebSecuritySDK is <strong>strict separation between planning and verdict</strong>: the LLM never decides whether a vulnerability is confirmed.</p>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Mechanism</th>
-                <th>How It Works</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>M2 Deduplication</b></td>
-                <td>Collapses duplicate hypotheses sharing <code>(category, method, normalized_path, parameter, location)</code> before planning so LLM calls and active traffic are never wasted on repeats.</td>
-              </tr>
-              <tr>
-                <td><b>LLM Tactic Planner</b></td>
-                <td>Generates bounded <code>LOW</code>-risk validation plans and sink-specific hints (e.g., parameter formatting or quoting context). Real token counts and USD cost are metered per run via <code>_MeteredPlanner</code> and exported under <code>llm_usage</code>.</td>
-              </tr>
-              <tr>
-                <td><b><code>--deterministic</code> ($0.00)</b></td>
-                <td>Bypasses LLM calls entirely and executes deterministic M1&ndash;M3 templates — ideal for offline CI, air-gapped environments, and zero-cost local iteration.</td>
-              </tr>
-              <tr>
-                <td><b>7 Active Validators</b></td>
-                <td>
-                  <code>sqlmap</code> (SQLi), <code>dalfox</code> + headless <code>Playwright</code> (Reflected/DOM XSS), and <code>SAFE_HTTP_VERIFY</code> (Code Injection, SSTI, CRLF, NoSQL, OS Command Injection) with automatic baseline stability and login-redirect (<code>E_AUTH_EXPIRED</code>) detection.
-                </td>
-              </tr>
-              <tr>
-                <td><b>Zero-FP Proof Gate</b></td>
-                <td>Every validator output passes a deterministic proof verifier. Only findings with verified live evidence become <code>CONFIRMED</code>; blocked, unstable, or unreproducible hypotheses move to <code>not_validated</code> for manual review.</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="int-stat">
+          <span class="int-stat-tag">04 &middot; Safety</span>
+          <span class="int-stat-val">Fail-Closed</span>
+          <span class="int-stat-lbl"><span class="int-mono">ScopeGuard</span> &amp; secret redaction</span>
         </div>
-      </section>
+      </div>
+    </div>
 
-      <section class="docs-sec" id="guardrails">
-        <h2>5. Guardrails, Redaction &amp; Self-Contained Reports</h2>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Control</th>
-                <th>Guarantee</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b><code>ScopeGuard</code></b></td>
-                <td>Every active HTTP request, auth bootstrap call, and validator invocation is checked against scheme-validated <code>--scope</code> allowlists before execution; out-of-scope URLs fail closed.</td>
-              </tr>
-              <tr>
-                <td><b>Centralized Redaction</b></td>
-                <td>Scrubs bearer tokens, cookies, API keys, PEM blocks, and sensitive URL query parameters across CLI stdout, JSON, SARIF 2.1.0, HTML, and PDF exports.</td>
-              </tr>
-              <tr>
-                <td><b>Offline HTML &amp; PDF</b></td>
-                <td>HTML reports embed zero external CDNs and enforce strict <code>script-src 'sha256-...'</code> CSP with zero DOM-XSS sinks. PDF export runs headless Chromium with <code>java_script_enabled=False</code>.</td>
-              </tr>
-              <tr>
-                <td><b>Atomic Exports &amp; Baselines</b></td>
-                <td>All artifacts write atomically via symlink-safe helpers. Known findings can be filtered cleanly with <code>--baseline</code> (tier-aware anti-downgrade) and <code>.websecignore</code>.</td>
-              </tr>
-            </tbody>
-          </table>
+    <nav class="int-jumpbar" aria-label="Internals sections">
+      <a class="active" aria-current="location" href="#pipeline"><span class="int-jump-num">01</span><span class="int-jump-lbl">Swimlane</span></a>
+      <a href="#static-engine"><span class="int-jump-num">02</span><span class="int-jump-lbl">Taint Trace</span></a>
+      <a href="#supply-chain"><span class="int-jump-num">03</span><span class="int-jump-lbl">Supply Chain</span></a>
+      <a href="#dynamic-recon"><span class="int-jump-num">04</span><span class="int-jump-lbl">Auth &amp; CSRF</span></a>
+      <a href="#active-verification"><span class="int-jump-num">05</span><span class="int-jump-lbl">Zero-FP Funnel</span></a>
+      <a href="#guardrails"><span class="int-jump-num">06</span><span class="int-jump-lbl">Plug-in &amp; Guardrails</span></a>
+      <a href="#open-source-stack"><span class="int-jump-num">07</span><span class="int-jump-lbl">Stack &amp; Limits</span></a>
+    </nav>
+
+    <!-- 01. Interactive 2D Two-Lane Swimlane SVG -->
+    <section class="int-sec" id="pipeline">
+      <div class="int-sec-head">
+        <div>
+          <div class="int-sec-kicker">Trust Boundary &amp; Execution Flow</div>
+          <h2>Deterministic Core vs Optional LLM Swimlane</h2>
         </div>
-      </section>
+        <div class="int-mode-pills" role="group" aria-label="Filter pipeline by CLI mode">
+          <button type="button" class="int-mode-btn active" data-int-mode="all" aria-pressed="true">all</button>
+          <button type="button" class="int-mode-btn" data-int-mode="audit" aria-pressed="false">audit</button>
+          <button type="button" class="int-mode-btn" data-int-mode="scan" aria-pressed="false">scan</button>
+          <button type="button" class="int-mode-btn" data-int-mode="full" aria-pressed="false">full</button>
+        </div>
+      </div>
 
-      <section class="docs-sec" id="open-source-stack">
-        <h2>6. Open-Source Components &amp; Known Boundaries</h2>
-        <p>WebSecuritySDK builds directly on battle-tested open-source projects inside one reproducible Docker image.</p>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Open-Source Project</th>
-                <th>Role in WebSecuritySDK</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td><b>Opengrep</b></td><td>Static AST/pattern rule engine for OWASP A05 source-to-sink discovery.</td></tr>
-              <tr><td><b>OSV.dev Schema &amp; API</b></td><td>Offline A05 advisory snapshot (<code>CachedOSVCVEProvider</code>) and optional live query (<code>LiveOSVCVEProvider</code>).</td></tr>
-              <tr><td><b>sqlmap</b></td><td>Bounded active SQL Injection verification inside authorized scope.</td></tr>
-              <tr><td><b>dalfox</b></td><td>Reflected XSS parameter verification paired with deterministic proof parsing.</td></tr>
-              <tr><td><b>nuclei</b></td><td>SHA-256-pinned GET-only CVE &amp; exposure checks via <code>NucleiCveAdapter</code> (<code>--with-nuclei</code>).</td></tr>
-              <tr><td><b>Playwright (Chromium)</b></td><td>Headless DOM/browser verification and JS-disabled PDF report rendering.</td></tr>
-              <tr><td><b>Pydantic v2 &amp; httpx</b></td><td>Strict fail-closed data contracts and async HTTP client with custom transport isolation.</td></tr>
-            </tbody>
-          </table>
+      <div class="sw-layout" data-inspect-group="swimlane">
+        <div class="sw-scroll">
+          <svg class="sw-svg" data-int-pipeline data-active-mode="all" viewBox="0 0 840 330" role="group" aria-label="Borderless 2D two-lane transit-rail swimlane showing optional LLM planner isolated from deterministic verification and verdict gate">
+            <defs>
+              <marker id="sw-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M1,2 L9,5 L1,8 Z" fill="context-stroke"></path>
+              </marker>
+            </defs>
+
+            <!-- Top Zone Label -->
+            <text class="sw-lane-lbl" x="14" y="24">OPTIONAL LLM</text>
+
+            <!-- Horizontal Trust Boundary -->
+            <line class="sw-boundary" x1="14" y1="120" x2="826" y2="120"></line>
+            <text class="sw-lane-lbl sw-lane-lbl-det" x="14" y="146">DETERMINISTIC CORE</text>
+
+            <!-- Vertical LLM branch arrows (mode-aware, clear of all text labels) -->
+            <path class="sw-edge-llm" data-int-modes="scan,full" marker-end="url(#sw-arr)" d="M342,178 L342,92"></path>
+            <path class="sw-edge-llm" data-int-modes="scan,full" marker-end="url(#sw-arr)" d="M478,90 L478,174"></path>
+
+            <!-- Blocked LLM -> Verdict barrier rail -->
+            <path class="sw-edge-blocked" data-int-modes="scan,full" d="M518,60 L750,60 L750,174"></path>
+            <rect class="sw-knockout" x="564" y="50" width="144" height="20"></rect>
+            <text class="sw-blocked-txt" data-int-modes="scan,full" x="636" y="64" text-anchor="middle">&#10005; NO VERDICT ACCESS</text>
+
+            <!-- Base Deterministic Transit Rail -->
+            <line class="sw-rail" x1="70" y1="188" x2="750" y2="188"></line>
+
+            <!-- Base Audit fast-path sharp bracket -->
+            <path class="sw-edge-soft" data-int-modes="audit,full" marker-end="url(#sw-arr)" d="M206,262 L206,298 L750,298 L750,266"></path>
+
+            <!-- Mode-aware water-pipe animated flows (rendered BEHIND nodes & text) -->
+            <path class="sw-pipe sw-pipe-main" pathLength="100" d="M70,188 L750,188"></path>
+            <path class="sw-pipe sw-pipe-fast" pathLength="100" d="M206,262 L206,298 L750,298 L750,266"></path>
+            <path class="sw-pipe sw-pipe-audit" pathLength="100" d="M70,188 L206,188 L206,298 L750,298 L750,188"></path>
+            <path class="sw-pipe sw-pipe-scan" pathLength="100" d="M70,188 L750,188"></path>
+            <path class="sw-pipe sw-pipe-llm" pathLength="100" d="M342,188 L342,92 L478,92 L478,188"></path>
+
+            <rect class="sw-knockout" x="424" y="288" width="108" height="20"></rect>
+            <text class="sw-fast-lbl" data-int-modes="audit,full" x="478" y="302" text-anchor="middle">audit fast-path</text>
+
+            <!-- Optional LLM open typographic node + hollow diamond marker -->
+            <g class="sw-node sw-node-llm" data-inspect-node="sw-llm" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect Optional LLM Tactic Planner">
+              <rect class="sw-hit" x="314" y="24" width="210" height="66"></rect>
+              <polygon class="sw-diamond" points="342,52 350,60 342,68 334,60"></polygon>
+              <text class="sw-title" x="364" y="57">Tactic Planner</text>
+              <text class="sw-sub" x="364" y="76">Optional &middot; stateless</text>
+            </g>
+
+            <!-- 6 Borderless Transit Stations -->
+            <g class="sw-node is-selected" data-inspect-node="sw-inputs" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="true" aria-label="Inspect M1 Repo and Auth">
+              <rect class="sw-hit" x="10" y="166" width="120" height="94"></rect>
+              <circle class="sw-dot-ring" cx="70" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="70" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="70" y="220" text-anchor="middle">M1</text>
+              <text class="sw-title" x="70" y="242" text-anchor="middle">Repo &amp; Auth</text>
+            </g>
+
+            <g class="sw-node" data-inspect-node="sw-posture" data-int-modes="audit,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect Audit Posture and CVE">
+              <rect class="sw-hit" x="146" y="166" width="120" height="94"></rect>
+              <rect class="sw-knockout" x="150" y="206" width="112" height="46"></rect>
+              <circle class="sw-dot-ring" cx="206" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="206" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="206" y="220" text-anchor="middle">AUDIT</text>
+              <text class="sw-title" x="206" y="242" text-anchor="middle">Posture &amp; CVE</text>
+            </g>
+
+            <g class="sw-node" data-inspect-node="sw-m2" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect M2 4-Hop Taint">
+              <rect class="sw-hit" x="282" y="166" width="120" height="94"></rect>
+              <circle class="sw-dot-ring" cx="342" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="342" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="342" y="220" text-anchor="middle">M2</text>
+              <text class="sw-title" x="342" y="242" text-anchor="middle">4-Hop Taint</text>
+            </g>
+
+            <g class="sw-node" data-inspect-node="sw-gates" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect 12 Plan Gates">
+              <rect class="sw-hit" x="418" y="166" width="120" height="94"></rect>
+              <circle class="sw-dot-ring" cx="478" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="478" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="478" y="220" text-anchor="middle">GATES</text>
+              <text class="sw-title" x="478" y="242" text-anchor="middle">12 Plan Gates</text>
+            </g>
+
+            <g class="sw-node" data-inspect-node="sw-m3" data-int-modes="scan,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect M3 7 Validators">
+              <rect class="sw-hit" x="554" y="166" width="120" height="94"></rect>
+              <circle class="sw-dot-ring" cx="614" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="614" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="614" y="220" text-anchor="middle">M3</text>
+              <text class="sw-title" x="614" y="242" text-anchor="middle">7 Validators</text>
+            </g>
+
+            <g class="sw-node" data-inspect-node="sw-proof" data-int-modes="audit,scan,full" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect Verdict Proof and Gate">
+              <rect class="sw-hit" x="690" y="166" width="120" height="94"></rect>
+              <rect class="sw-knockout" x="694" y="206" width="112" height="46"></rect>
+              <circle class="sw-dot-ring" cx="750" cy="188" r="13"></circle>
+              <circle class="sw-dot" cx="750" cy="188" r="6.5"></circle>
+              <text class="sw-tag" x="750" y="220" text-anchor="middle">VERDICT</text>
+              <text class="sw-title" x="750" y="242" text-anchor="middle">Proof &amp; Gate</text>
+            </g>
+          </svg>
         </div>
 
-        <h3>Known Scope Boundaries (Where Contributors Can Help)</h3>
-        <div class="docs-table-wrap">
-          <table class="docs-table">
-            <thead>
-              <tr>
-                <th>Boundary</th>
-                <th>Current Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><b>Cross-request / second-order flows</b></td>
-                <td>AST taint tracks multi-hop flows inside a single handler, but does not yet correlate stored database writes in one request with reads in another (e.g. stored profile templates).</td>
-              </tr>
-              <tr>
-                <td><b>Blind OOB / side-channel sinks</b></td>
-                <td>Validators require observable in-band proof; blind evaluations that return static responses without OOB callbacks remain in <code>not_validated</code>.</td>
-              </tr>
-              <tr>
-                <td><b>Client-only SPA DOM sinks</b></td>
-                <td>Pure front-end routing/DOM sinks without server-side source-to-sink paths are not targeted by the server-focused M2 taint stage.</td>
-              </tr>
-              <tr>
-                <td><b>Allowlisted Nuclei coverage</b></td>
-                <td><code>config/nuclei_templates/allowlist.json</code> intentionally pins a small set of audited GET-only templates; dependency CVEs without a matching template are reported via OSV manifest matching rather than active Nuclei probing.</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="sw-inspector" aria-live="polite">
+          <div class="sw-insp-item" data-inspect-panel="sw-inputs">
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>M1 Multi-Source Recon &amp; Auth Bootstrap</b>
+              <span>Merges OpenAPI, HTML spider, JS bundles &amp; source routes into <span class="int-mono">TargetModel</span>, then bootstraps login + automatic CSRF headers (<span class="int-mono">X-CSRFToken</span>, <span class="int-mono">X-XSRF-TOKEN</span>).</span>
+            </div>
+            <span class="sw-insp-path">pipeline.py &middot; recon/auth_bootstrap.py</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-posture" hidden>
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>Posture, Dependency CVE &amp; Opt-In Nuclei Audit</b>
+              <span>Runs secrets, auth-guard surface, static/dynamic misconfigs, offline <span class="int-mono">CachedOSVCVEProvider</span> / <span class="int-mono">--live-osv</span> (<span class="int-mono">LiveOSVCVEProvider</span>), and allowlisted <span class="int-mono">--with-nuclei</span> (<span class="int-mono">NucleiCveAdapter</span>).</span>
+            </div>
+            <span class="sw-insp-path">predeploy.py &middot; analysis/cve/ &middot; checks/</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-m2" hidden>
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>M2 Opengrep + 4-Hop AST Taint &amp; Deduplication</b>
+              <span>Discovers OWASP A05 sinks with Opengrep, verifies cross-file dataflow via <span class="int-mono">RepoAstCache</span> (up to 4 hops), and collapses duplicate hypotheses before M3.</span>
+            </div>
+            <span class="sw-insp-path">analysis/ast_taint/ &middot; vertical/injection.py</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-llm" hidden>
+            <span class="sw-insp-badge is-llm">OPTIONAL LLM</span>
+            <div class="sw-insp-main">
+              <b>Stateless Category-Scoped Strands Planner</b>
+              <span>Creates a fresh <span class="int-mono">Agent</span> per call (zero prompt bleed across categories), auto-omits <span class="int-mono">temperature</span> for <span class="int-mono">gpt-6.1-terra</span>/<span class="int-mono">gpt-5.x</span>/<span class="int-mono">o-series</span>, and meters real USD cost in <span class="int-mono">llm_usage</span>.</span>
+            </div>
+            <span class="sw-insp-path">engine/models.py &middot; tactic_planning/stage_b/planner.py</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-gates" hidden>
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>12 Admission Gates, Retry Recovery &amp; ScopeGuard</b>
+              <span>Enforces LOW-risk budgets and plan shape; catches <span class="int-mono">ValidationError</span> on empty drafts for structured retry, isolates per-hypothesis errors, and enforces <span class="int-mono">ScopeGuard</span> on every URL.</span>
+            </div>
+            <span class="sw-insp-path">tactic_planning/stage_b/coordinator.py &middot; policy/scope_guard.py</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-m3" hidden>
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>7 Active A05 Validators</b>
+              <span>Runs bounded <span class="int-mono">sqlmap</span>, <span class="int-mono">dalfox</span> + headless <span class="int-mono">Playwright</span>, and <span class="int-mono">SAFE_HTTP_VERIFY</span> (Code, SSTI, CRLF, NoSQL, CMDi) with baseline stability &amp; auth-expiry detection.</span>
+            </div>
+            <span class="sw-insp-path">validation/ &middot; mcp_servers/websec_tools/validation/</span>
+          </div>
+
+          <div class="sw-insp-item" data-inspect-panel="sw-proof" hidden>
+            <span class="sw-insp-badge">$0.00 DET</span>
+            <div class="sw-insp-main">
+              <b>Zero-FP Proof Verifier, Redaction &amp; Reports</b>
+              <span>Promotes only reproducible live proofs to <span class="int-mono">CONFIRMED</span> (others go to <span class="int-mono">not_validated</span>), scrubs secrets/CSRF headers, applies baselines, and emits offline HTML, PDF, SARIF &amp; JSON.</span>
+            </div>
+            <span class="sw-insp-path">validation/verifier.py &middot; policy/redaction.py &middot; results/</span>
+          </div>
         </div>
-        <p class="docs-note">Ready to run it? See the <a href="docs.html">CLI Command Reference</a> or inspect the <a href="index.html#demo">Live Demo Reports</a>.</p>
-      </section>
-    </article>
+      </div>
+    </section>
+
+    <!-- 02. Vertical 4-Hop Cross-File AST Taint Trace -->
+    <section class="int-sec" id="static-engine">
+      <div class="int-sec-head">
+        <div>
+          <div class="int-sec-kicker">Static Analysis</div>
+          <h2>4-Hop Cross-File AST Taint Trace</h2>
+        </div>
+      </div>
+
+      <div class="td-split">
+        <!-- Left: Always-visible descriptions (hover/focus syncs with diagram stage on right) -->
+        <div class="td-list">
+          <div class="td-item" data-td-stage="sources" tabindex="0">
+            <h3>Route-to-Handler Binding &amp; Parameter Recovery</h3>
+            <p>Matches M1/source route handlers to Opengrep sinks and recovers exact HTTP parameter name &amp; location (<span class="int-mono">QUERY</span>, <span class="int-mono">FORM</span>, <span class="int-mono">JSON_BODY</span>, <span class="int-mono">PATH</span>, <span class="int-mono">HEADER</span>).</p>
+            <div class="td-item-path">analysis/correlation/stage_sinks.py</div>
+          </div>
+
+          <div class="td-item" data-td-stage="hops" tabindex="0">
+            <h3>Cross-File Imports, Receivers &amp; Return Helpers</h3>
+            <p>Follows Python &amp; JS/TS imports, 1-step barrel re-exports, constructor-bound receivers, and nested helper return values up to 4 hops deep with cycle &amp; path-escape guards.</p>
+            <div class="td-item-path">analysis/ast_taint/python_tracer.py &middot; js_ts_tracer.py</div>
+          </div>
+
+          <div class="td-item" data-td-stage="gates" tabindex="0">
+            <h3>Per-Run <span class="int-mono">RepoAstCache</span> &amp; Bounded Budget</h3>
+            <p>Parses each source file once per scan, prunes ignored dirs (<span class="int-mono">node_modules</span>, <span class="int-mono">.venv</span>), and tracks <span class="int-mono">hop_count</span> &amp; <span class="int-mono">hop_budget_exhausted</span>.</p>
+            <div class="td-item-path">analysis/ast_taint/call_index.py</div>
+          </div>
+
+          <div class="td-item" data-td-stage="sink" tabindex="0">
+            <h3>Opengrep A05 Rules + Cross-File Code Window</h3>
+            <p>Verifies Opengrep sink integrity and slices the exact sink window across files so downstream M3 planners see true query/template construction context.</p>
+            <div class="td-item-path">analysis/opengrep_adapter/ &middot; analysis/sinks/integrity.py</div>
+          </div>
+        </div>
+
+        <!-- Right: Vertical layered monochrome taint SVG with downward white pulses -->
+        <div class="td-visual">
+          <svg class="td-vsvg" viewBox="0 0 460 520" role="group" aria-label="Vertical 4-hop cross-file AST taint trace from sources at top through 4 slanted hop planes and sanitizer comb gates to a concentric sink target at bottom with dashed dropped paths">
+            <!-- Incoming ambient curves from top -->
+            <path class="td-curve" d="M74,6 C74,30 92,42 92,62"></path>
+            <path class="td-curve" d="M114,6 C114,28 128,42 128,62"></path>
+            <path class="td-curve" d="M164,6 C164,34 164,44 164,62"></path>
+            <path class="td-curve" d="M214,6 C214,32 200,44 200,62"></path>
+            <path class="td-curve" d="M266,6 C266,30 236,44 236,62"></path>
+            <path class="td-curve" d="M312,6 C312,32 272,44 272,62"></path>
+            <path class="td-curve" d="M352,6 C352,32 308,44 308,62"></path>
+
+            <!-- Secondary crossing taint curves (top -> 4 hop planes -> sanitizer ticks) -->
+            <path class="td-curve" d="M92,67 C92,118 158,136 158,188 C158,228 112,248 112,298"></path>
+            <path class="td-curve" d="M128,67 C128,124 218,134 218,186 C218,224 146,252 146,298"></path>
+            <path class="td-curve" d="M164,67 C164,116 118,142 118,196 C118,238 174,254 174,298"></path>
+            <path class="td-curve" d="M236,67 C236,118 286,142 286,192 C286,232 232,256 232,298"></path>
+            <path class="td-curve" d="M272,67 C272,118 192,146 192,198 C192,238 264,254 264,298"></path>
+            <path class="td-curve" d="M308,67 C308,122 254,148 254,196 C254,238 300,256 300,298"></path>
+
+            <!-- Animated white pulses gliding downward -->
+            <path class="td-pulse td-p1" pathLength="100" d="M92,67 C92,118 158,136 158,188 C158,228 112,248 112,298"></path>
+            <path class="td-pulse td-p2" pathLength="100" d="M128,67 C128,124 218,134 218,186 C218,224 146,252 146,298"></path>
+            <path class="td-pulse td-p3" pathLength="100" d="M164,67 C164,116 118,142 118,196 C118,238 174,254 174,298"></path>
+            <path class="td-pulse td-p4" pathLength="100" d="M236,67 C236,118 286,142 286,192 C286,232 232,256 232,298"></path>
+            <path class="td-pulse td-p5" pathLength="100" d="M272,67 C272,118 192,146 192,198 C192,238 264,254 264,298"></path>
+            <path class="td-pulse td-p6" pathLength="100" d="M308,67 C308,122 254,148 254,196 C254,238 300,256 300,298"></path>
+
+            <!-- Surviving secondary curves (sanitizer -> sink rings) -->
+            <path class="td-curve" d="M146,320 C146,356 176,374 184,398"></path>
+            <path class="td-curve" d="M264,320 C264,356 230,374 220,398"></path>
+            <path class="td-pulse td-ps1" pathLength="100" d="M146,320 C146,356 176,374 184,398"></path>
+            <path class="td-pulse td-ps2" pathLength="100" d="M264,320 C264,356 230,374 220,398"></path>
+
+            <!-- Row 1: Untrusted Source Dots -->
+            <g class="td-vstage" data-td-stage="sources">
+              <rect class="td-hit" x="72" y="42" width="336" height="40" rx="8"></rect>
+              <text class="td-svg-tag" x="348" y="66">SOURCES</text>
+              <circle class="td-src-dot" cx="92" cy="62" r="4.5"></circle>
+              <circle class="td-src-dot" cx="128" cy="62" r="4.5"></circle>
+              <circle class="td-src-dot" cx="164" cy="62" r="4.5"></circle>
+              <circle class="td-src-dot td-src-main" cx="200" cy="62" r="5"></circle>
+              <circle class="td-src-dot" cx="236" cy="62" r="4.5"></circle>
+              <circle class="td-src-dot" cx="272" cy="62" r="4.5"></circle>
+              <circle class="td-src-dot" cx="308" cy="62" r="4.5"></circle>
+            </g>
+
+            <!-- 4 Horizontal Isometric Cross-File Hop Planes -->
+            <g class="td-vstage" data-td-stage="hops">
+              <rect class="td-hit" x="56" y="96" width="352" height="158" rx="10"></rect>
+              <polygon class="td-plane" points="64,126 320,126 340,104 84,104"></polygon>
+              <line class="td-plane-dots" x1="88" y1="115" x2="316" y2="115"></line>
+              <text class="td-svg-tag" x="348" y="119">HOP 1</text>
+
+              <polygon class="td-plane" points="64,166 320,166 340,144 84,144"></polygon>
+              <line class="td-plane-dots" x1="88" y1="155" x2="316" y2="155"></line>
+              <text class="td-svg-tag" x="348" y="159">HOP 2</text>
+
+              <polygon class="td-plane" points="64,206 320,206 340,184 84,184"></polygon>
+              <line class="td-plane-dots" x1="88" y1="195" x2="316" y2="195"></line>
+              <text class="td-svg-tag" x="348" y="199">HOP 3</text>
+
+              <polygon class="td-plane" points="64,246 320,246 340,224 84,224"></polygon>
+              <line class="td-plane-dots" x1="88" y1="235" x2="316" y2="235"></line>
+              <text class="td-svg-tag" x="348" y="239">HOP 4</text>
+            </g>
+
+            <!-- Sanitizer & Budget Comb Tick Gates -->
+            <g class="td-vstage" data-td-stage="gates">
+              <rect class="td-hit" x="80" y="286" width="328" height="46" rx="8"></rect>
+              <text class="td-svg-tag" x="348" y="313">GATES</text>
+              <line class="td-tick" x1="98" y1="300" x2="98" y2="318"></line>
+              <line class="td-tick" x1="106" y1="300" x2="106" y2="318"></line>
+              <line class="td-tick" x1="114" y1="300" x2="114" y2="318"></line>
+              <line class="td-tick" x1="138" y1="300" x2="138" y2="318"></line>
+              <line class="td-tick" x1="146" y1="300" x2="146" y2="318"></line>
+              <line class="td-tick" x1="154" y1="300" x2="154" y2="318"></line>
+              <line class="td-tick" x1="168" y1="300" x2="168" y2="318"></line>
+              <line class="td-tick" x1="176" y1="300" x2="176" y2="318"></line>
+              <rect class="td-gate-dot" x="196.5" y="305" width="7" height="7" rx="1.5"></rect>
+              <line class="td-tick td-tick-hi" x1="224" y1="300" x2="224" y2="318"></line>
+              <line class="td-tick td-tick-hi" x1="232" y1="300" x2="232" y2="318"></line>
+              <line class="td-tick" x1="256" y1="300" x2="256" y2="318"></line>
+              <line class="td-tick" x1="264" y1="300" x2="264" y2="318"></line>
+              <line class="td-tick" x1="272" y1="300" x2="272" y2="318"></line>
+              <line class="td-tick" x1="292" y1="300" x2="292" y2="318"></line>
+              <line class="td-tick" x1="300" y1="300" x2="300" y2="318"></line>
+              <line class="td-tick" x1="308" y1="300" x2="308" y2="318"></line>
+            </g>
+
+            <!-- Concentric Sink Target Rings -->
+            <g class="td-vstage" data-td-stage="sink">
+              <rect class="td-hit" x="142" y="366" width="266" height="104" rx="12"></rect>
+              <text class="td-svg-tag" x="348" y="422">SINK</text>
+              <circle class="td-ring" cx="200" cy="418" r="46" stroke-dasharray="196 42" transform="rotate(-48 200 418)"></circle>
+              <circle class="td-ring" cx="200" cy="418" r="37" stroke-dasharray="164 34" transform="rotate(-48 200 418)"></circle>
+              <circle class="td-ring" cx="200" cy="418" r="28" stroke-dasharray="130 28" transform="rotate(-48 200 418)"></circle>
+              <circle class="td-ring" cx="200" cy="418" r="19" stroke-dasharray="92 20" transform="rotate(-48 200 418)"></circle>
+              <circle class="td-ring" cx="200" cy="418" r="11"></circle>
+
+              <!-- Dropped / sanitized dashed arcs peeling off to the right -->
+              <path class="td-dropped" d="M214,424 Q282,438 356,456"></path>
+              <path class="td-dropped" d="M212,428 Q266,456 322,486"></path>
+              <path class="td-dropped" d="M208,432 Q242,464 268,498"></path>
+            </g>
+
+            <!-- Single Highlighted Verified Taint Trace cutting top-to-bottom -->
+            <path class="td-trace-main" d="M200,67 C200,104 236,118 228,148 C220,174 168,184 176,214 C182,238 200,248 200,276 L200,305 L200,418 L200,498"></path>
+            <circle class="td-sink-core" cx="200" cy="418" r="4.5"></circle>
+            <text class="td-svg-tag td-svg-tag-hi" x="200" y="512" text-anchor="middle">REACHABLE SINK</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. Supply-Chain CVE & Allowlisted Nuclei (Standalone Section) -->
+    <section class="int-sec" id="supply-chain">
+      <div class="int-sec-head int-sec-head--right">
+        <div>
+          <div class="int-sec-kicker">Supply Chain &middot; OWASP A03</div>
+          <h2>Dependency CVE &amp; Allowlisted Nuclei</h2>
+        </div>
+      </div>
+
+      <div class="cve-timeline" aria-label="Supply-chain CVE and Nuclei pipeline">
+        <div class="cve-step">
+          <div class="cve-dot">01</div>
+          <h3>Lockfiles</h3>
+          <p>Parses npm &amp; PyPI dependency manifests fail-closed before any network call.</p>
+        </div>
+        <div class="cve-step">
+          <div class="cve-dot">02</div>
+          <h3>OSV Lookup</h3>
+          <p>Offline <span class="int-mono">CachedOSVCVEProvider</span> ($0) or opt-in <span class="int-mono">--live-osv</span>.</p>
+        </div>
+        <div class="cve-step">
+          <div class="cve-dot">03</div>
+          <h3>Semver Match</h3>
+          <p>Ecosystem-pinned exact versions and bounded <span class="int-mono">^</span> / <span class="int-mono">~</span> intervals.</p>
+        </div>
+        <div class="cve-step">
+          <div class="cve-dot">04</div>
+          <h3>Allowlisted Nuclei</h3>
+          <p>Opt-in <span class="int-mono">--with-nuclei</span> SHA-256 GET-only templates via <span class="int-mono">NucleiCveAdapter</span>.</p>
+        </div>
+        <div class="cve-step">
+          <div class="cve-dot">05</div>
+          <h3>OWASP A03 Gate</h3>
+          <p>Critical exact CVEs trigger <span class="int-mono">BLOCK</span>; remaining advisories emit <span class="int-mono">WARN</span>.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04. Auto-Login & CSRF Companion Sync (Alternating Connected-Circle Timeline) -->
+    <section class="int-sec" id="dynamic-recon">
+      <div class="int-sec-head">
+        <div>
+          <div class="int-sec-kicker">Authenticated Context</div>
+          <h2>Auto-Login &amp; Automatic CSRF Companion Sync</h2>
+        </div>
+      </div>
+
+      <div class="auth-flow" aria-label="Authentication and CSRF synchronization flow">
+        <div class="auth-row auth-row--left">
+          <div class="auth-copy">
+            <span class="auth-tag">Step 01 &middot; recon/auth_bootstrap.py</span>
+            <h3>Login Bootstrap</h3>
+            <p><span class="int-mono">json_api</span> (JWT/cookie), <span class="int-mono">html_form</span> (hidden CSRF + new session verify), or Playwright <span class="int-mono">storage_state</span>.</p>
+          </div>
+          <div class="auth-node" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>
+          </div>
+          <div class="auth-spacer" aria-hidden="true"></div>
+        </div>
+
+        <svg class="auth-bridge auth-bridge--lr" viewBox="0 0 4 64" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M2,0 L2,64"></path>
+        </svg>
+
+        <div class="auth-row auth-row--right">
+          <div class="auth-spacer" aria-hidden="true"></div>
+          <div class="auth-node" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"></path><path d="M4 3v5h5"></path><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"></path><path d="M20 21v-5h-5"></path></svg>
+          </div>
+          <div class="auth-copy">
+            <span class="auth-tag">Step 02 &middot; Path=/ Preferred</span>
+            <h3>Auto CSRF Headers</h3>
+            <p>Syncs rotated <span class="int-mono">csrftoken</span> &rarr; <span class="int-mono">X-CSRFToken</span> and URL-decoded <span class="int-mono">XSRF-TOKEN</span> &rarr; <span class="int-mono">X-XSRF-TOKEN</span> (CRLF-checked).</p>
+          </div>
+        </div>
+
+        <svg class="auth-bridge auth-bridge--rl" viewBox="0 0 4 64" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M2,0 L2,64"></path>
+        </svg>
+
+        <div class="auth-row auth-row--left">
+          <div class="auth-copy">
+            <span class="auth-tag">Step 03 &middot; Zero Argv Leaks</span>
+            <h3>Shared Session</h3>
+            <p>Applied in-memory to recon, baselines, <span class="int-mono">sqlmap</span>, <span class="int-mono">dalfox</span> (ephemeral <span class="int-mono">0o600</span> config), and <span class="int-mono">SAFE_HTTP_VERIFY</span>; stripped from passive checks.</p>
+          </div>
+          <div class="auth-node" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"></path><path d="M9.5 12.2l1.8 1.8 3.5-3.6"></path></svg>
+          </div>
+          <div class="auth-spacer" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05. Zero-FP Verification Funnel SVG -->
+    <section class="int-sec" id="active-verification">
+      <div class="int-sec-head int-sec-head--right">
+        <div>
+          <div class="int-sec-kicker">Active Verification</div>
+          <h2>Zero-FP Verification Funnel &amp; 7 Validators</h2>
+        </div>
+      </div>
+
+      <div class="fn-layout" data-inspect-group="funnel">
+        <div class="fn-main">
+          <div class="fn-wave-scroll">
+            <svg class="fn-svg" viewBox="0 0 760 218" role="group" aria-label="Converging wave diagram showing noisy hypotheses narrowing through M2 Dedupe, Gates and Scope, 3 active validator families, and Deterministic Proof Gate into Confirmed PoC">
+              <!-- Subtle vertical phase guides -->
+              <line class="fn-guide" x1="196" y1="22" x2="196" y2="200"></line>
+              <line class="fn-guide" x1="382" y1="22" x2="382" y2="200"></line>
+              <line class="fn-guide" x1="568" y1="22" x2="568" y2="200"></line>
+
+              <!-- 6 continuous C1-smooth converging wave strands (SVG S-reflected tangents, zero kinks) -->
+              <path class="fn-wave" d="M16,56 C78,8 134,12 196,62 S318,162 382,132 S506,66 568,88 S684,114 738,105"></path>
+              <path class="fn-wave" d="M16,84 C78,34 134,38 196,78 S318,144 382,120 S506,78 568,96 S684,110 738,105"></path>
+              <path class="fn-wave" d="M16,104 C76,68 134,132 196,102 S318,74 382,102 S506,120 568,103 S684,106 738,105"></path>
+              <path class="fn-wave" d="M16,122 C76,158 134,82 196,112 S318,138 382,110 S506,90 568,107 S684,104 738,105"></path>
+              <path class="fn-wave" d="M16,144 C78,186 134,178 196,134 S318,68 382,90 S506,132 568,114 S684,100 738,105"></path>
+              <path class="fn-wave" d="M16,168 C78,214 134,202 196,150 S318,50 382,76 S506,146 568,122 S684,96 738,105"></path>
+              <path class="fn-wave fn-arrow" d="M722,92 L740,105 L722,118"></path>
+
+              <!-- Ambient noise dots fading as signals converge -->
+              <circle class="fn-noise fn-c1" cx="42" cy="118" r="3"></circle>
+              <circle class="fn-noise fn-c1" cx="68" cy="64" r="2.5"></circle>
+              <circle class="fn-noise fn-c1" cx="148" cy="150" r="2.8"></circle>
+              <circle class="fn-noise fn-c1" cx="122" cy="174" r="2.2"></circle>
+              <circle class="fn-noise fn-c2" cx="238" cy="66" r="2.5"></circle>
+              <circle class="fn-noise fn-c2" cx="338" cy="144" r="2.5"></circle>
+
+              <!-- Interactive Dot: Phase 1 — M2 Dedupe -->
+              <g class="fn-dot-node fn-c1" data-inspect-node="fn-dedupe" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect M2 Dedupe">
+                <circle class="fn-dot-halo" cx="106" cy="100" r="14"></circle>
+                <circle class="fn-dot-core" cx="106" cy="100" r="5.5"></circle>
+                <text class="fn-dot-lbl" x="106" y="128" text-anchor="middle">M2 Dedupe</text>
+              </g>
+
+              <!-- Interactive Dot: Phase 2 — Gates & Scope -->
+              <g class="fn-dot-node fn-c2" data-inspect-node="fn-guard" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect Gates and ScopeGuard">
+                <circle class="fn-dot-halo" cx="288" cy="108" r="14"></circle>
+                <circle class="fn-dot-core" cx="288" cy="108" r="5.5"></circle>
+                <text class="fn-dot-lbl" x="288" y="84" text-anchor="middle">Gates &amp; Scope</text>
+              </g>
+
+              <!-- Interactive Dots: Phase 3 — 3 Validator Families -->
+              <g class="fn-dot-node fn-c3" data-inspect-node="fn-sqlmap" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect sqlmap Adapter">
+                <circle class="fn-dot-halo" cx="436" cy="68" r="12"></circle>
+                <circle class="fn-dot-core" cx="436" cy="68" r="5"></circle>
+                <text class="fn-dot-lbl" x="436" y="48" text-anchor="middle">sqlmap</text>
+              </g>
+              <g class="fn-dot-node fn-c3" data-inspect-node="fn-dalfox" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect dalfox and Playwright">
+                <circle class="fn-dot-halo" cx="478" cy="150" r="12"></circle>
+                <circle class="fn-dot-core" cx="478" cy="150" r="5"></circle>
+                <text class="fn-dot-lbl" x="478" y="176" text-anchor="middle">dalfox</text>
+              </g>
+              <g class="fn-dot-node fn-c3" data-inspect-node="fn-safehttp" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect SAFE_HTTP_VERIFY">
+                <circle class="fn-dot-halo" cx="526" cy="72" r="12"></circle>
+                <circle class="fn-dot-core" cx="526" cy="72" r="5"></circle>
+                <text class="fn-dot-lbl" x="526" y="52" text-anchor="middle">SAFE_HTTP</text>
+              </g>
+
+              <!-- Interactive Dot: Phase 4 — Proof Verifier -->
+              <g class="fn-dot-node fn-c4" data-inspect-node="fn-verifier" role="button" tabindex="0" aria-pressed="false" aria-label="Inspect Deterministic Proof Verifier">
+                <circle class="fn-dot-halo" cx="642" cy="105" r="14"></circle>
+                <circle class="fn-dot-core" cx="642" cy="105" r="5.5"></circle>
+                <text class="fn-dot-lbl" x="642" y="80" text-anchor="middle">Proof Verifier</text>
+              </g>
+
+              <text class="fn-outcome" x="742" y="138" text-anchor="end">CONFIRMED PoC</text>
+            </svg>
+          </div>
+
+          <!-- 4 Aligned Phase Columns (matching the converging wave above) -->
+          <div class="fn-cols">
+            <div class="fn-col fn-c1">
+              <button type="button" class="fn-col-hit" data-inspect-node="fn-dedupe" aria-pressed="false">
+                <span class="fn-col-title">Dedupe</span>
+                <span class="fn-col-main">M2 Deduplication</span>
+                <span class="fn-col-meta">By (cat, route, param)</span>
+                <span class="fn-col-meta">Saves tokens &amp; requests</span>
+              </button>
+            </div>
+
+            <div class="fn-col fn-c2">
+              <button type="button" class="fn-col-hit" data-inspect-node="fn-guard" aria-pressed="false">
+                <span class="fn-col-title">Filter</span>
+                <span class="fn-col-main">Gates &amp; ScopeGuard</span>
+                <span class="fn-col-meta">12 admission gates</span>
+                <span class="fn-col-meta">Baseline &amp; auth check</span>
+              </button>
+            </div>
+
+            <div class="fn-col fn-c3">
+              <div class="fn-col-title">Verify</div>
+              <button type="button" class="fn-col-btn" data-inspect-node="fn-sqlmap" aria-pressed="false">sqlmap Adapter</button>
+              <button type="button" class="fn-col-btn" data-inspect-node="fn-dalfox" aria-pressed="false">dalfox + Playwright</button>
+              <button type="button" class="fn-col-btn" data-inspect-node="fn-safehttp" aria-pressed="false">SAFE_HTTP_VERIFY</button>
+            </div>
+
+            <div class="fn-col fn-c4">
+              <button type="button" class="fn-col-hit" data-inspect-node="fn-verifier" aria-pressed="false">
+                <span class="fn-col-title">Prove</span>
+                <span class="fn-col-main">Proof Verifier</span>
+                <span class="fn-col-meta">CONFIRMED &middot; 0 FP</span>
+                <span class="fn-col-meta">Else not_validated</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right 1/3 Description / Inspector Column (slides in when a stage is clicked) -->
+        <aside class="fn-detail" aria-live="polite">
+          <button type="button" class="fn-detail-close" data-fn-close aria-label="Close stage details" hidden>&times;</button>
+          <div class="fn-detail-item" data-inspect-panel="fn-dedupe" hidden>
+            <span class="fn-detail-badge fn-c1">01 &middot; Dedupe</span>
+            <h3>M2 Hypothesis Deduplication</h3>
+            <p>Merges duplicate hypotheses before LLM planning so active requests and tokens are never spent twice on the same sink/parameter.</p>
+            <div class="fn-detail-path">vertical/injection.py::_dedupe_hypotheses</div>
+          </div>
+
+          <div class="fn-detail-item" data-inspect-panel="fn-guard" hidden>
+            <span class="fn-detail-badge fn-c2">02 &middot; Filter</span>
+            <h3>12 Admission Gates, Retry Resilience &amp; ScopeGuard</h3>
+            <p>Rejects out-of-scope URLs or over-budget plans, retries empty LLM drafts cleanly, and halts on unstable baselines or expired sessions (<code>E_AUTH_EXPIRED</code>).</p>
+            <div class="fn-detail-path">tactic_planning/stage_b/validation.py &middot; policy/scope_guard.py</div>
+          </div>
+
+          <div class="fn-detail-item" data-inspect-panel="fn-sqlmap" hidden>
+            <span class="fn-detail-badge fn-c3">03 &middot; Verify &middot; SQLi</span>
+            <h3>Bounded <code>sqlmap</code> Verification</h3>
+            <p>Tests Boolean differential, SQL error signatures, and UNION marker reflection with strict request caps and LLM-supplied quoting/DBMS hints.</p>
+            <div class="fn-detail-path">validation/sqlmap_adapter.py &middot; mcp_servers/.../sqlmap.py</div>
+          </div>
+
+          <div class="fn-detail-item" data-inspect-panel="fn-dalfox" hidden>
+            <span class="fn-detail-badge fn-c3">03 &middot; Verify &middot; XSS</span>
+            <h3><code>dalfox</code> + Headless <code>Playwright</code></h3>
+            <p>Auto-attaches <code>X-CSRFToken</code> / <code>X-XSRF-TOKEN</code> via ephemeral <code>0o600</code> config (never argv), verifies unencoded reflection, and optionally runs a Playwright canary.</p>
+            <div class="fn-detail-path">validation/dalfox_adapter.py &middot; mcp_servers/.../dalfox.py</div>
+          </div>
+
+          <div class="fn-detail-item" data-inspect-panel="fn-safehttp" hidden>
+            <span class="fn-detail-badge fn-c3">03 &middot; Verify &middot; 5 Categories</span>
+            <h3><code>SAFE_HTTP_VERIFY</code></h3>
+            <p>Runs non-destructive arithmetic eval/echo canaries (<code>status &lt; 400</code>), NoSQL JSON count diffs, and benign CRLF header injection checks vs baseline.</p>
+            <div class="fn-detail-path">validation/safe_http_verify_adapter.py</div>
+          </div>
+
+          <div class="fn-detail-item" data-inspect-panel="fn-verifier" hidden>
+            <span class="fn-detail-badge fn-c4">04 &middot; Zero-FP Gate</span>
+            <h3>Deterministic Proof Verifier</h3>
+            <p>Evaluates raw tool artifacts against strict proof rules; blocked, timed-out, or unreproducible hypotheses stay in <code>not_validated</code> rather than inflating false positives.</p>
+            <div class="fn-detail-path">validation/verifier.py &middot; validation/executor.py</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 06. Contributor Plug-In Guide & Safety Guardrails (Distinct Two-Part Split) -->
+    <section class="int-sec" id="guardrails">
+      <div class="int-sec-head">
+        <div>
+          <div class="int-sec-kicker">For Contributors</div>
+          <h2>Where to Plug In &amp; Safety Guardrails</h2>
+        </div>
+      </div>
+
+      <!-- Part A: Extension Points -->
+      <div class="ext-band">
+        <div class="sub-band-head">
+          <span class="sub-band-kicker">Extension Points</span>
+          <p class="sub-band-sub">Drop new rules, validators, templates, or models directly at these entry points.</p>
+        </div>
+        <div class="ext-grid">
+          <div class="ext-item">
+            <span class="ext-num">01</span>
+            <h3>Add an A05 Rule</h3>
+            <p>Drop a new Opengrep YAML rulepack and bind its sink kind into the M2 taint pipeline.</p>
+            <span class="ext-path">rulesets/a05/</span>
+          </div>
+          <div class="ext-item">
+            <span class="ext-num">02</span>
+            <h3>Add a Validator</h3>
+            <p>Register a new capability contract, tactic spec, and deterministic proof verifier.</p>
+            <span class="ext-path">tactic_planning/category_spec.py</span>
+          </div>
+          <div class="ext-item">
+            <span class="ext-num">03</span>
+            <h3>Pin a Nuclei Check</h3>
+            <p>Add an audited GET-only YAML template and its SHA-256 digest to the allowlist.</p>
+            <span class="ext-path">config/nuclei_templates/</span>
+          </div>
+          <div class="ext-item">
+            <span class="ext-num">04</span>
+            <h3>Add an LLM Model</h3>
+            <p>Configure provider params (<span class="int-mono">temperature</span> / reasoning) and per-1M USD metering rates.</p>
+            <span class="ext-path">engine/models.py</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Part B: Safety Guardrails -->
+      <div class="grd-band">
+        <div class="sub-band-head">
+          <span class="sub-band-kicker">Safety Guardrails</span>
+          <p class="sub-band-sub">Non-negotiable invariants enforced fail-closed across every execution path.</p>
+        </div>
+        <div class="grd-grid">
+          <div class="grd-item">
+            <div class="grd-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"></path></svg>
+            </div>
+            <div>
+              <h3><span class="int-mono">ScopeGuard</span></h3>
+              <p>Scheme-validated allowlist enforced before every HTTP, login, and validator call.</p>
+            </div>
+          </div>
+          <div class="grd-item">
+            <div class="grd-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"></path><line x1="4" y1="4" x2="20" y2="20"></line></svg>
+            </div>
+            <div>
+              <h3>Redaction</h3>
+              <p>Scrubs tokens, cookies, PEMs, and <span class="int-mono">X-CSRFToken</span> / <span class="int-mono">X-XSRF-TOKEN</span> across all outputs.</p>
+            </div>
+          </div>
+          <div class="grd-item">
+            <div class="grd-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"></rect><line x1="8" y1="9" x2="16" y2="9"></line><line x1="8" y1="13" x2="14" y2="13"></line></svg>
+            </div>
+            <div>
+              <h3>Offline Reports</h3>
+              <p>Zero-CDN HTML with strict <span class="int-mono">script-src 'sha256-...'</span> CSP &amp; JS-disabled Chromium PDF.</p>
+            </div>
+          </div>
+          <div class="grd-item">
+            <div class="grd-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 14 15 20 9"></polyline><polyline points="15 9 20 9 20 14"></polyline></svg>
+            </div>
+            <div>
+              <h3>Atomic Baselines</h3>
+              <p>Symlink-safe atomic writes with tier-aware <span class="int-mono">--baseline</span> and <span class="int-mono">.websecignore</span>.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 07. Open-Source Stack & Known Boundaries (Deep-Space Orbital Field) -->
+    <section class="int-sec" id="open-source-stack">
+      <div class="int-sec-head int-sec-head--right">
+        <div>
+          <div class="int-sec-kicker">Ecosystem &amp; Scope</div>
+          <h2>Open-Source Stack &amp; Known Boundaries</h2>
+        </div>
+      </div>
+
+      <div class="eco-stage" data-eco-stage>
+        <!-- Scattered irregular depth dots (perimeter-weighted to keep center text crisp) -->
+        <svg class="eco-dots" viewBox="0 0 1000 560" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+          <circle class="eco-dot d-lo" cx="46" cy="112" r="2.6"></circle>
+          <circle class="eco-dot d-hi" cx="118" cy="54" r="1.4"></circle>
+          <circle class="eco-dot d-mid" cx="182" cy="138" r="3.4"></circle>
+          <circle class="eco-dot d-lo" cx="264" cy="42" r="1.8"></circle>
+          <circle class="eco-dot d-mid" cx="332" cy="96" r="1.2"></circle>
+          <circle class="eco-dot d-lo" cx="492" cy="36" r="2.9"></circle>
+          <circle class="eco-dot d-hi" cx="624" cy="68" r="1.5"></circle>
+          <circle class="eco-dot d-mid" cx="718" cy="28" r="3.1"></circle>
+          <circle class="eco-dot d-lo" cx="814" cy="114" r="1.3"></circle>
+          <circle class="eco-dot d-hi" cx="928" cy="86" r="2.7"></circle>
+          <circle class="eco-dot d-lo" cx="964" cy="196" r="1.6"></circle>
+          <circle class="eco-dot d-mid" cx="32" cy="296" r="3.5"></circle>
+          <circle class="eco-dot d-hi" cx="96" cy="364" r="1.3"></circle>
+          <circle class="eco-dot d-lo" cx="144" cy="442" r="2.2"></circle>
+          <circle class="eco-dot d-mid" cx="64" cy="498" r="1.5"></circle>
+          <circle class="eco-dot d-hi" cx="256" cy="518" r="3.0"></circle>
+          <circle class="eco-dot d-lo" cx="394" cy="494" r="1.2"></circle>
+          <circle class="eco-dot d-mid" cx="548" cy="526" r="2.4"></circle>
+          <circle class="eco-dot d-hi" cx="688" cy="482" r="1.4"></circle>
+          <circle class="eco-dot d-lo" cx="792" cy="516" r="3.6"></circle>
+          <circle class="eco-dot d-mid" cx="894" cy="412" r="1.7"></circle>
+          <circle class="eco-dot d-hi" cx="952" cy="466" r="2.8"></circle>
+          <circle class="eco-dot d-lo" cx="848" cy="248" r="1.2"></circle>
+          <circle class="eco-dot d-mid" cx="152" cy="224" r="1.5"></circle>
+        </svg>
+
+        <!-- 8 Asymmetric Thin-Line Irregular Quadrilateral Stack Frames (independent cursor tilt/repel) -->
+        <div class="eco-orbit" aria-label="Open-source components">
+          <div class="eco-node eco-n1" data-eco-node style="--depth: 1.15">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="8,4 118,1 108,49 2,44"></polygon></svg>
+            <b>Opengrep</b><small>A05 SAST</small>
+          </div>
+          <div class="eco-node eco-n2" data-eco-node style="--depth: 0.75">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="2,8 112,2 118,43 12,50"></polygon></svg>
+            <b>OSV.dev</b><small>CVE DB</small>
+          </div>
+          <div class="eco-node eco-n3" data-eco-node style="--depth: 1.25">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="14,2 116,9 104,48 3,50"></polygon></svg>
+            <b>sqlmap</b><small>SQLi</small>
+          </div>
+          <div class="eco-node eco-n4" data-eco-node style="--depth: 0.9">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="4,2 118,7 109,50 10,41"></polygon></svg>
+            <b>dalfox</b><small>XSS</small>
+          </div>
+          <div class="eco-node eco-n5" data-eco-node style="--depth: 1.35">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="12,5 117,2 106,46 2,50"></polygon></svg>
+            <b>nuclei</b><small>Allowlisted</small>
+          </div>
+          <div class="eco-node eco-n6" data-eco-node style="--depth: 0.8">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="2,3 114,8 118,49 11,44"></polygon></svg>
+            <b>Playwright</b><small>DOM + PDF</small>
+          </div>
+          <div class="eco-node eco-n7" data-eco-node style="--depth: 1.1">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="9,7 118,2 110,44 2,50"></polygon></svg>
+            <b>Strands</b><small>LLM Planning</small>
+          </div>
+          <div class="eco-node eco-n8" data-eco-node style="--depth: 0.95">
+            <svg class="eco-quad" viewBox="0 0 120 52" preserveAspectRatio="none" aria-hidden="true"><polygon points="3,6 116,1 107,50 14,45"></polygon></svg>
+            <b>Pydantic v2</b><small>Contracts</small>
+          </div>
+        </div>
+
+        <!-- 4 Core Known Boundaries separated by uneven editorial cut lines -->
+        <div class="eco-core">
+          <span class="eco-cut eco-cut-h1" aria-hidden="true"></span>
+          <span class="eco-cut eco-cut-h2" aria-hidden="true"></span>
+          <span class="eco-cut eco-cut-v1" aria-hidden="true"></span>
+          <span class="eco-cut eco-cut-v2" aria-hidden="true"></span>
+          <div class="eco-bound eco-b1">
+            <h3>Cross-request / second-order flows</h3>
+            <p>AST taint traces up to 4 hops inside one request's call graph, but does not yet link stored DB writes across separate requests.</p>
+          </div>
+          <div class="eco-bound">
+            <h3>Blind OOB / side-channel sinks</h3>
+            <p>Validators require observable in-band proof; blind sinks without OOB callbacks stay in <span class="int-mono">not_validated</span>.</p>
+          </div>
+          <div class="eco-bound">
+            <h3>Client-only SPA DOM sinks</h3>
+            <p>Pure front-end Angular/React DOM sinks without server-side source-to-sink paths sit outside M2 backend taint.</p>
+          </div>
+          <div class="eco-bound">
+            <h3>Allowlisted Nuclei coverage</h3>
+            <p><span class="int-mono">allowlist.json</span> intentionally pins audited GET-only templates; other CVEs report via OSV manifest matching.</p>
+          </div>
+        </div>
+      </div>
+
+      <p class="eco-foot">Ready to run it? Open the <a href="docs.html">CLI Command Reference</a> or inspect <a href="index.html#demo">Live Demo Reports</a>.</p>
+    </section>
   </main>
 
   <footer class="container footer">
-    <span><b>WebSecuritySDK</b> &middot; Open-source proof-verified security reporting</span>
-    <span class="mono">ghcr.io/bespokify/websec-injection:v0.3.0</span>
+    <span><b>WebSecuritySDK</b> &middot; Open-source security verification</span>
+    <span class="mono">ghcr.io/bespokify/websec-injection:v0.4.0</span>
   </footer>
 
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

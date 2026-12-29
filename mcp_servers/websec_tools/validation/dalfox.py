@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -498,6 +498,38 @@ def _validate_form_data_for_cli(req_body: str) -> None:
             )
 
 
+_CSRF_COOKIE_TO_HEADER: dict[str, str] = {
+    "csrftoken": "X-CSRFToken",
+    "xsrf-token": "X-XSRF-TOKEN",
+}
+
+
+def _extract_csrf_cookie_headers(
+    headers: dict[str, str],
+    cookies: dict[str, str],
+) -> dict[str, str]:
+    """Extract standard CSRF companion headers from Cookie header / cookie map."""
+    found: dict[str, str] = {}
+    cookie_header = header_get_ci(headers, "Cookie") or ""
+    for part in cookie_header.split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k_low = k.strip().casefold()
+        h_name = _CSRF_COOKIE_TO_HEADER.get(k_low)
+        val = unquote(v.strip()) if k_low == "xsrf-token" else v.strip()
+        if h_name and val and not any(ch in val for ch in "\r\n\x00"):
+            found[h_name] = val
+    for k, v in cookies.items():
+        k_low = k.strip().casefold()
+        h_name = _CSRF_COOKIE_TO_HEADER.get(k_low)
+        raw_val = str(v or "").strip()
+        val = unquote(raw_val) if k_low == "xsrf-token" else raw_val
+        if h_name and val and not any(ch in val for ch in "\r\n\x00"):
+            found[h_name] = val
+    return found
+
+
 def _prepare_request_inputs(
     *,
     target: str,
@@ -539,6 +571,11 @@ def _prepare_request_inputs(
             "Cookie",
             format_cookie_header(existing_cookie, merged_cookies),
         )
+
+    if method in {"POST", "PUT", "PATCH"}:
+        for h_name, h_val in _extract_csrf_cookie_headers(merged_headers, merged_cookies).items():
+            if header_get_ci(merged_headers, h_name) is None:
+                header_set_ci(merged_headers, h_name, h_val)
 
     return scan_url, merged_headers, merged_cookies, req_body
 

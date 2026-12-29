@@ -26,7 +26,7 @@ import json
 import os
 import tempfile
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +48,7 @@ from ..pipeline import (
     collect_m1_with_diagnostics,
     run_module2,
 )
+from ..policy.redaction import redact_text
 from ..results.render_injection_html import render_injection_pdf, write_injection_report
 from ..results.render_injection_json import (
     build_injection_json_payload,
@@ -161,6 +162,11 @@ class LlmUsageSummary:
 
 #: Published per-1M-token USD rates: (input, cached_input, output).
 _MODEL_PRICING_PER_MILLION_USD: dict[str, tuple[float, float, float]] = {
+    "gpt-6.1-terra": (1.00, 0.05, 5.00),
+    "gpt-5.4": (2.50, 0.25, 15.00),
+    "gpt-5.2": (1.75, 0.18, 14.00),
+    "gpt-5-mini": (0.25, 0.025, 2.00),
+    "gpt-5": (1.25, 0.125, 10.00),
     "gpt-4o-mini": (0.15, 0.075, 0.60),
     "gpt-4o": (2.50, 1.25, 10.00),
     "gpt-4.1-nano": (0.10, 0.025, 0.40),
@@ -183,7 +189,7 @@ def estimate_llm_cost_usd(
         return (0.0, "deterministic ($0.00)")
 
     _, _, model_id = raw.partition(":")
-    normalized = model_id or raw
+    normalized = (model_id or raw).strip()
 
     # Longest-prefix match so "gpt-4o-mini" matches before "gpt-4o".
     matched_key = next(
@@ -213,6 +219,23 @@ _ACTIVE_METERED_PLANNER: contextvars.ContextVar[_MeteredPlanner | None] = contex
     "wsc_active_metered_planner", default=None
 )
 _OPENAI_HOOK_LOCK = threading.Lock()
+
+
+def _prepare_hypothesis_plan_safely(
+    prepare_fn: Callable[..., object],
+    *args: object,
+    **kwargs: object,
+) -> tuple[object | None, str | None, str | None]:
+    """Run Stage B planning for one hypothesis, isolating unexpected exceptions."""
+    try:
+        return prepare_fn(*args, **kwargs), None, None
+    except Exception as exc:
+        safe_msg = redact_text(str(exc), max_chars=240)
+        return (
+            None,
+            "PLANNING_ERROR",
+            f"planning raised {type(exc).__name__}: {safe_msg}; nothing sent to the target.",
+        )
 
 
 def _install_openai_parse_usage_hooks() -> None:
@@ -295,36 +318,41 @@ class _MeteredPlanner:
         self._captured_via_sdk = False
         _install_openai_parse_usage_hooks()
 
-        prev_agent_usage = self._snapshot_agent_usage()
+        prev_agent, prev_agent_usage = self._snapshot_agent_usage()
         token = _ACTIVE_METERED_PLANNER.set(self)
         try:
             return self._delegate.plan(context, attempt=attempt, feedback=feedback)
         finally:
             _ACTIVE_METERED_PLANNER.reset(token)
             if not self._captured_via_sdk:
-                curr = self._snapshot_agent_usage()
-                if curr is not None and prev_agent_usage is not None:
-                    d_in = max(0, curr[0] - prev_agent_usage[0])
-                    d_out = max(0, curr[1] - prev_agent_usage[1])
-                    d_tot = max(0, curr[2] - prev_agent_usage[2])
+                curr_agent, curr = self._snapshot_agent_usage()
+                if curr_agent is not None:
+                    if curr_agent is prev_agent:
+                        d_in = max(0, curr[0] - prev_agent_usage[0])
+                        d_out = max(0, curr[1] - prev_agent_usage[1])
+                        d_tot = max(0, curr[2] - prev_agent_usage[2])
+                    else:
+                        d_in, d_out, d_tot = curr[0], curr[1], curr[2]
                     if d_in or d_out or d_tot:
                         self.input_tokens += d_in
                         self.output_tokens += d_out
                         self.total_tokens += d_tot or (d_in + d_out)
 
-    def _snapshot_agent_usage(self) -> tuple[int, int, int] | None:
-        agent = getattr(self._delegate, "_agent", None)
+    def _snapshot_agent_usage(self) -> tuple[object | None, tuple[int, int, int]]:
+        agent = getattr(self._delegate, "_last_agent", None) or getattr(
+            self._delegate, "_agent", None
+        )
         metrics = getattr(agent, "event_loop_metrics", None)
         usage = getattr(metrics, "accumulated_usage", None)
         if usage is None:
-            return (0, 0, 0)
+            return agent, (0, 0, 0)
         if isinstance(usage, dict):
-            return (
+            return agent, (
                 int(usage.get("inputTokens") or 0),
                 int(usage.get("outputTokens") or 0),
                 int(usage.get("totalTokens") or 0),
             )
-        return (
+        return agent, (
             int(getattr(usage, "inputTokens", 0) or 0),
             int(getattr(usage, "outputTokens", 0) or 0),
             int(getattr(usage, "totalTokens", 0) or 0),
@@ -652,7 +680,8 @@ class InjectionScanner:
             trace.append(f"M3 {spec.label}: {len(hyps)} hypothesis(es) via {spec.tool}")
             for idx, hypothesis in enumerate(hyps, start=1):
                 with tempfile.TemporaryDirectory() as tmp:
-                    prep = prepare_validation_plan(
+                    prep, prep_err_status, prep_err_reason = _prepare_hypothesis_plan_safely(
+                        prepare_validation_plan,
                         generation,
                         hypothesis.hypothesis_id,
                         envelope,
@@ -665,6 +694,17 @@ class InjectionScanner:
                         safety_policy=spec.policy,
                         model_name=model_name,
                     )
+                if prep_err_status is not None or prep is None:
+                    item = self._pending(
+                        hypothesis,
+                        envelope,
+                        request,
+                        status=prep_err_status or "PLANNING_ERROR",
+                        reason=prep_err_reason or "planning failed; nothing sent to the target.",
+                    )
+                    pending.append(item)
+                    raw_pending.append(self._pending_raw(item, hypothesis))
+                    continue
                 if prep.status != PlanningStatus.READY or prep.plan is None:
                     codes = [getattr(e, "code", str(e)) for e in prep.errors]
                     sval = getattr(prep.status, "value", str(prep.status))

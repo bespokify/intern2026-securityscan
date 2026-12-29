@@ -29,6 +29,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
+from pydantic import ValidationError
+
 from ..category_spec import spec_for
 from .validation import assemble_plan, validate_plan
 
@@ -192,15 +194,21 @@ def run_with_refinement(
         trace.append(f"refine: planner raised {type(exc).__name__}; keeping first result")
         return RefinementOutcome(result=first, refinement_applied=False, trace=trace)
 
-    refined_plan = assemble_plan(
-        draft,
-        capped,
-        model_name=model_name,
-        prompt_version=spec.planner_prompt_version,
-        attempts=1,
-        now=now,
-        spec=spec,
-    )
+    try:
+        refined_plan = assemble_plan(
+            draft,
+            capped,
+            model_name=model_name,
+            prompt_version=spec.planner_prompt_version,
+            attempts=1,
+            now=now,
+            spec=spec,
+        )
+    except ValidationError as exc:
+        trace.append(
+            f"refine: re-plan failed assembly ({type(exc).__name__}); keeping first result"
+        )
+        return RefinementOutcome(result=first, refinement_applied=False, trace=trace)
     violations = validate_plan(refined_plan, capped, spec)
     if violations:
         trace.append(

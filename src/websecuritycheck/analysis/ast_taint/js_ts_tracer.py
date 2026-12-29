@@ -11,10 +11,15 @@ from typing import Any
 from websecuritycheck.domain.analysis_models import SinkKind
 from websecuritycheck.domain.enums import InputLocation
 
-from ..opengrep_adapter import _IGNORED_DIRS
+from .call_index import (
+    RepoAstCache,
+    TaintHopBudget,
+    TaintHopState,
+)
 from .js_ts_ast_utils import (
     _js_collect_active_defs_and_guards,
     _js_extract_fn_name_and_params,
+    _js_find_enclosing_class_name,
     _js_find_helper_call_sites,
     _js_find_local_function,
     _js_find_return_exprs,
@@ -37,7 +42,6 @@ from .models import (
     SINK_TAINT_SPECS,
     AstTaintTraceResult,
     ResolvedTaintInput,
-    _resolve_repo_file,
     _route_path_params,
     deduplicate_resolved_inputs,
 )
@@ -264,6 +268,9 @@ def _js_match_direct_source(
     return None
 
 
+_DEFAULT_JS_HOP_BUDGET = TaintHopBudget()
+
+
 @dataclass(frozen=True, slots=True)
 class _JsTraceContext:
     """Immutable per-sink tracing context for JS/TS backward slicing."""
@@ -281,6 +288,10 @@ class _JsTraceContext:
     helper_depth: int = 0
     repo_root: Path | None = None
     param_bindings: dict[str, tuple[Any, _JsTraceContext, int]] | None = None
+    budget: TaintHopBudget = _DEFAULT_JS_HOP_BUDGET
+    hop_state: TaintHopState | None = None
+    ast_cache: RepoAstCache | None = None
+    visited_frames: frozenset[tuple[str, str, str]] = frozenset()
 
 
 def _js_import_targets_file(caller_rel: str, specifier: str, target_rel: str) -> bool:
@@ -384,15 +395,286 @@ def _js_extract_imported_bindings(
     return direct_aliases, module_aliases
 
 
+def _js_resolve_specifier_to_file(
+    caller_rel: str, specifier: str, known_files: set[str]
+) -> str | None:
+    if not specifier.startswith("."):
+        return None
+    base_dir = posixpath.dirname(caller_rel)
+    joined = posixpath.normpath(posixpath.join(base_dir, specifier))
+    if joined.startswith(".."):
+        return None
+    if joined in known_files:
+        return joined
+    for ext in (*_JS_SUFFIXES, *_TS_SUFFIXES):
+        if f"{joined}{ext}" in known_files:
+            return f"{joined}{ext}"
+        if f"{joined}/index{ext}" in known_files:
+            return f"{joined}/index{ext}"
+    return None
+
+
+def _js_lookup_fn_in_file_with_barrel(
+    target_rel: str,
+    fn_name: str,
+    cache: RepoAstCache,
+    known_files: set[str],
+    *,
+    allow_barrel: bool = True,
+) -> tuple[str, bytes, Any, Any, list[str]] | None:
+    loaded = cache.get_js_ts_tree(target_rel)
+    if loaded is None:
+        return None
+    t_bytes, _t_text, t_tree = loaded
+    local_fn = _js_find_local_function(t_tree.root_node, fn_name, t_bytes)
+    if local_fn is not None:
+        fn_node, fn_params = local_fn
+        return target_rel, t_bytes, t_tree.root_node, fn_node, fn_params
+    if not allow_barrel:
+        return None
+
+    # 1-step barrel re-export resolution: `export { fn } from './impl'` or `export * from './impl'`
+    stack = [t_tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "export_statement":
+            src_n = node.child_by_field_name("source")
+            spec = _js_string_literal(src_n, t_bytes) if src_n else None
+            if spec:
+                re_target = _js_resolve_specifier_to_file(target_rel, spec, known_files)
+                if re_target and re_target != target_rel:
+                    orig_name = fn_name
+                    has_star = any(ch.type == "*" for ch in node.children)
+                    matched_export = has_star
+                    for ch in node.named_children:
+                        if ch.type == "export_clause":
+                            for sp in ch.named_children:
+                                if sp.type == "export_specifier":
+                                    n_node = sp.child_by_field_name("name")
+                                    a_node = sp.child_by_field_name("alias")
+                                    n_txt = _js_text(n_node, t_bytes) if n_node else ""
+                                    a_txt = _js_text(a_node, t_bytes) if a_node else n_txt
+                                    if a_txt == fn_name and n_txt:
+                                        orig_name = n_txt
+                                        matched_export = True
+                    if matched_export:
+                        found = _js_lookup_fn_in_file_with_barrel(
+                            re_target, orig_name, cache, known_files, allow_barrel=False
+                        )
+                        if found is not None:
+                            return found
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return None
+
+
+def _js_resolve_callee_function(
+    fn_node: Any,
+    ctx: _JsTraceContext,
+) -> tuple[str, bytes, Any, Any, list[str]] | None:
+    """Resolve same-file, `this.method`, or cross-file imported JS/TS callee."""
+    if ctx.root_node is None:
+        return None
+    content_bytes = ctx.content_bytes
+
+    if fn_node.type == "identifier":
+        fn_txt = _js_text(fn_node, content_bytes)
+        local_fn = _js_find_local_function(ctx.root_node, fn_txt, content_bytes)
+        if local_fn is not None:
+            f_n, f_params = local_fn
+            return ctx.file_path, content_bytes, ctx.root_node, f_n, f_params
+        if ctx.ast_cache is None:
+            return None
+        known_files = set(ctx.ast_cache.list_source_files("js_ts"))
+        stack = [ctx.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "import_statement":
+                src_n = node.child_by_field_name("source")
+                spec = _js_string_literal(src_n, content_bytes) if src_n else None
+                target_rel = (
+                    _js_resolve_specifier_to_file(ctx.file_path, spec, known_files)
+                    if spec
+                    else None
+                )
+                if target_rel:
+                    for ch in node.named_children:
+                        if ch.type == "import_clause":
+                            for cl in ch.named_children:
+                                if cl.type == "named_imports":
+                                    for sp in cl.named_children:
+                                        if sp.type == "import_specifier":
+                                            orig_n = sp.child_by_field_name("name")
+                                            alias_n = sp.child_by_field_name("alias")
+                                            orig = _js_text(orig_n, content_bytes) if orig_n else ""
+                                            local = (
+                                                _js_text(alias_n, content_bytes)
+                                                if alias_n
+                                                else orig
+                                            )
+                                            if local == fn_txt and orig:
+                                                found = _js_lookup_fn_in_file_with_barrel(
+                                                    target_rel, orig, ctx.ast_cache, known_files
+                                                )
+                                                if found is not None:
+                                                    return found
+            elif node.type == "variable_declarator":
+                name_n = node.child_by_field_name("name")
+                val_n = node.child_by_field_name("value")
+                if name_n and val_n and val_n.type == "call_expression":
+                    req_fn = val_n.child_by_field_name("function")
+                    req_args = val_n.child_by_field_name("arguments")
+                    if (
+                        req_fn
+                        and _js_text(req_fn, content_bytes) == "require"
+                        and req_args
+                        and req_args.named_children
+                    ):
+                        spec = _js_string_literal(req_args.named_children[0], content_bytes)
+                        target_rel = (
+                            _js_resolve_specifier_to_file(ctx.file_path, spec, known_files)
+                            if spec
+                            else None
+                        )
+                        if target_rel and name_n.type == "object_pattern":
+                            for pat in name_n.named_children:
+                                orig = ""
+                                local = ""
+                                if pat.type == "shorthand_property_identifier_pattern":
+                                    orig = local = _js_text(pat, content_bytes)
+                                elif pat.type == "pair_pattern":
+                                    k_n = pat.child_by_field_name("key")
+                                    v_n = pat.child_by_field_name("value")
+                                    if k_n and v_n and v_n.type == "identifier":
+                                        orig = _js_text(k_n, content_bytes)
+                                        local = _js_text(v_n, content_bytes)
+                                if local == fn_txt and orig:
+                                    found = _js_lookup_fn_in_file_with_barrel(
+                                        target_rel, orig, ctx.ast_cache, known_files
+                                    )
+                                    if found is not None:
+                                        return found
+            for ch in reversed(node.named_children):
+                stack.append(ch)
+        return None
+
+    if fn_node.type == "member_expression":
+        obj_n = fn_node.child_by_field_name("object")
+        prop_n = fn_node.child_by_field_name("property")
+        if obj_n is None or prop_n is None:
+            return None
+        obj_txt = _js_text(obj_n, content_bytes)
+        prop_txt = _js_text(prop_n, content_bytes)
+        if obj_txt == "this":
+            local_fn = _js_find_local_function(ctx.root_node, prop_txt, content_bytes)
+            if local_fn is not None:
+                f_n, f_params = local_fn
+                return ctx.file_path, content_bytes, ctx.root_node, f_n, f_params
+            return None
+        if ctx.ast_cache is None or obj_n.type != "identifier":
+            return None
+        known_files = set(ctx.ast_cache.list_source_files("js_ts"))
+        stack = [ctx.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "variable_declarator":
+                name_n = node.child_by_field_name("name")
+                val_n = node.child_by_field_name("value")
+                if (
+                    name_n
+                    and name_n.type == "identifier"
+                    and _js_text(name_n, content_bytes) == obj_txt
+                    and val_n
+                    and val_n.type == "call_expression"
+                ):
+                    req_fn = val_n.child_by_field_name("function")
+                    req_args = val_n.child_by_field_name("arguments")
+                    if (
+                        req_fn
+                        and _js_text(req_fn, content_bytes) == "require"
+                        and req_args
+                        and req_args.named_children
+                    ):
+                        spec = _js_string_literal(req_args.named_children[0], content_bytes)
+                        target_rel = (
+                            _js_resolve_specifier_to_file(ctx.file_path, spec, known_files)
+                            if spec
+                            else None
+                        )
+                        if target_rel:
+                            found = _js_lookup_fn_in_file_with_barrel(
+                                target_rel, prop_txt, ctx.ast_cache, known_files
+                            )
+                            if found is not None:
+                                return found
+            elif node.type == "import_statement":
+                src_n = node.child_by_field_name("source")
+                spec = _js_string_literal(src_n, content_bytes) if src_n else None
+                target_rel = (
+                    _js_resolve_specifier_to_file(ctx.file_path, spec, known_files)
+                    if spec
+                    else None
+                )
+                if target_rel:
+                    for ch in node.named_children:
+                        if ch.type == "import_clause":
+                            for cl in ch.named_children:
+                                if (
+                                    cl.type == "identifier"
+                                    and _js_text(cl, content_bytes) == obj_txt
+                                ) or (
+                                    cl.type == "namespace_import"
+                                    and any(
+                                        ns_ch.type == "identifier"
+                                        and _js_text(ns_ch, content_bytes) == obj_txt
+                                        for ns_ch in cl.named_children
+                                    )
+                                ):
+                                    found = _js_lookup_fn_in_file_with_barrel(
+                                        target_rel, prop_txt, ctx.ast_cache, known_files
+                                    )
+                                    if found is not None:
+                                        return found
+            for ch in reversed(node.named_children):
+                stack.append(ch)
+    return None
+
+
+def _js_collect_class_instance_vars(
+    root_node: Any, class_aliases: set[str], content_bytes: bytes
+) -> set[str]:
+    """Collect variable names assigned from ``new ClassAlias(...)`` in ``root_node``."""
+    if not class_aliases:
+        return set()
+    found: set[str] = set()
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "variable_declarator":
+            name_n = node.child_by_field_name("name")
+            val_n = node.child_by_field_name("value")
+            if name_n and name_n.type == "identifier" and val_n and val_n.type == "new_expression":
+                ctor = val_n.child_by_field_name("constructor")
+                if ctor is not None and _js_text(ctor, content_bytes) in class_aliases:
+                    found.add(_js_text(name_n, content_bytes))
+        for ch in reversed(node.named_children):
+            stack.append(ch)
+    return found
+
+
 def _js_find_imported_call_sites(
     root_node: Any,
     helper_name: str,
     direct_aliases: set[str],
     module_aliases: set[str],
     content_bytes: bytes,
+    *,
+    class_aliases: set[str] | None = None,
 ) -> list[tuple[Any, int, list[Any]]]:
-    """Find calls to `direct_alias(...)` or `module_alias.helper_name(...)`."""
+    """Find calls to `direct_alias(...)`, `module_alias.helper(...)`, or bound class instances."""
     sites: list[tuple[Any, int, list[Any]]] = []
+    cls_set = class_aliases or set()
+    instance_vars = _js_collect_class_instance_vars(root_node, cls_set, content_bytes)
     stack = [root_node]
     while stack:
         node = stack.pop()
@@ -404,14 +686,15 @@ def _js_find_imported_call_sites(
             elif fn is not None and fn.type == "member_expression":
                 obj = fn.child_by_field_name("object")
                 prop = fn.child_by_field_name("property")
-                if (
-                    obj is not None
-                    and prop is not None
-                    and obj.type == "identifier"
-                    and _js_text(obj, content_bytes) in module_aliases
-                    and _js_text(prop, content_bytes) == helper_name
-                ):
-                    matched = True
+                if prop is not None and _js_text(prop, content_bytes) == helper_name:
+                    if obj is not None and obj.type == "identifier":
+                        obj_t = _js_text(obj, content_bytes)
+                        if obj_t in module_aliases or obj_t in cls_set or obj_t in instance_vars:
+                            matched = True
+                    elif obj is not None and obj.type == "new_expression":
+                        ctor = obj.child_by_field_name("constructor")
+                        if ctor is not None and _js_text(ctor, content_bytes) in cls_set:
+                            matched = True
             if matched:
                 call_line = _js_lines(node, content_bytes)[0]
                 args_n = node.child_by_field_name("arguments")
@@ -428,61 +711,76 @@ def _js_trace_local_import_callers(
     param_name: str,
     trail: tuple[str, ...],
     in_where: bool,
+    *,
+    enclosing_class_name: str | None = None,
 ) -> tuple[list[ResolvedTaintInput], bool]:
-    """Bounded 1-hop cross-file local-import caller search for `ctx.helper_name`."""
+    """Bounded multi-hop cross-file local-import caller search for `ctx.helper_name`."""
     if ctx.repo_root is None or not ctx.helper_name:
         return [], False
     helper_name = ctx.helper_name
+    cache = ctx.ast_cache or RepoAstCache(
+        ctx.repo_root, max_files_scanned=ctx.budget.max_files_scanned
+    )
+    hop_state = ctx.hop_state or TaintHopState()
     hop_found: list[ResolvedTaintInput] = []
     hop_san = False
-    scanned = 0
+    sites_used = 0
+    next_depth = ctx.helper_depth + 1
 
-    for cand in sorted(ctx.repo_root.rglob("*")):
-        if scanned >= _MAX_CROSS_FILE_SCAN:
+    for rel_posix in cache.list_source_files("js_ts"):
+        if sites_used >= ctx.budget.max_call_sites_per_hop:
             break
-        if not cand.is_file():
+        if rel_posix == ctx.file_path:
             continue
-        suffix = cand.suffix.lower()
-        if suffix not in _JS_SUFFIXES and suffix not in _TS_SUFFIXES:
+        loaded = cache.get_js_ts_tree(rel_posix)
+        if loaded is None:
             continue
-        try:
-            rel_posix = cand.relative_to(ctx.repo_root).as_posix()
-        except ValueError:
-            continue
-        if rel_posix == ctx.file_path or any(
-            part in _IGNORED_DIRS for part in Path(rel_posix).parts
-        ):
-            continue
-        safe_path = _resolve_repo_file(ctx.repo_root, rel_posix)
-        if safe_path is None:
-            continue
-        scanned += 1
-        try:
-            caller_bytes = safe_path.read_bytes()
-        except OSError:
-            continue
-        caller_text = caller_bytes.decode("utf-8", errors="replace")
+        caller_bytes, caller_text, caller_tree = loaded
         if helper_name not in caller_text:
             continue
         specs = [m.group(1) or m.group(2) for m in _JS_IMPORT_SPEC_RE.finditer(caller_text)]
         if not any(_js_import_targets_file(rel_posix, sp, ctx.file_path) for sp in specs if sp):
             continue
 
-        caller_tree = _js_parse(caller_bytes, is_ts=suffix in _TS_SUFFIXES)
-        if caller_tree is None:
-            continue
         direct_aliases, module_aliases = _js_extract_imported_bindings(
             caller_tree.root_node, rel_posix, ctx.file_path, helper_name, caller_bytes
         )
-        if not direct_aliases and not module_aliases:
+        class_aliases: set[str] = set()
+        if enclosing_class_name:
+            cls_direct, cls_mod = _js_extract_imported_bindings(
+                caller_tree.root_node, rel_posix, ctx.file_path, enclosing_class_name, caller_bytes
+            )
+            class_aliases = cls_direct
+            module_aliases |= cls_mod
+        if not direct_aliases and not module_aliases and not class_aliases:
             continue
         sites = _js_find_imported_call_sites(
-            caller_tree.root_node, helper_name, direct_aliases, module_aliases, caller_bytes
+            caller_tree.root_node,
+            helper_name,
+            direct_aliases,
+            module_aliases,
+            caller_bytes,
+            class_aliases=class_aliases,
         )
         for _c_node, c_line, c_args in sites:
+            if sites_used >= ctx.budget.max_call_sites_per_hop:
+                break
             if param_idx >= len(c_args):
                 continue
             caller_scope, _ = _js_find_scopes(caller_tree.root_node, caller_bytes, c_line, None)
+            caller_fn_name, caller_fn_params = _js_extract_fn_name_and_params(
+                caller_scope, caller_bytes
+            )
+            frame_key = (
+                rel_posix,
+                caller_fn_name or f"line_{c_line}",
+                f"call:{helper_name}:{param_name}",
+            )
+            if frame_key in ctx.visited_frames:
+                continue
+            if not hop_state.try_consume_hop(next_depth, ctx.budget):
+                break
+            sites_used += 1
             c_defs, c_guards = _js_collect_active_defs_and_guards(
                 caller_scope, caller_bytes, c_line
             )
@@ -496,7 +794,14 @@ def _js_trace_local_import_callers(
                 sink_kind=ctx.sink_kind,
                 root_node=caller_tree.root_node,
                 scope_node=caller_scope,
-                helper_depth=1,
+                helper_name=caller_fn_name,
+                helper_params=tuple(caller_fn_params),
+                helper_depth=next_depth,
+                repo_root=ctx.repo_root,
+                budget=ctx.budget,
+                hop_state=hop_state,
+                ast_cache=cache,
+                visited_frames=ctx.visited_frames | {frame_key},
             )
             res, san = _js_resolve_expr(
                 c_args[param_idx],
@@ -645,45 +950,59 @@ def _js_resolve_expr(
                 return _rec(obj)
         if fn_txt == "String" and args and args.named_children:
             return _rec(args.named_children[0])
-        # Bounded 1-hop same-file return-value helper tracing
+        # Bounded multi-hop same-file, `this.method`, & cross-file return-value helper tracing
         if (
-            ctx.helper_depth == 0
-            and ctx.root_node is not None
+            ctx.root_node is not None
             and fn is not None
-            and fn.type == "identifier"
+            and fn.type in {"identifier", "member_expression"}
             and args is not None
         ):
-            local_fn = _js_find_local_function(ctx.root_node, fn_txt, content_bytes)
-            if local_fn is not None:
-                fn_node, fn_params = local_fn
-                ret_exprs = _js_find_return_exprs(fn_node, content_bytes)
+            resolved_callee = _js_resolve_callee_function(fn, ctx)
+            if resolved_callee is not None:
+                target_file, target_bytes, target_root, fn_node, fn_params = resolved_callee
+                ret_exprs = _js_find_return_exprs(fn_node, target_bytes)
                 call_args = list(args.named_children)
-                if ret_exprs and fn_params:
+                callee_name = _js_text(fn, content_bytes)
+                frame_key = (target_file, callee_name, "ret")
+                hop_state = ctx.hop_state or TaintHopState()
+                next_depth = ctx.helper_depth + 1
+                if (
+                    ret_exprs
+                    and fn_params
+                    and frame_key not in ctx.visited_frames
+                    and hop_state.try_consume_hop(next_depth, ctx.budget)
+                ):
+                    caller_ctx_next = replace(
+                        ctx,
+                        helper_depth=next_depth,
+                        hop_state=hop_state,
+                    )
                     bindings: dict[str, tuple[Any, _JsTraceContext, int]] = {}
                     for idx, p_name in enumerate(fn_params):
                         if idx < len(call_args):
-                            bindings[p_name] = (
-                                call_args[idx],
-                                replace(ctx, helper_depth=1),
-                                use_line,
-                            )
+                            bindings[p_name] = (call_args[idx], caller_ctx_next, use_line)
                     ret_found: list[ResolvedTaintInput] = []
                     ret_san = False
                     for ret_line, ret_expr in ret_exprs:
                         h_defs, h_guards = _js_collect_active_defs_and_guards(
-                            fn_node, content_bytes, ret_line
+                            fn_node, target_bytes, ret_line
                         )
                         helper_ctx = replace(
                             ctx,
+                            file_path=target_file,
+                            content_bytes=target_bytes,
                             defs=h_defs,
                             guards=h_guards,
+                            root_node=target_root,
                             scope_node=fn_node,
                             helper_name=None,
                             helper_params=(),
-                            helper_depth=1,
+                            helper_depth=next_depth,
                             param_bindings=bindings,
+                            hop_state=hop_state,
+                            visited_frames=ctx.visited_frames | {frame_key},
                         )
-                        hop_step = f"{ctx.file_path}:{ret_line} (return_helper: {fn_txt})"
+                        hop_step = f"{target_file}:{ret_line} (return_helper: {callee_name})"
                         res, san = _js_resolve_expr(
                             ret_expr,
                             helper_ctx,
@@ -711,25 +1030,47 @@ def _js_resolve_expr(
                     trail=trail,
                     in_where=in_where,
                 )
-            # Bounded 1-hop intra-file (or local-import) helper parameter tracing.
+            # Bounded multi-hop intra-file, same-class, & cross-file helper parameter tracing.
             if (
-                ctx.helper_depth == 0
-                and ctx.root_node is not None
+                ctx.root_node is not None
                 and ctx.scope_node is not None
                 and ctx.helper_name
                 and expr_txt in ctx.helper_params
             ):
                 param_idx = ctx.helper_params.index(expr_txt)
                 exclude_span = _js_lines(ctx.scope_node, content_bytes)
+                encl_cls = _js_find_enclosing_class_name(ctx.scope_node, content_bytes)
                 sites = _js_find_helper_call_sites(
-                    ctx.root_node, ctx.helper_name, exclude_span, content_bytes
+                    ctx.root_node,
+                    ctx.helper_name,
+                    exclude_span,
+                    content_bytes,
+                    include_member_calls=bool(encl_cls),
                 )
+                hop_state = ctx.hop_state or TaintHopState()
+                next_depth = ctx.helper_depth + 1
                 hop_found: list[ResolvedTaintInput] = []
                 hop_san = False
+                same_file_used = 0
                 for _c_node, c_line, c_args in sites:
+                    if same_file_used >= ctx.budget.max_call_sites_per_hop:
+                        break
                     if param_idx >= len(c_args):
                         continue
                     caller_scope, _ = _js_find_scopes(ctx.root_node, content_bytes, c_line, None)
+                    caller_fn_name, caller_fn_params = _js_extract_fn_name_and_params(
+                        caller_scope, content_bytes
+                    )
+                    frame_key = (
+                        ctx.file_path,
+                        caller_fn_name or f"line_{c_line}",
+                        f"call:{ctx.helper_name}:{expr_txt}",
+                    )
+                    if frame_key in ctx.visited_frames:
+                        continue
+                    if not hop_state.try_consume_hop(next_depth, ctx.budget):
+                        break
+                    same_file_used += 1
                     c_defs, c_guards = _js_collect_active_defs_and_guards(
                         caller_scope, content_bytes, c_line
                     )
@@ -739,9 +1080,12 @@ def _js_resolve_expr(
                         defs=c_defs,
                         guards=c_guards,
                         scope_node=caller_scope,
-                        helper_name=None,
-                        helper_params=(),
-                        helper_depth=1,
+                        helper_name=caller_fn_name,
+                        helper_params=tuple(caller_fn_params),
+                        helper_depth=next_depth,
+                        param_bindings=None,
+                        hop_state=hop_state,
+                        visited_frames=ctx.visited_frames | {frame_key},
                     )
                     res, san = _js_resolve_expr(
                         c_args[param_idx],
@@ -753,9 +1097,14 @@ def _js_resolve_expr(
                     )
                     hop_found.extend(res)
                     hop_san = hop_san or san
-                if not sites and ctx.repo_root is not None:
+                if not hop_found and not hop_san and ctx.repo_root is not None:
                     return _js_trace_local_import_callers(
-                        ctx, param_idx, expr_txt, trail, in_where
+                        ctx,
+                        param_idx,
+                        expr_txt,
+                        trail,
+                        in_where,
+                        enclosing_class_name=encl_cls,
                     )
                 return hop_found, hop_san and not hop_found
             return [], False
@@ -898,11 +1247,14 @@ def _analyze_js_ts_sink(
     handler_span: tuple[int, int] | None,
     route_path: str | None,
     repo_root: Path | None = None,
+    max_hop_depth: int = 4,
+    ast_cache: Any = None,
+    parsed_tree: Any = None,
 ) -> AstTaintTraceResult:
     text_lines = content_bytes.decode("utf-8", errors="replace").splitlines()
     raw_line = text_lines[sink_line - 1].strip() if 1 <= sink_line <= len(text_lines) else None
 
-    tree = _js_parse(content_bytes, is_ts=is_ts)
+    tree = parsed_tree if parsed_tree is not None else _js_parse(content_bytes, is_ts=is_ts)
     if tree is None:
         return AstTaintTraceResult(
             file_path=file_path,
@@ -951,6 +1303,13 @@ def _analyze_js_ts_sink(
     sink_call_txt = _js_text(call_node, content_bytes)[:120]
     sink_step = f"{file_path}:{sink_line} (sink: {sink_call_txt})"
     helper_name, helper_params_list = _js_extract_fn_name_and_params(scope_node, content_bytes)
+    budget = TaintHopBudget(max_hop_depth=max(0, max_hop_depth))
+    hop_state = TaintHopState()
+    eff_cache = ast_cache or (
+        RepoAstCache(repo_root, max_files_scanned=budget.max_files_scanned)
+        if repo_root is not None
+        else None
+    )
     ctx = _JsTraceContext(
         file_path=file_path,
         content_bytes=content_bytes,
@@ -964,6 +1323,9 @@ def _analyze_js_ts_sink(
         helper_params=tuple(helper_params_list),
         helper_depth=0,
         repo_root=repo_root,
+        budget=budget,
+        hop_state=hop_state,
+        ast_cache=eff_cache,
     )
     all_resolved: list[ResolvedTaintInput] = []
     any_guard_sanitized = False
@@ -993,6 +1355,8 @@ def _analyze_js_ts_sink(
             is_sanitized_or_parameterized=True,
             sanitization_reason="Pre-sink numeric coercion or strict regex guard",
             candidate_input_names_in_handler=candidate_names,
+            hop_count=hop_state.max_depth_reached,
+            hop_budget_exhausted=hop_state.budget_exhausted,
         )
 
     steps = list(unique_resolved[0].propagation_steps) if unique_resolved else []
@@ -1007,6 +1371,8 @@ def _analyze_js_ts_sink(
         resolved_sources=unique_resolved,
         dataflow_steps=tuple(steps),
         candidate_input_names_in_handler=candidate_names,
+        hop_count=hop_state.max_depth_reached,
+        hop_budget_exhausted=hop_state.budget_exhausted,
     )
 
 

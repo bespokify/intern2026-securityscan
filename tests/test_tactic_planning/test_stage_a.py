@@ -380,3 +380,84 @@ def test_github_adapter_live_fetch_is_authentic():
     assert snapshot.wstg_version == "v42"
     assert "WSTG-INPV-05" in snapshot.content
     assert "SQL Injection" in snapshot.content
+
+
+def test_strands_tactic_author_uses_category_specific_system_prompt_and_fresh_agent(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import strands
+
+    from websecuritycheck.domain.analysis_models import VulnerabilityCategory
+    from websecuritycheck.engine import models as engine_models
+    from websecuritycheck.tactic_planning.category_spec import spec_for
+    from websecuritycheck.tactic_planning.stage_a.author import (
+        StrandsTacticAuthor,
+        TacticAuthorError,
+    )
+
+    from ._factories import enabled_xss_policy, xss_tactic_document
+
+    created_agents: list[dict[str, object]] = []
+    build_calls = 0
+    fake_model = object()
+    docs = [reference_tactic_document(), xss_tactic_document()]
+
+    def _fake_build_model(model, *, api_key=None, temperature=0.0):
+        nonlocal build_calls
+        build_calls += 1
+        return fake_model
+
+    class _FakeAgent:
+        def __init__(self, *, model, tools, system_prompt, callback_handler):
+            self.record = {
+                "instance": self,
+                "model": model,
+                "tools": tools,
+                "system_prompt": system_prompt,
+                "callback_handler": callback_handler,
+            }
+            created_agents.append(self.record)
+
+        def structured_output(self, schema, prompt):
+            if not docs:
+                raise RuntimeError("author boom")
+            return docs.pop(0)
+
+    monkeypatch.setattr(engine_models, "build_model", _fake_build_model)
+    monkeypatch.setattr(strands, "Agent", _FakeAgent)
+
+    author = StrandsTacticAuthor("openai:gpt-6.1-terra", api_key="sk-test")
+    sqli_snap = recorded_adapter().get_test_case("WSTG-INPV-05")
+    xss_snap = recorded_adapter().get_test_case("WSTG-INPV-01")
+
+    author.author(
+        sqli_snap,
+        safety_policy=enabled_policy(),
+        spec=spec_for(VulnerabilityCategory.SQL_INJECTION),
+    )
+    author.author(
+        xss_snap,
+        safety_policy=enabled_xss_policy(),
+        spec=spec_for(VulnerabilityCategory.XSS),
+    )
+
+    assert build_calls == 1
+    assert len(created_agents) == 2
+    assert len({id(rec["instance"]) for rec in created_agents}) == 2
+    assert all(rec["model"] is fake_model for rec in created_agents)
+    assert (
+        created_agents[0]["system_prompt"]
+        == spec_for(VulnerabilityCategory.SQL_INJECTION).author_system_prompt
+    )
+    assert (
+        created_agents[1]["system_prompt"]
+        == spec_for(VulnerabilityCategory.XSS).author_system_prompt
+    )
+    assert created_agents[0]["system_prompt"] != created_agents[1]["system_prompt"]
+
+    with pytest.raises(TacticAuthorError, match="author boom"):
+        author.author(
+            sqli_snap,
+            safety_policy=enabled_policy(),
+            spec=spec_for(VulnerabilityCategory.SQL_INJECTION),
+        )

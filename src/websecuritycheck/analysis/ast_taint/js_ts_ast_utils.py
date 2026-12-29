@@ -412,6 +412,16 @@ def _js_extract_fn_name_and_params(
             p_name = parent.child_by_field_name("name")
             if p_name is not None and p_name.type == "identifier":
                 fn_name = _js_text(p_name, content_bytes)
+        elif parent is not None and parent.type == "pair":
+            p_key = parent.child_by_field_name("key")
+            if p_key is not None:
+                fn_name = _js_string_literal(p_key, content_bytes) or _js_text(p_key, content_bytes)
+        elif parent is not None and parent.type == "assignment_expression":
+            left = parent.child_by_field_name("left")
+            if left is not None and left.type == "member_expression":
+                prop = left.child_by_field_name("property")
+                if prop is not None:
+                    fn_name = _js_text(prop, content_bytes)
 
     params: list[str] = []
     params_node = fn_node.child_by_field_name("parameters")
@@ -435,11 +445,26 @@ def _js_extract_fn_name_and_params(
     return fn_name, params
 
 
+def _js_find_enclosing_class_name(fn_node: Any, content_bytes: bytes) -> str | None:
+    """Return enclosing class name if ``fn_node`` is a method inside a JS/TS class."""
+    curr = getattr(fn_node, "parent", None)
+    while curr is not None:
+        if curr.type in {"class_declaration", "class"}:
+            name_n = curr.child_by_field_name("name")
+            if name_n is not None:
+                return _js_text(name_n, content_bytes)
+            return None
+        curr = getattr(curr, "parent", None)
+    return None
+
+
 def _js_find_helper_call_sites(
     root_node: Any,
     helper_name: str,
     exclude_span: tuple[int, int],
     content_bytes: bytes,
+    *,
+    include_member_calls: bool = False,
 ) -> list[tuple[Any, int, list[Any]]]:
     """Locate same-file call sites `helper_name(arg0, ...)` outside `exclude_span`."""
     sites: list[tuple[Any, int, list[Any]]] = []
@@ -448,11 +473,26 @@ def _js_find_helper_call_sites(
         node = stack.pop()
         if node.type == "call_expression":
             fn = node.child_by_field_name("function")
-            if (
+            matched = (
                 fn is not None
                 and fn.type == "identifier"
                 and _js_text(fn, content_bytes) == helper_name
+            )
+            if (
+                not matched
+                and include_member_calls
+                and fn is not None
+                and fn.type == "member_expression"
             ):
+                obj = fn.child_by_field_name("object")
+                prop = fn.child_by_field_name("property")
+                matched = (
+                    obj is not None
+                    and _js_text(obj, content_bytes) == "this"
+                    and prop is not None
+                    and _js_text(prop, content_bytes) == helper_name
+                )
+            if matched:
                 call_line = _js_lines(node, content_bytes)[0]
                 if not (exclude_span[0] <= call_line <= exclude_span[1]):
                     args_n = node.child_by_field_name("arguments")
@@ -468,7 +508,7 @@ def _js_find_local_function(
     fn_name: str,
     content_bytes: bytes,
 ) -> tuple[Any, list[str]] | None:
-    """Find a module-scoped function definition by `fn_name` and return `(node, params)`."""
+    """Find a module-scoped function or method by `fn_name` and return `(node, params)`."""
     stack = [root_node]
     while stack:
         node = stack.pop()
@@ -477,6 +517,7 @@ def _js_find_local_function(
             "generator_function_declaration",
             "function_expression",
             "arrow_function",
+            "method_definition",
         }:
             name, params = _js_extract_fn_name_and_params(node, content_bytes)
             if name == fn_name:
@@ -609,6 +650,7 @@ __all__ = [
     "_JsDefEntry",
     "_js_collect_active_defs_and_guards",
     "_js_extract_fn_name_and_params",
+    "_js_find_enclosing_class_name",
     "_js_find_helper_call_sites",
     "_js_find_local_function",
     "_js_find_return_exprs",
